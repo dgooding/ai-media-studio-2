@@ -20,6 +20,7 @@ from studio_core.catalog import (
     scan_hf_cache,
 )
 from studio_core.config import (
+    MODELS_DIR,
     OUTPUTS_DIR,
     UPLOADS_DIR,
     WEB_DIR,
@@ -139,12 +140,19 @@ class PromoteHQReq(BaseModel):
     use_seedvr2: bool = True
 
 
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+
+
 def _resolve_studio_media_path(path_or_url: str) -> Path:
     val = (path_or_url or "").strip()
     if val.startswith("/outputs/"):
         rel = val[len("/outputs/") :]
         return (OUTPUTS_DIR / rel).resolve()
     p = Path(val).expanduser().resolve()
+    # Only studio-owned media may be fed to a render or the local VLM.
+    allowed = (OUTPUTS_DIR.resolve(), MODELS_DIR.resolve())
+    if not any(p == root or root in p.parents for root in allowed):
+        raise HTTPException(status_code=400, detail=f"Path outside studio media dirs: {p}")
     return p
 
 
@@ -301,8 +309,18 @@ async def api_upload(file: UploadFile = File(...)) -> dict[str, Any]:
     if suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
         suffix = ".png"
     dest = UPLOADS_DIR / f"upload_{uuid.uuid4().hex[:10]}{suffix}"
-    data = await file.read()
-    dest.write_bytes(data)
+    written = 0
+    with dest.open("wb") as out:
+        while chunk := await file.read(1024 * 1024):
+            written += len(chunk)
+            if written > MAX_UPLOAD_BYTES:
+                out.close()
+                dest.unlink(missing_ok=True)
+                raise HTTPException(status_code=413, detail="Upload exceeds 25 MB limit")
+            out.write(chunk)
+    # Uploads are scratch space for keyframes; keep the newest 50 only.
+    for stale in sorted(UPLOADS_DIR.glob("upload_*"), key=lambda f: f.stat().st_mtime)[:-50]:
+        stale.unlink(missing_ok=True)
     return {
         "path": str(dest),
         "url": f"/outputs/uploads/{dest.name}",

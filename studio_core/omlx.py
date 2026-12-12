@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -20,6 +21,23 @@ from .config import OMLX_BIN, get_memory_telemetry, load_config
 from .presets import get_preset
 
 THINK_RE = re.compile(r"<think>.*?</think>", flags=re.DOTALL | re.IGNORECASE)
+
+OMLX_LABEL = "com.omlx.server"
+OMLX_PLIST = Path.home() / "Library" / "LaunchAgents" / f"{OMLX_LABEL}.plist"
+
+
+def _launchd_target() -> str:
+    return f"gui/{os.getuid()}/{OMLX_LABEL}"
+
+
+def _wait_omlx(online: bool, timeout: float = 10.0) -> bool:
+    """Poll the server until it is online (or offline) so RAM figures are truthful."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if bool(get_omlx_status(timeout=0.5).get("online")) is online:
+            return True
+        time.sleep(0.5)
+    return False
 
 
 def _strip_think(text: str) -> str:
@@ -122,7 +140,9 @@ def offload_omlx_if_needed(required_gb: float, force: bool = False) -> dict[str,
             "available_gb": avail_gb,
         }
 
-    if not force and int(status.get("active_requests") or 0) > 0:
+    # Never unload under a live request, even when forced: another client
+    # (Antigravity / OpenCode) may be mid-generation on the same server.
+    if int(status.get("active_requests") or 0) > 0:
         return {
             "offloaded": False,
             "reason": "oMLX is currently serving an active request",
@@ -131,6 +151,7 @@ def offload_omlx_if_needed(required_gb: float, force: bool = False) -> dict[str,
 
     token = (cfg.get("omlx_admin_token") or os.environ.get("OMLX_API_KEY") or "").strip()
     root = _root_url()
+    admin_error = ""
     if token:
         headers = {"Authorization": f"Bearer {token}"}
         try:
@@ -148,8 +169,29 @@ def offload_omlx_if_needed(required_gb: float, force: bool = False) -> dict[str,
                 "available_gb": ram_after["available_gb"],
                 "reason": f"Unloaded oMLX Qwen 4 (~{mem_gb:.1f} GB) via admin API",
             }
-        except Exception:
-            pass
+        except Exception as exc:
+            admin_error = str(exc)
+
+    # `omlx stop` refuses for a custom LaunchAgent, and KeepAlive would restart it
+    # anyway. bootout unloads the agent so the RAM actually stays free until restore.
+    if OMLX_PLIST.exists():
+        res = subprocess.run(
+            ["launchctl", "bootout", _launchd_target()],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        if res.returncode == 0 and _wait_omlx(online=False):
+            time.sleep(1.5)  # let the kernel return the pages before reporting free RAM
+            ram_after = get_memory_telemetry()
+            return {
+                "offloaded": True,
+                "method": "launchd_bootout",
+                "freed_gb": mem_gb,
+                "available_gb": ram_after["available_gb"],
+                "reason": f"Unloaded oMLX LaunchAgent to free ~{mem_gb:.1f} GB unified RAM",
+            }
+        admin_error = f"launchctl bootout rc={res.returncode}: {(res.stderr or res.stdout).strip()}"
 
     if OMLX_BIN.exists():
         res = subprocess.run([str(OMLX_BIN), "stop", "--timeout", "15"], capture_output=True, text=True, timeout=20)
@@ -165,15 +207,40 @@ def offload_omlx_if_needed(required_gb: float, force: bool = False) -> dict[str,
             }
         return {
             "offloaded": False,
-            "reason": f"omlx stop returned {res.returncode}: {(res.stderr or res.stdout).strip()}",
+            "reason": f"omlx stop returned {res.returncode}: {(res.stderr or res.stdout).strip()}"
+            + (f" | {admin_error}" if admin_error else ""),
             "available_gb": avail_gb,
         }
 
-    return {"offloaded": False, "reason": "No oMLX CLI or admin token available", "available_gb": avail_gb}
+    return {
+        "offloaded": False,
+        "reason": "No oMLX LaunchAgent, CLI or admin token available"
+        + (f" | {admin_error}" if admin_error else ""),
+        "available_gb": avail_gb,
+    }
 
 
 def restore_omlx_after_offload(method: str | None) -> dict[str, Any]:
     """Restore managed oMLX server in the background after a heavy render exits."""
+    if method == "launchd_bootout" and OMLX_PLIST.exists():
+        # bootstrap can race the bootout teardown (rc=5); retry until the job is live.
+        rc = 0
+        for _ in range(6):
+            loaded = subprocess.run(
+                ["launchctl", "print", _launchd_target()], capture_output=True, timeout=10
+            ).returncode == 0
+            if not loaded:
+                res = subprocess.run(
+                    ["launchctl", "bootstrap", f"gui/{os.getuid()}", str(OMLX_PLIST)],
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                rc = res.returncode
+            if _wait_omlx(online=True, timeout=10.0):
+                return {"restored": True, "method": "launchd_bootstrap", "rc": rc}
+            time.sleep(1.0)
+        return {"restored": False, "method": "launchd_bootstrap", "rc": rc}
     if method == "cli_stop" and OMLX_BIN.exists():
         res = subprocess.run([str(OMLX_BIN), "start", "--no-wait"], capture_output=True, text=True, timeout=15)
         return {"restored": res.returncode == 0, "method": "cli_start"}
@@ -213,6 +280,7 @@ def _extract_video_frame(video_path: Path) -> Path | None:
     res2 = subprocess.run(cmd_first, capture_output=True, text=True, timeout=15)
     if res2.returncode == 0 and tmp.exists():
         return tmp
+    shutil.rmtree(tmp.parent, ignore_errors=True)
     return None
 
 
@@ -242,8 +310,14 @@ def _chat_completion(
         )
         resp.raise_for_status()
         data = resp.json()
-        msg = data["choices"][0]["message"]
+        choice = data["choices"][0]
+        msg = choice["message"]
         raw = msg.get("content") or ""
+        reason = choice.get("finish_reason")
+        if reason == "length":
+            # Truncated: the visible answer is incomplete (Qwen burns budget on
+            # reasoning_content first), so callers must not treat it as a result.
+            raise RuntimeError(f"local model hit max_tokens={max_tokens} before finishing")
         return _strip_think(raw), model_id
 
 

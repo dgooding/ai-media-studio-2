@@ -125,6 +125,29 @@ Exposed MCP tools: `enhance_prompt_local`, `suggest_i2v_motion_local`, `inspect_
 
 ---
 
+## Running as a service
+
+The studio runs under a user launchd agent so it survives terminal and IDE exits:
+
+```bash
+launchctl kickstart -k gui/$UID/com.user.ai-media-studio   # restart
+launchctl print gui/$UID/com.user.ai-media-studio          # status
+tail -f outputs/studio_server.log                          # logs
+```
+
+Plist: `~/Library/LaunchAgents/com.user.ai-media-studio.plist` (`RunAtLoad`, `KeepAlive`).
+
+## Runtime notes
+
+- Ports: studio `127.0.0.1:7860`, local Qwen 4 via oMLX `127.0.0.1:8000` (separate LaunchAgent, shared with other apps).
+- Only one render runs at a time; a second request returns HTTP 409.
+- Auto-offload unloads the oMLX LaunchAgent (frees ~30 GB) only when a render needs the RAM and no request is in
+  flight, then bootstraps it again. With `KeepAlive: true`, `omlx stop` alone cannot free memory.
+- `offline_lock` applies to render subprocesses (`HF_HUB_OFFLINE=1`). The explicit "Scan HF Hub" action is the only
+  intended network call.
+- Uploads are capped at 25 MB; the newest 50 keyframes are kept.
+- `127.0.0.1:8787` is not part of this app.
+
 ## License
 
 [MIT](LICENSE)
