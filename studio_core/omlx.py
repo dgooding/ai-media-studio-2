@@ -1,0 +1,502 @@
+"""Local oMLX Qwen 4 VLM integration (prompt enhancement, vision motion, draft QA)."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import os
+import re
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+from PIL import Image
+
+from .config import OMLX_BIN, get_memory_telemetry, load_config
+from .presets import get_preset
+
+THINK_RE = re.compile(r"<think>.*?</think>", flags=re.DOTALL | re.IGNORECASE)
+
+
+def _strip_think(text: str) -> str:
+    cleaned = THINK_RE.sub("", text or "")
+    return cleaned.strip()
+
+
+def _extract_json_block(text: str) -> dict[str, Any] | None:
+    cleaned = _strip_think(text)
+    fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, flags=re.DOTALL)
+    candidate = fenced.group(1) if fenced else cleaned
+    start = candidate.find("{")
+    end = candidate.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        try:
+            return json.loads(candidate[start : end + 1])
+        except Exception:
+            return None
+    return None
+
+
+def _base_url() -> str:
+    cfg = load_config()
+    return str(cfg.get("omlx_base_url", "http://127.0.0.1:8000/v1")).rstrip("/")
+
+
+def _root_url() -> str:
+    base = _base_url()
+    return base[:-3] if base.endswith("/v1") else base
+
+
+def get_omlx_status(timeout: float = 2.0) -> dict[str, Any]:
+    """Detect local oMLX server, loaded model ID, and resident unified RAM footprint."""
+    base = _base_url()
+    root = _root_url()
+    try:
+        with httpx.Client(timeout=timeout) as client:
+            resp = client.get(f"{base}/models")
+            resp.raise_for_status()
+            payload = resp.json()
+            models = payload.get("data") or []
+            first = models[0] if models else {}
+
+            mem_gb = 0.0
+            active_reqs = 0
+            loaded_models: list[str] = []
+            try:
+                st_resp = client.get(f"{root}/api/status")
+                if st_resp.status_code == 200:
+                    st = st_resp.json()
+                    mem_gb = round(float(st.get("model_memory_used") or 0) / (1024**3), 1)
+                    active_reqs = int(st.get("active_requests") or 0)
+                    loaded_models = list(st.get("loaded_models") or [])
+            except Exception:
+                pass
+
+            return {
+                "online": bool(models) or bool(loaded_models),
+                "base_url": base,
+                "model_id": first.get("id") or (loaded_models[0] if loaded_models else None),
+                "model_type": first.get("model_type", "unknown"),
+                "models": [m.get("id") for m in models if m.get("id")],
+                "loaded_models": loaded_models,
+                "model_memory_gb": mem_gb,
+                "active_requests": active_reqs,
+            }
+    except Exception as exc:
+        return {
+            "online": False,
+            "base_url": base,
+            "model_id": None,
+            "model_type": None,
+            "models": [],
+            "loaded_models": [],
+            "model_memory_gb": 0.0,
+            "active_requests": 0,
+            "error": str(exc),
+        }
+
+
+def offload_omlx_if_needed(required_gb: float, force: bool = False) -> dict[str, Any]:
+    """Automatically free oMLX Qwen 4 unified memory when a render needs more headroom."""
+    cfg = load_config()
+    status = get_omlx_status(timeout=1.5)
+    ram_before = get_memory_telemetry()
+    avail_gb = float(ram_before["available_gb"])
+    mem_gb = float(status.get("model_memory_gb") or 0.0)
+
+    if not status["online"] or mem_gb < 1.0:
+        return {
+            "offloaded": False,
+            "reason": "oMLX not holding significant RAM",
+            "available_gb": avail_gb,
+        }
+
+    if not force and avail_gb >= required_gb:
+        return {
+            "offloaded": False,
+            "reason": f"Sufficient free RAM ({avail_gb:.1f} GB >= {required_gb:.1f} GB)",
+            "available_gb": avail_gb,
+        }
+
+    if not force and int(status.get("active_requests") or 0) > 0:
+        return {
+            "offloaded": False,
+            "reason": "oMLX is currently serving an active request",
+            "available_gb": avail_gb,
+        }
+
+    token = (cfg.get("omlx_admin_token") or os.environ.get("OMLX_API_KEY") or "").strip()
+    root = _root_url()
+    if token:
+        headers = {"Authorization": f"Bearer {token}"}
+        try:
+            with httpx.Client(timeout=8.0, headers=headers) as client:
+                for mid in status.get("loaded_models") or ([status["model_id"]] if status.get("model_id") else []):
+                    r = client.post(f"{root}/admin/api/models/{mid}/unload")
+                    r.raise_for_status()
+                client.post(f"{root}/admin/api/hot-cache/clear")
+            time.sleep(0.6)
+            ram_after = get_memory_telemetry()
+            return {
+                "offloaded": True,
+                "method": "admin_api",
+                "freed_gb": mem_gb,
+                "available_gb": ram_after["available_gb"],
+                "reason": f"Unloaded oMLX Qwen 4 (~{mem_gb:.1f} GB) via admin API",
+            }
+        except Exception:
+            pass
+
+    if OMLX_BIN.exists():
+        res = subprocess.run([str(OMLX_BIN), "stop", "--timeout", "15"], capture_output=True, text=True, timeout=20)
+        if res.returncode == 0:
+            time.sleep(1.0)
+            ram_after = get_memory_telemetry()
+            return {
+                "offloaded": True,
+                "method": "cli_stop",
+                "freed_gb": mem_gb,
+                "available_gb": ram_after["available_gb"],
+                "reason": f"Stopped oMLX server to free ~{mem_gb:.1f} GB unified RAM",
+            }
+        return {
+            "offloaded": False,
+            "reason": f"omlx stop returned {res.returncode}: {(res.stderr or res.stdout).strip()}",
+            "available_gb": avail_gb,
+        }
+
+    return {"offloaded": False, "reason": "No oMLX CLI or admin token available", "available_gb": avail_gb}
+
+
+def restore_omlx_after_offload(method: str | None) -> dict[str, Any]:
+    """Restore managed oMLX server in the background after a heavy render exits."""
+    if method == "cli_stop" and OMLX_BIN.exists():
+        res = subprocess.run([str(OMLX_BIN), "start", "--no-wait"], capture_output=True, text=True, timeout=15)
+        return {"restored": res.returncode == 0, "method": "cli_start"}
+    return {"restored": False, "method": method or "lazy"}
+
+
+def _image_to_data_url(image_path: Path, max_dim: int = 1024) -> str:
+    with Image.open(image_path) as img:
+        rgb = img.convert("RGB")
+        rgb.thumbnail((max_dim, max_dim))
+        buf = io.BytesIO()
+        rgb.save(buf, format="JPEG", quality=88)
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        return f"data:image/jpeg;base64,{b64}"
+
+
+def _extract_video_frame(video_path: Path) -> Path | None:
+    tmp = Path(tempfile.mkdtemp(prefix="studio_vlm_")) / "frame.jpg"
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-ss",
+        "0.5",
+        "-i",
+        str(video_path),
+        "-frames:v",
+        "1",
+        "-q:v",
+        "2",
+        str(tmp),
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+    if res.returncode == 0 and tmp.exists():
+        return tmp
+    # Fallback to frame 0 if clip < 0.5s
+    cmd_first = ["ffmpeg", "-y", "-i", str(video_path), "-frames:v", "1", "-q:v", "2", str(tmp)]
+    res2 = subprocess.run(cmd_first, capture_output=True, text=True, timeout=15)
+    if res2.returncode == 0 and tmp.exists():
+        return tmp
+    return None
+
+
+def _chat_completion(
+    messages: list[dict[str, Any]],
+    *,
+    max_tokens: int = 1000,
+    temperature: float = 0.5,
+    timeout: float = 60.0,
+    enable_thinking: bool = False,
+) -> tuple[str, str]:
+    status = get_omlx_status(timeout=2.0)
+    if not status["online"] or not status["model_id"]:
+        raise RuntimeError("Local oMLX server is offline or has no model loaded.")
+    model_id = status["model_id"]
+    base = status["base_url"]
+    with httpx.Client(timeout=timeout) as client:
+        resp = client.post(
+            f"{base}/chat/completions",
+            json={
+                "model": model_id,
+                "messages": messages,
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+                "chat_template_kwargs": {"enable_thinking": enable_thinking},
+            },
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        msg = data["choices"][0]["message"]
+        raw = msg.get("content") or ""
+        return _strip_think(raw), model_id
+
+
+def enhance_prompt_local(
+    raw_prompt: str,
+    media_type: str = "image",
+    sync_audio: bool = False,
+    style_hint: str = "",
+    preset_id: str = "auto",
+) -> dict[str, Any]:
+    """Expand a rough user prompt using local oMLX Qwen 4 and a cinematography preset, with offline template fallback."""
+    raw_prompt = (raw_prompt or "").strip()
+    if not raw_prompt:
+        return {"enhanced_prompt": "", "original_prompt": "", "fallback": True, "reason": "Empty prompt"}
+
+    mt = media_type.lower().strip()
+    preset = get_preset(preset_id, mt)
+    directive = preset["directive"]
+
+    if mt in ("video", "t2v"):
+        system_msg = (
+            "You are a film director and prompt architect for LTX-2.3 and Wan 2.2 local video diffusion. "
+            "Rewrite the user's idea into ONE single flowing paragraph of 4 to 7 present-tense sentences (roughly 55-95 words), "
+            "with NO line breaks, NO bullet points, NO buzzwords like '8k' or 'masterpiece'. "
+            "Include shot scale, concrete directional lighting, chronological physical action, exact camera movement verbs "
+            "(such as 'pushes in', 'pulls back', 'circles around', 'tracks', or 'locked-off static frame'), and describe the ending frame state. "
+            f"Directed style preset ({preset['name']}): {directive} "
+            + (
+                "Because synchronized 48kHz audio is enabled, weave explicit environmental soundscapes, foley, or a short quoted spoken line naturally into the paragraph. "
+                if sync_audio
+                else "Keep the description strictly visual with zero audio references. "
+            )
+            + "Output ONLY the final prompt paragraph, no preamble or quotes wrapping the paragraph."
+        )
+    elif mt == "i2v":
+        system_msg = (
+            "You are a motion director for Image-to-Video AI generation (LTX-2.3 / Wan 2.2). "
+            "Rewrite the user's idea into ONE concise, present-tense paragraph (3 to 6 sentences) starting from the keyframe, "
+            "preserving subject identity while choreographing physical motion, secondary atmospheric movement, camera trajectory, and ending state. "
+            f"Directed style preset ({preset['name']}): {directive} "
+            + (
+                "Include rich synchronized 48kHz ambient audio & foley cues naturally inside the paragraph. "
+                if sync_audio
+                else "Focus strictly on visual motion with zero audio references. "
+            )
+            + "Output ONLY the final motion prompt paragraph, no preamble."
+        )
+    else:
+        system_msg = (
+            "You are an art director and cinematographer for local MLX image models (Z-Image Turbo / FLUX / Qwen Image). "
+            "Rewrite the user's rough idea into ONE vivid, cohesive paragraph leading with camera/lens setup, subject & action, "
+            "environment, lighting architecture, surface micro-textures, and color/film stock. "
+            "Never use vague buzzwords like '8k', 'masterpiece', 'hyperrealistic', or 'unreal engine'. "
+            f"Directed style preset ({preset['name']}): {directive} "
+            "Output ONLY the final prompt paragraph, no preamble, no bullet lists."
+        )
+
+    user_msg = raw_prompt if not style_hint else f"Idea: {raw_prompt}\nExtra direction: {style_hint}"
+
+    try:
+        enhanced, model_id = _chat_completion(
+            [
+                {"role": "system", "content": system_msg},
+                {"role": "user", "content": user_msg},
+            ],
+            max_tokens=900,
+            temperature=0.6,
+        )
+        if not enhanced:
+            fb_text = preset["fallback_template"].format(prompt=raw_prompt)
+            return {
+                "enhanced_prompt": fb_text,
+                "original_prompt": raw_prompt,
+                "preset_id": preset["id"],
+                "preset_name": preset["name"],
+                "fallback": True,
+                "model_id": model_id,
+                "reason": "Empty model response",
+            }
+        return {
+            "enhanced_prompt": enhanced,
+            "original_prompt": raw_prompt,
+            "preset_id": preset["id"],
+            "preset_name": preset["name"],
+            "fallback": False,
+            "model_id": model_id,
+            "media_type": mt,
+            "sync_audio": sync_audio,
+        }
+    except Exception as exc:
+        fb_text = preset["fallback_template"].format(prompt=raw_prompt)
+        return {
+            "enhanced_prompt": fb_text,
+            "original_prompt": raw_prompt,
+            "preset_id": preset["id"],
+            "preset_name": preset["name"],
+            "fallback": True,
+            "model_id": None,
+            "reason": str(exc),
+        }
+
+
+def suggest_i2v_motion_local(
+    image_path: str | Path,
+    user_hint: str = "",
+    sync_audio: bool = True,
+) -> dict[str, Any]:
+    """Use local oMLX Qwen 4 Vision (VLM) to inspect a keyframe and write an I2V motion+audio prompt."""
+    path = Path(image_path).expanduser().resolve()
+    if not path.exists():
+        return {"motion_prompt": user_hint or "Subtle cinematic camera push-in with natural ambient motion.", "fallback": True, "reason": "Image not found"}
+
+    try:
+        data_url = _image_to_data_url(path)
+        audio_clause = (
+            "Include matching 48kHz ambient sound and foley cues (e.g. wind, rain, mechanical ticks, room tone)."
+            if sync_audio
+            else "Focus strictly on visual motion."
+        )
+        instruction = (
+            "Inspect this starting keyframe image carefully. Write ONE cohesive Image-to-Video prompt (2-4 sentences) "
+            "describing plausible physics-accurate subject motion, secondary atmospheric movement (steam, rain, light flicker, "
+            "fabric, reflections), and a smooth camera trajectory that respects the image composition. "
+            f"{audio_clause} Output ONLY the prompt text."
+        )
+        if user_hint.strip():
+            instruction += f"\nUser motion preference: {user_hint.strip()}"
+
+        motion_prompt, model_id = _chat_completion(
+            [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": instruction},
+                        {"type": "image_url", "image_url": {"url": data_url}},
+                    ],
+                }
+            ],
+            max_tokens=900,
+            temperature=0.5,
+        )
+        return {
+            "motion_prompt": motion_prompt or user_hint,
+            "fallback": not bool(motion_prompt),
+            "model_id": model_id,
+        }
+    except Exception as exc:
+        fallback_prompt = (
+            user_hint.strip()
+            or "Gentle cinematic dolly-in while fine atmospheric elements shift naturally and lighting shimmers across surfaces."
+        )
+        return {
+            "motion_prompt": fallback_prompt,
+            "fallback": True,
+            "model_id": None,
+            "reason": str(exc),
+        }
+
+
+def inspect_output_local(media_path: str | Path, original_prompt: str = "") -> dict[str, Any]:
+    """Use local oMLX Qwen 4 VLM to inspect a generated image or video frame for quality & prompt adherence."""
+    path = Path(media_path).expanduser().resolve()
+    if not path.exists():
+        return {"error": f"Media file not found: {path}", "fallback": True}
+
+    extracted_frame: Path | None = None
+    try:
+        if path.suffix.lower() in {".mp4", ".mov", ".webm", ".mkv"}:
+            extracted_frame = _extract_video_frame(path)
+            if not extracted_frame:
+                return {"error": "Could not extract video frame with ffmpeg", "fallback": True}
+            img_for_vlm = extracted_frame
+        else:
+            img_for_vlm = path
+
+        data_url = _image_to_data_url(img_for_vlm)
+        prompt_text = (
+            "Evaluate this generated media frame against the target prompt. Return ONLY valid JSON with keys: "
+            '"score_1_to_10" (integer), "strengths" (short string), "issues" (short string), '
+            '"refined_prompt" (improved prompt fixing any flaws or preserving strengths), and '
+            '"recommend_promote_hq" (boolean: true if composition is strong enough to promote to full HD/HQ).'
+            f"\nTarget prompt: {original_prompt or 'N/A'}"
+        )
+        raw, model_id = _chat_completion(
+            [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt_text},
+                        {"type": "image_url", "image_url": {"url": data_url}},
+                    ],
+                }
+            ],
+            max_tokens=1200,
+            temperature=0.3,
+        )
+        parsed = _extract_json_block(raw)
+        if parsed:
+            parsed["model_id"] = model_id
+            parsed["fallback"] = False
+            return parsed
+        return {
+            "score_1_to_10": 7,
+            "strengths": raw[:300],
+            "issues": "Structured JSON unavailable; raw critique returned.",
+            "refined_prompt": original_prompt,
+            "recommend_promote_hq": True,
+            "model_id": model_id,
+            "fallback": False,
+        }
+    except Exception as exc:
+        return {
+            "score_1_to_10": None,
+            "strengths": "",
+            "issues": f"Local Qwen 4 VLM unavailable: {exc}",
+            "refined_prompt": original_prompt,
+            "recommend_promote_hq": False,
+            "fallback": True,
+        }
+    finally:
+        if extracted_frame and extracted_frame.exists():
+            try:
+                extracted_frame.unlink()
+                extracted_frame.parent.rmdir()
+            except OSError:
+                pass
+
+
+def recommend_settings_local(idea: str, available_models: list[dict[str, Any]]) -> dict[str, Any]:
+    """Ask local Qwen 4 to suggest the optimal local model, mode, and parameters from the catalog."""
+    compact = [
+        {
+            "id": m["id"],
+            "category": m["category"],
+            "downloaded": m["downloaded"],
+            "supports_audio": m.get("supports_audio", False),
+        }
+        for m in available_models
+        if m.get("role") == "checkpoint"
+    ]
+    prompt = (
+        "Given the user's creative idea and the local model catalog below, choose the best checkpoint "
+        "(strongly prefer downloaded=true when suitable). Return ONLY JSON with keys: "
+        '"model_id", "media_type" ("image"|"video"|"i2v"), "sync_audio" (bool), "reason" (1 sentence).\n'
+        f"Idea: {idea}\nCatalog: {json.dumps(compact)}"
+    )
+    try:
+        raw, model_id = _chat_completion([{"role": "user", "content": prompt}], max_tokens=260, temperature=0.2)
+        parsed = _extract_json_block(raw)
+        if parsed:
+            parsed["model_id_llm"] = model_id
+            parsed["fallback"] = False
+            return parsed
+    except Exception as exc:
+        return {"fallback": True, "reason": str(exc)}
+    return {"fallback": True, "reason": "Could not parse recommendation JSON"}

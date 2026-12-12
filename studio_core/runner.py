@@ -1,0 +1,762 @@
+"""Isolated subprocess runner, job manager, history store, and CLI command builders."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import random
+import signal
+import subprocess
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from .catalog import get_model_entry, scan_hf_cache
+from .config import (
+    HISTORY_PATH,
+    LTX_BIN,
+    MLXGEN_BIN,
+    OUTPUTS_DIR,
+    STUDIO_PYTHON,
+    get_memory_telemetry,
+    load_config,
+)
+from .omlx import offload_omlx_if_needed, restore_omlx_after_offload
+
+
+def _snap_div32(val: int, minimum: int = 256) -> int:
+    val = max(minimum, int(val))
+    return max(minimum, (val // 32) * 32)
+
+
+def _snap_ltx_frames(frames: int) -> int:
+    """LTX-2 requires frame counts satisfying 8*k + 1 (e.g. 25, 33, 49, 73, 97)."""
+    frames = max(9, int(frames))
+    k = max(1, round((frames - 1) / 8))
+    return 8 * k + 1
+
+
+def _resolve_seed(seed: int | None) -> int:
+    if seed is None or int(seed) < 0:
+        return random.randint(1, 2_147_483_647)
+    return int(seed)
+
+
+def load_history() -> list[dict[str, Any]]:
+    """Read outputs/history.json newest-first."""
+    if not HISTORY_PATH.exists():
+        return []
+    try:
+        data = json.loads(HISTORY_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def save_history_item(item: dict[str, Any]) -> dict[str, Any]:
+    """Prepend a completed output record into outputs/history.json."""
+    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    items = load_history()
+    items = [x for x in items if x.get("id") != item.get("id")]
+    items.insert(0, item)
+    items = items[:200]
+    HISTORY_PATH.write_text(json.dumps(items, indent=2) + "\n", encoding="utf-8")
+    return item
+
+
+def get_history_item(history_id: str) -> dict[str, Any] | None:
+    for item in load_history():
+        if item.get("id") == history_id:
+            return item
+    return None
+
+
+def _resolve_model_arg(model_id: str) -> tuple[str, dict[str, Any] | None]:
+    entry = get_model_entry(model_id)
+    if entry and entry.get("local_path") and entry.get("downloaded"):
+        # Pass repo_id when in HF cache so mlxgen metadata/routes recognize it, or local path if in models/
+        lp = Path(entry["local_path"])
+        if "/.cache/huggingface/hub/" in str(lp):
+            return entry["repo_id"], entry
+        return str(lp), entry
+    return model_id, entry
+
+
+def _resolve_lora_arg(lora_id: str) -> tuple[str, dict[str, Any] | None]:
+    entry = get_model_entry(lora_id)
+    if entry:
+        if entry.get("lora_file_path"):
+            return entry["lora_file_path"], entry
+        if entry.get("local_path"):
+            return entry["local_path"], entry
+        if entry.get("filename"):
+            return f"{entry['repo_id']}:{entry['filename']}", entry
+        return entry["repo_id"], entry
+    return lora_id, None
+
+
+class JobManager:
+    """Tracks the single active render/download subprocess with strict process-group cleanup."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._jobs: dict[str, dict[str, Any]] = {}
+        self._active_job_id: str | None = None
+        self._active_proc: subprocess.Popen[str] | None = None
+        self._subscribers: dict[str, list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]]] = {}
+
+    def _emit(self, job_id: str, event_type: str, payload: dict[str, Any]) -> None:
+        event = {"type": event_type, "job_id": job_id, "ts": time.time(), **payload}
+        job = self._jobs.get(job_id)
+        if job is not None:
+            if event_type == "log" and "line" in payload:
+                job["logs"].append(payload["line"])
+                if len(job["logs"]) > 400:
+                    job["logs"] = job["logs"][-400:]
+            elif event_type in ("done", "error", "killed"):
+                job["status"] = event_type
+                job["finished_at"] = time.time()
+                if "result" in payload:
+                    job["result"] = payload["result"]
+                if "error" in payload:
+                    job["error"] = payload["error"]
+
+        for loop, q in list(self._subscribers.get(job_id, [])):
+            try:
+                loop.call_soon_threadsafe(q.put_nowait, event)
+            except Exception:
+                pass
+
+    def subscribe(self, job_id: str) -> asyncio.Queue[dict[str, Any]]:
+        loop = asyncio.get_running_loop()
+        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job:
+                for line in job["logs"][-100:]:
+                    q.put_nowait({"type": "log", "job_id": job_id, "line": line})
+                if job["status"] in ("done", "error", "killed"):
+                    q.put_nowait(
+                        {
+                            "type": job["status"],
+                            "job_id": job_id,
+                            "result": job.get("result"),
+                            "error": job.get("error"),
+                        }
+                    )
+            self._subscribers.setdefault(job_id, []).append((loop, q))
+        return q
+
+    def unsubscribe(self, job_id: str, q: asyncio.Queue[dict[str, Any]]) -> None:
+        with self._lock:
+            subs = self._subscribers.get(job_id, [])
+            self._subscribers[job_id] = [(lp, qq) for (lp, qq) in subs if qq is not q]
+
+    def get_active_job(self) -> dict[str, Any] | None:
+        with self._lock:
+            if not self._active_job_id:
+                return None
+            j = self._jobs.get(self._active_job_id)
+            if not j:
+                return None
+            return {
+                "id": j["id"],
+                "kind": j["kind"],
+                "status": j["status"],
+                "started_at": j["started_at"],
+                "summary": j.get("summary", ""),
+            }
+
+    def get_job(self, job_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            j = self._jobs.get(job_id)
+            return dict(j) if j else None
+
+    def kill_active_job(self) -> dict[str, Any]:
+        """Panic Flush: terminate active subprocess group immediately and free unified RAM."""
+        ram_before = get_memory_telemetry()
+        killed_id: str | None = None
+        with self._lock:
+            proc = self._active_proc
+            killed_id = self._active_job_id
+            if proc and proc.poll() is None:
+                try:
+                    pgid = os.getpgid(proc.pid)
+                    os.killpg(pgid, signal.SIGTERM)
+                    try:
+                        proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(pgid, signal.SIGKILL)
+                        proc.wait(timeout=2)
+                except ProcessLookupError:
+                    pass
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+            self._active_proc = None
+            self._active_job_id = None
+
+        if killed_id:
+            self._emit(killed_id, "killed", {"error": "Killed by user (Panic Flush)"})
+        time.sleep(0.3)
+        ram_after = get_memory_telemetry()
+        return {
+            "killed": bool(killed_id),
+            "job_id": killed_id,
+            "ram_before_gb": ram_before["used_gb"],
+            "ram_after_gb": ram_after["used_gb"],
+            "available_gb": ram_after["available_gb"],
+        }
+
+    def _subprocess_env(self, allow_network: bool = False) -> dict[str, str]:
+        env = os.environ.copy()
+        cfg = load_config()
+        if cfg.get("offline_lock", True) and not allow_network:
+            env["HF_HUB_OFFLINE"] = "1"
+            env["TRANSFORMERS_OFFLINE"] = "1"
+        else:
+            env.pop("HF_HUB_OFFLINE", None)
+            env.pop("TRANSFORMERS_OFFLINE", None)
+            env["HF_XET_HIGH_PERFORMANCE"] = "1"
+        env["PYTHONUNBUFFERED"] = "1"
+        return env
+
+    def _run_subprocess(
+        self,
+        job_id: str,
+        cmd: list[str],
+        *,
+        allow_network: bool = False,
+        cwd: Path | None = None,
+        post_hook: Any = None,
+        emit_done: bool = True,
+    ) -> dict[str, Any]:
+        env = self._subprocess_env(allow_network=allow_network)
+        self._emit(job_id, "log", {"line": f"$ {' '.join(cmd)}"})
+
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            start_new_session=True,
+            cwd=str(cwd) if cwd else None,
+            env=env,
+        )
+        with self._lock:
+            self._active_proc = proc
+
+        assert proc.stdout is not None
+        for raw_line in proc.stdout:
+            line = raw_line.rstrip("\r\n")
+            if line:
+                self._emit(job_id, "log", {"line": line})
+
+        rc = proc.wait()
+        with self._lock:
+            if emit_done and self._active_job_id == job_id:
+                self._active_proc = None
+                self._active_job_id = None
+
+        job = self._jobs.get(job_id)
+        if job and job.get("status") == "killed":
+            raise RuntimeError("Job was killed by user.")
+        if rc != 0:
+            tail = "\n".join((job or {}).get("logs", [])[-15:])
+            raise RuntimeError(f"Subprocess exited with code {rc}.\n{tail}")
+
+        result = post_hook() if post_hook else {"ok": True}
+        if emit_done:
+            self._emit(job_id, "done", {"result": result})
+        return result
+
+    def start_job(
+        self,
+        kind: str,
+        summary: str,
+        fn: Any,
+    ) -> str:
+        """Start an isolated background job; rejects if another heavy job is active."""
+        with self._lock:
+            if self._active_job_id is not None:
+                active = self._jobs.get(self._active_job_id, {})
+                if active.get("status") == "running":
+                    raise RuntimeError(
+                        f"Another job is currently active ({active.get('kind')}: {active.get('summary')}). "
+                        "Wait for completion or click 'Kill Active Render & Free RAM'."
+                    )
+            job_id = uuid.uuid4().hex[:12]
+            self._jobs[job_id] = {
+                "id": job_id,
+                "kind": kind,
+                "summary": summary,
+                "status": "running",
+                "started_at": time.time(),
+                "finished_at": None,
+                "logs": [],
+                "result": None,
+                "error": None,
+            }
+            self._active_job_id = job_id
+
+        def _worker() -> None:
+            try:
+                fn(job_id)
+            except Exception as exc:
+                with self._lock:
+                    if self._active_job_id == job_id:
+                        self._active_proc = None
+                        self._active_job_id = None
+                job = self._jobs.get(job_id)
+                if job and job.get("status") != "killed":
+                    self._emit(job_id, "error", {"error": str(exc)})
+
+        t = threading.Thread(target=_worker, daemon=True, name=f"studio-job-{job_id}")
+        t.start()
+        return job_id
+
+    def wait_for_job(self, job_id: str, timeout: float = 1800.0) -> dict[str, Any]:
+        """Block until a job finishes (used by MCP tools and test scripts)."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            j = self.get_job(job_id)
+            if not j:
+                raise RuntimeError(f"Unknown job: {job_id}")
+            if j["status"] == "done":
+                return j["result"] or {}
+            if j["status"] in ("error", "killed"):
+                raise RuntimeError(j.get("error") or f"Job {j['status']}")
+            time.sleep(0.25)
+        raise TimeoutError(f"Job {job_id} timed out after {timeout}s")
+
+
+JOB_MANAGER = JobManager()
+
+
+def _ensure_model_available(model_id: str) -> dict[str, Any] | None:
+    cfg = load_config()
+    entry = get_model_entry(model_id)
+    if cfg.get("offline_lock", True) and entry and not entry.get("downloaded"):
+        raise RuntimeError(
+            f"Offline Lock is active and '{model_id}' is not downloaded yet. "
+            "Click 'Download Now' for this model first."
+        )
+    if entry and entry.get("role") == "text_encoder":
+        raise RuntimeError(
+            f"'{model_id}' is an auxiliary text encoder, not a runnable image/video checkpoint."
+        )
+    return entry
+
+
+def build_image_job_args(
+    *,
+    prompt: str,
+    model: str = "AbstractFramework/z-image-turbo-8bit",
+    lora: str = "",
+    lora_scale: float = 0.8,
+    draft_preview: bool = True,
+    width: int = 0,
+    height: int = 0,
+    steps: int = 0,
+    seed: int = -1,
+    input_image: str = "",
+    parent_id: str | None = None,
+    use_seedvr2_hq: bool = False,
+) -> tuple[list[str], dict[str, Any]]:
+    """Build exact verified mlxgen CLI command for T2I / I2I."""
+    cfg = load_config()
+    entry = _ensure_model_available(model)
+    model_arg, _ = _resolve_model_arg(model)
+    resolved_seed = _resolve_seed(seed)
+
+    if width <= 0 or height <= 0:
+        w, h = (512, 512) if draft_preview else (1024, 1024)
+    else:
+        w, h = _snap_div32(width), _snap_div32(height)
+
+    if steps <= 0:
+        if entry:
+            steps = entry.get("default_steps_draft", 4) if draft_preview else entry.get("default_steps_hq", 9)
+        else:
+            steps = 4 if draft_preview else 12
+
+    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    item_id = uuid.uuid4().hex[:10]
+    mode_tag = "draft" if draft_preview else "hq"
+    out_path = OUTPUTS_DIR / f"img_{mode_tag}_{item_id}_s{resolved_seed}.png"
+
+    cmd = [
+        str(MLXGEN_BIN),
+        "generate",
+        "--model",
+        model_arg,
+        "--prompt",
+        prompt,
+        "--width",
+        str(w),
+        "--height",
+        str(h),
+        "--steps",
+        str(steps),
+        "--seed",
+        str(resolved_seed),
+        "--output",
+        str(out_path),
+        "--json-events",
+    ]
+
+    if cfg.get("mlx_low_ram", True):
+        cmd.append("--low-ram")
+    cache_gb = int(cfg.get("mlx_cache_limit_gb", 4))
+    if cache_gb > 0:
+        cmd.extend(["--mlx-cache-limit-gb", str(cache_gb)])
+
+    if entry and entry.get("custom") and entry.get("family") in {
+        "qwen",
+        "flux2",
+        "flux3",
+        "fibo",
+        "z-image",
+        "ernie-image",
+        "wan",
+        "bonsai",
+    }:
+        cmd.extend(["--family", entry["family"]])
+
+    if input_image:
+        cmd.extend(["--image", str(Path(input_image).expanduser().resolve())])
+
+    if lora.strip():
+        lora_arg, _ = _resolve_lora_arg(lora.strip())
+        cmd.extend(["--lora-paths", lora_arg, "--lora-scales", str(round(float(lora_scale), 3))])
+
+    meta = {
+        "id": item_id,
+        "media_type": "image",
+        "mode": "i2i" if input_image else "t2i",
+        "prompt": prompt,
+        "model": model,
+        "lora": lora.strip() or None,
+        "lora_scale": float(lora_scale) if lora.strip() else None,
+        "draft_preview": bool(draft_preview),
+        "width": w,
+        "height": h,
+        "steps": steps,
+        "seed": resolved_seed,
+        "input_image": input_image or None,
+        "output_path": str(out_path),
+        "output_url": f"/outputs/{out_path.name}",
+        "parent_id": parent_id,
+        "use_seedvr2_hq": bool(use_seedvr2_hq),
+    }
+    return cmd, meta
+
+
+def build_video_job_args(
+    *,
+    prompt: str,
+    model: str = "dgrauet/ltx-2.3-mlx-q8",
+    lora: str = "",
+    lora_scale: float = 0.8,
+    sync_audio: bool = True,
+    draft_preview: bool = True,
+    width: int = 0,
+    height: int = 0,
+    duration_sec: float = 2.0,
+    frames: int = 0,
+    seed: int = -1,
+    image_path: str = "",
+    strength: float = 0.85,
+    parent_id: str | None = None,
+) -> tuple[list[str], dict[str, Any]]:
+    """Build exact verified CLI command for LTX-2.3/2.5 (with sync audio) or Wan 2.2."""
+    cfg = load_config()
+    entry = _ensure_model_available(model)
+    model_arg, _ = _resolve_model_arg(model)
+    resolved_seed = _resolve_seed(seed)
+    fps = 24
+
+    if frames <= 0:
+        raw_frames = 49 if draft_preview else max(49, round(float(duration_sec) * fps) + 1)
+    else:
+        raw_frames = int(frames)
+    snapped_frames = _snap_ltx_frames(raw_frames)
+
+    if width <= 0 or height <= 0:
+        w, h = (512, 288) if draft_preview else (1280, 704)
+    else:
+        w, h = _snap_div32(width), _snap_div32(height)
+
+    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    item_id = uuid.uuid4().hex[:10]
+    mode_tag = "draft" if draft_preview else "hq"
+    out_path = OUTPUTS_DIR / f"vid_{mode_tag}_{item_id}_s{resolved_seed}.mp4"
+
+    engine = entry.get("engine") if entry else ("ltx-2-mlx" if "ltx" in model.lower() else "mlx-gen")
+
+    if engine == "ltx-2-mlx":
+        cmd = [
+            str(LTX_BIN),
+            "generate",
+            "--model",
+            model_arg,
+            "--prompt",
+            prompt,
+            "--output",
+            str(out_path),
+            "-W",
+            str(w),
+            "-H",
+            str(h),
+            "--frames",
+            str(snapped_frames),
+            "--frame-rate",
+            str(fps),
+            "--seed",
+            str(resolved_seed),
+        ]
+        if draft_preview:
+            cmd.append("--distilled")
+        else:
+            cmd.append("--two-stages-hq")
+        if cfg.get("ltx_low_ram", True):
+            cmd.append("--low-ram")
+        if not sync_audio:
+            cmd.append("--no-audio")
+        if image_path:
+            img_resolved = str(Path(image_path).expanduser().resolve())
+            cmd.extend(["--image", img_resolved, "0", str(round(float(strength), 3)), "auto"])
+        if lora.strip():
+            lora_arg, _ = _resolve_lora_arg(lora.strip())
+            cmd.extend(["--lora", lora_arg, str(round(float(lora_scale), 3))])
+        actual_audio = bool(sync_audio)
+    else:
+        # mlx-gen Wan 2.2 route
+        steps = (entry.get("default_steps_draft", 10) if draft_preview else entry.get("default_steps_hq", 25)) if entry else (10 if draft_preview else 25)
+        cmd = [
+            str(MLXGEN_BIN),
+            "generate",
+            "--model",
+            model_arg,
+            "--prompt",
+            prompt,
+            "--width",
+            str(w),
+            "--height",
+            str(h),
+            "--frames",
+            str(snapped_frames),
+            "--fps",
+            str(fps),
+            "--steps",
+            str(steps),
+            "--seed",
+            str(resolved_seed),
+            "--output",
+            str(out_path),
+            "--json-events",
+        ]
+        if cfg.get("mlx_low_ram", True):
+            cmd.append("--low-ram")
+        cache_gb = int(cfg.get("mlx_cache_limit_gb", 4))
+        if cache_gb > 0:
+            cmd.extend(["--mlx-cache-limit-gb", str(cache_gb)])
+        if image_path:
+            cmd.extend(["--image-path", str(Path(image_path).expanduser().resolve())])
+        if lora.strip():
+            lora_arg, _ = _resolve_lora_arg(lora.strip())
+            cmd.extend(["--lora-paths", lora_arg, "--lora-scales", str(round(float(lora_scale), 3))])
+        actual_audio = False
+
+    meta = {
+        "id": item_id,
+        "media_type": "video",
+        "mode": "i2v" if image_path else "t2v",
+        "engine": engine,
+        "prompt": prompt,
+        "model": model,
+        "lora": lora.strip() or None,
+        "lora_scale": float(lora_scale) if lora.strip() else None,
+        "sync_audio": actual_audio,
+        "draft_preview": bool(draft_preview),
+        "width": w,
+        "height": h,
+        "frames": snapped_frames,
+        "fps": fps,
+        "seed": resolved_seed,
+        "input_image": image_path or None,
+        "strength": float(strength) if image_path else None,
+        "output_path": str(out_path),
+        "output_url": f"/outputs/{out_path.name}",
+        "parent_id": parent_id,
+    }
+    return cmd, meta
+
+
+def start_image_job(**kwargs: Any) -> str:
+    cmd, meta = build_image_job_args(**kwargs)
+    use_seedvr2 = meta.pop("use_seedvr2_hq", False)
+    entry = get_model_entry(meta["model"])
+    est_ram = int((entry or {}).get("est_ram_gb") or 12)
+    hw_fit = (entry or {}).get("hw_fit", "fits")
+    required_gb = float(est_ram + 4)
+
+    def _run(job_id: str) -> None:
+        offload_res: dict[str, Any] = {"offloaded": False}
+        if load_config().get("auto_offload_omlx", True):
+            offload_res = offload_omlx_if_needed(required_gb=required_gb, force=(hw_fit == "heavy"))
+            JOB_MANAGER._emit(job_id, "log", {"line": f"[AUTO-RAM] {offload_res['reason']} (free: {offload_res.get('available_gb', '--')} GB)"})
+
+        def _after() -> dict[str, Any]:
+            out_file = Path(meta["output_path"])
+            if not out_file.exists():
+                raise RuntimeError(f"Expected output image not created: {out_file}")
+            # Optional SeedVR2 2x upscale when promoting to HQ and SeedVR2 is cached locally
+            if use_seedvr2 and not meta["draft_preview"]:
+                seedvr2_entry = get_model_entry("AbstractFramework/seedvr2-3b-8bit")
+                if seedvr2_entry and seedvr2_entry.get("downloaded"):
+                    upscaled_path = out_file.with_name(f"{out_file.stem}_seedvr2x.png")
+                    up_cmd = [
+                        str(MLXGEN_BIN),
+                        "upscale",
+                        "--model",
+                        "AbstractFramework/seedvr2-3b-8bit",
+                        "--image-path",
+                        str(out_file),
+                        "--resolution",
+                        "2x",
+                        "--low-ram",
+                        "--mlx-cache-limit-gb",
+                        str(int(load_config().get("mlx_cache_limit_gb", 4))),
+                        "--output",
+                        str(upscaled_path),
+                        "--json-events",
+                    ]
+                    JOB_MANAGER._run_subprocess(job_id, up_cmd, allow_network=False, emit_done=False)
+                    if upscaled_path.exists():
+                        meta["output_path"] = str(upscaled_path)
+                        meta["output_url"] = f"/outputs/{upscaled_path.name}"
+                        meta["upscaled_with"] = "AbstractFramework/seedvr2-3b-8bit"
+
+            meta["created_at"] = datetime.now(timezone.utc).isoformat()
+            save_history_item(meta)
+            return meta
+
+        try:
+            JOB_MANAGER._run_subprocess(job_id, cmd, allow_network=False, post_hook=_after)
+        finally:
+            if offload_res.get("offloaded"):
+                JOB_MANAGER._emit(job_id, "log", {"line": "[AUTO-RAM] Restoring local oMLX Qwen 4 in background…"})
+                restore_omlx_after_offload(offload_res.get("method"))
+
+    label = f"{'Draft' if meta['draft_preview'] else 'HQ'} Image ({meta['model']})"
+    return JOB_MANAGER.start_job("image", label, _run)
+
+
+def start_video_job(**kwargs: Any) -> str:
+    cmd, meta = build_video_job_args(**kwargs)
+    entry = get_model_entry(meta["model"])
+    est_ram = int((entry or {}).get("est_ram_gb") or 16)
+    hw_fit = (entry or {}).get("hw_fit", "fits")
+    required_gb = float(est_ram + (8 if not meta["draft_preview"] else 6))
+
+    def _run(job_id: str) -> None:
+        offload_res: dict[str, Any] = {"offloaded": False}
+        if load_config().get("auto_offload_omlx", True):
+            offload_res = offload_omlx_if_needed(required_gb=required_gb, force=(hw_fit == "heavy" or not meta["draft_preview"]))
+            JOB_MANAGER._emit(job_id, "log", {"line": f"[AUTO-RAM] {offload_res['reason']} (free: {offload_res.get('available_gb', '--')} GB)"})
+
+        def _after() -> dict[str, Any]:
+            out_file = Path(meta["output_path"])
+            if not out_file.exists():
+                raise RuntimeError(f"Expected output video not created: {out_file}")
+            meta["created_at"] = datetime.now(timezone.utc).isoformat()
+            save_history_item(meta)
+            return meta
+
+        try:
+            JOB_MANAGER._run_subprocess(job_id, cmd, allow_network=False, post_hook=_after)
+        finally:
+            if offload_res.get("offloaded"):
+                JOB_MANAGER._emit(job_id, "log", {"line": "[AUTO-RAM] Restoring local oMLX Qwen 4 in background…"})
+                restore_omlx_after_offload(offload_res.get("method"))
+
+    label = f"{'Draft' if meta['draft_preview'] else 'HQ'} {meta['mode'].upper()} ({meta['model']})"
+    return JOB_MANAGER.start_job("video", label, _run)
+
+
+def start_promote_hq_job(history_id: str, use_seedvr2: bool = True) -> str:
+    """Lock exact seed & prompt from a completed draft and re-run at full HQ."""
+    item = get_history_item(history_id)
+    if not item:
+        raise ValueError(f"History item not found: {history_id}")
+
+    if item["media_type"] == "image":
+        return start_image_job(
+            prompt=item["prompt"],
+            model=item["model"],
+            lora=item.get("lora") or "",
+            lora_scale=float(item.get("lora_scale") or 0.8),
+            draft_preview=False,
+            width=1024,
+            height=1024,
+            seed=int(item["seed"]),
+            input_image=item.get("input_image") or "",
+            parent_id=item["id"],
+            use_seedvr2_hq=use_seedvr2,
+        )
+    return start_video_job(
+        prompt=item["prompt"],
+        model=item["model"],
+        lora=item.get("lora") or "",
+        lora_scale=float(item.get("lora_scale") or 0.8),
+        sync_audio=bool(item.get("sync_audio", True)),
+        draft_preview=False,
+        width=1280,
+        height=704,
+        frames=max(97, int(item.get("frames") or 97)),
+        seed=int(item["seed"]),
+        image_path=item.get("input_image") or "",
+        strength=float(item.get("strength") or 0.85),
+        parent_id=item["id"],
+    )
+
+
+def start_download_job(repo_id: str) -> str:
+    """Explicitly download a Hugging Face model or LoRA into local cache."""
+    entry = get_model_entry(repo_id)
+    actual_repo = entry["repo_id"] if entry else repo_id
+    engine = entry.get("engine") if entry else "hf"
+    role = entry.get("role") if entry else "checkpoint"
+
+    if engine == "mlx-gen" and role in ("checkpoint", "upscaler"):
+        cmd = [str(MLXGEN_BIN), "download", "--model", actual_repo]
+    else:
+        py_code = (
+            "from huggingface_hub import snapshot_download; "
+            f"path = snapshot_download(repo_id={actual_repo!r}); "
+            "print('Downloaded snapshot to:', path)"
+        )
+        cmd = [str(STUDIO_PYTHON), "-c", py_code]
+
+    def _run(job_id: str) -> None:
+        def _after() -> dict[str, Any]:
+            refreshed = scan_hf_cache()
+            match = next((m for m in refreshed if m["repo_id"] == actual_repo), None)
+            return {
+                "repo_id": actual_repo,
+                "downloaded": bool(match and match["downloaded"]),
+                "disk_size_human": match["disk_size_human"] if match else "Unknown",
+                "local_path": match["local_path"] if match else None,
+            }
+
+        JOB_MANAGER._run_subprocess(job_id, cmd, allow_network=True, post_hook=_after)
+
+    return JOB_MANAGER.start_job("download", f"Download {actual_repo}", _run)

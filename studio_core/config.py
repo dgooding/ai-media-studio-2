@@ -1,0 +1,108 @@
+"""Configuration, paths, and Apple Silicon unified memory telemetry."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import psutil
+
+STUDIO_HOME = Path(os.environ.get("AI_MEDIA_STUDIO_HOME", Path(__file__).resolve().parent.parent))
+MODELS_DIR = STUDIO_HOME / "models"
+OUTPUTS_DIR = STUDIO_HOME / "outputs"
+UPLOADS_DIR = OUTPUTS_DIR / "uploads"
+WEB_DIR = STUDIO_HOME / "web"
+
+CONFIG_PATH = STUDIO_HOME / "config.json"
+MODELS_JSON_PATH = STUDIO_HOME / "models.json"
+HISTORY_PATH = OUTPUTS_DIR / "history.json"
+
+STUDIO_PYTHON = STUDIO_HOME / ".venv" / "bin" / "python"
+HF_BIN = STUDIO_HOME / ".venv" / "bin" / "hf"
+MLXGEN_BIN = STUDIO_HOME / ".venv-mlxgen" / "bin" / "mlxgen"
+LTX_BIN = STUDIO_HOME / "engines" / "ltx-2-mlx" / ".venv" / "bin" / "ltx-2-mlx"
+OMLX_BIN = Path(shutil.which("omlx") or (Path.home() / ".local" / "bin" / "omlx"))
+
+HF_HUB_CACHE = Path.home() / ".cache" / "huggingface" / "hub"
+HF_TOKEN_FILE = Path.home() / ".cache" / "huggingface" / "token"
+
+
+def detect_system_memory_gb() -> int:
+    """Detect total physical unified memory in GB via sysctl or psutil."""
+    try:
+        out = subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True, timeout=2).strip()
+        return max(1, round(int(out) / (1024**3)))
+    except Exception:
+        return max(1, round(psutil.virtual_memory().total / (1024**3)))
+
+
+def default_config() -> dict[str, Any]:
+    """Return optimal defaults tuned for 64GB Apple Silicon alongside oMLX Qwen 4."""
+    total_gb = detect_system_memory_gb()
+    # Reserve ample headroom for active oMLX + Qwen4 (~25-28 GB on 64 GB Mac)
+    low_ram_default = total_gb <= 64
+    return {
+        "total_ram_gb": total_gb,
+        "offline_lock": True,
+        "omlx_base_url": "http://127.0.0.1:8000/v1",
+        "auto_offload_omlx": True,
+        "omlx_admin_token": "",
+        "ltx_default_quant": "q8",
+        "ltx_fallback_quant": "q4",
+        "ltx_low_ram": low_ram_default,
+        "mlx_low_ram": True,
+        "mlx_cache_limit_gb": 4 if total_gb <= 64 else 8,
+        "host": "127.0.0.1",
+        "port": 7860,
+    }
+
+
+def load_config() -> dict[str, Any]:
+    """Load config.json, creating it with hardware-tuned defaults if absent."""
+    defaults = default_config()
+    if not CONFIG_PATH.exists():
+        save_config(defaults)
+        return defaults
+    try:
+        data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        merged = {**defaults, **data}
+        merged["total_ram_gb"] = defaults["total_ram_gb"]
+        return merged
+    except Exception:
+        save_config(defaults)
+        return defaults
+
+
+def save_config(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Persist config.json cleanly."""
+    STUDIO_HOME.mkdir(parents=True, exist_ok=True)
+    CONFIG_PATH.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    return cfg
+
+
+def get_memory_telemetry() -> dict[str, Any]:
+    """Return live unified memory telemetry via psutil."""
+    vm = psutil.virtual_memory()
+    total_gb = round(vm.total / (1024**3), 1)
+    available_gb = round(vm.available / (1024**3), 1)
+    used_gb = round((vm.total - vm.available) / (1024**3), 1)
+    return {
+        "total_gb": total_gb,
+        "used_gb": used_gb,
+        "available_gb": available_gb,
+        "percent": round(vm.percent, 1),
+    }
+
+
+def check_hf_token() -> bool:
+    """Check offline whether a Hugging Face token exists for gated repos."""
+    if os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN"):
+        return True
+    try:
+        return HF_TOKEN_FILE.exists() and bool(HF_TOKEN_FILE.read_text(encoding="utf-8").strip())
+    except Exception:
+        return False

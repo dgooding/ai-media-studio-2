@@ -1,0 +1,18 @@
+# Virtual environments & MLX engines
+.venv/
+.venv-mlxgen/
+engines/
+
+# Local models, generated media, logs & user config
+models/
+outputs/
+config.json
+*.log
+
+# Python & OS artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.DS_Store
+.env
+.env.*

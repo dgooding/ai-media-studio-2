@@ -1,0 +1,1466 @@
+const state = {
+  viewMode: localStorage.getItem('studio_view_mode') || 'simple',
+  status: null,
+  models: [],
+  history: [],
+  discovered: [],
+  scanPreset: 'unfiltered_video',
+  imgDraft: true,
+  vidDraft: true,
+  imgI2IPath: '',
+  vidI2VPath: '',
+  vidI2VUrl: '',
+  lastImgItem: null,
+  lastVidItem: null,
+  activeSource: null,
+  // Simple view state
+  simpleMedia: 'image',
+  simpleStyle: 'standard',
+  simpleDraft: true,
+  simpleEnhance: true,
+  simpleFramePath: '',
+  simpleFrameUrl: '',
+  simpleHeroItem: null,
+  simpleRecDownloadId: '',
+  presets: { image: [], video: [] },
+  undoSimplePrompt: null,
+  undoImgPrompt: null,
+  undoVidPrompt: null,
+  lbItem: null,
+  lbZoomMode: 'fit',
+  lbScale: 1.0,
+};
+
+const $ = (id) => document.getElementById(id);
+
+function appendLog(line) {
+  const el = $('console-log');
+  if (!el) return;
+  el.textContent += (el.textContent.endsWith('\n') ? '' : '\n') + line;
+  el.scrollTop = el.scrollHeight;
+}
+
+async function api(url, opts = {}) {
+  const res = await fetch(url, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+function modelById(id) {
+  return state.models.find((m) => m.id === id || m.repo_id === id);
+}
+
+function setViewMode(mode) {
+  state.viewMode = mode === 'advanced' ? 'advanced' : 'simple';
+  localStorage.setItem('studio_view_mode', state.viewMode);
+  document.body.classList.toggle('mode-simple', state.viewMode === 'simple');
+  document.body.classList.toggle('mode-advanced', state.viewMode === 'advanced');
+  $('view-mode-simple').classList.toggle('active', state.viewMode === 'simple');
+  $('view-mode-advanced').classList.toggle('active', state.viewMode === 'advanced');
+}
+
+function formatOptionLabel(m) {
+  const star = m.recommended && m.role !== 'lora' ? '★ ' : '';
+  const tag = m.downloaded ? `[Already Downloaded · ${m.disk_size_human}]` : '[Download Now]';
+  const ram = m.role !== 'lora' && m.est_ram_gb ? ` · ~${m.est_ram_gb}GB` : '';
+  const gated = m.gated ? ' · GATED' : '';
+  return `${star}${m.name} — ${tag}${ram}${gated}`;
+}
+
+function hwBadgeHtml(m) {
+  if (!m) return '';
+  let cls = 'badge-fits';
+  if (m.hw_fit === 'recommended') cls = 'badge-rec';
+  else if (m.hw_fit === 'heavy') cls = 'badge-heavy';
+  const fit = m.hw_badge ? `<span class="badge ${cls}" title="${m.hw_note || ''}">${m.hw_badge}</span>` : '';
+  const unf = m.unfiltered ? `<span class="badge badge-unfiltered">Unfiltered</span>` : '';
+  const auto = m.auto_discovered ? `<span class="badge badge-olive">Auto-Discovered</span>` : '';
+  return `${fit}${unf}${auto}`;
+}
+
+function renderStatusBadgeRow(container, m, allowHide = false) {
+  if (!m) {
+    if (allowHide) container.classList.add('hidden');
+    container.innerHTML = '';
+    return;
+  }
+  container.classList.remove('hidden');
+  const statusBadge = m.downloaded
+    ? `<span class="badge badge-olive">Already Downloaded · ${m.disk_size_human}</span>`
+    : `<span class="badge badge-cobalt">Not Cached</span>`;
+  const gatedBadge = m.gated
+    ? `<span class="badge ${m.hf_token_present ? 'badge-muted' : 'badge-warn'}">${m.hf_token_present ? 'Gated · Token OK' : 'Gated · Needs HF_TOKEN'}</span>`
+    : '';
+  const actionBtn = m.downloaded
+    ? ''
+    : `<button class="btn btn-sm btn-cobalt" onclick="triggerDownload('${m.repo_id}')">Download Now</button>`;
+
+  container.innerHTML = `
+    <div style="display:flex;flex-direction:column;gap:4px;">
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        ${statusBadge}
+        ${hwBadgeHtml(m)}
+        ${gatedBadge}
+        <span class="mono" style="font-size:11px;color:var(--muted);">${m.repo_id}</span>
+      </div>
+      ${m.hw_note ? `<div style="font-size:11px;color:var(--muted);">${m.hw_note}</div>` : ''}
+    </div>
+    <div>${actionBtn}</div>
+  `;
+}
+
+function populateSelectors() {
+  const imgBaseSel = $('img-base-select');
+  const imgUnfSel = $('img-unfiltered-select');
+  const vidBaseSel = $('vid-base-select');
+  const vidUnfSel = $('vid-unfiltered-select');
+
+  const prevImgBase = imgBaseSel.value;
+  const prevImgUnf = imgUnfSel.value;
+  const prevVidBase = vidBaseSel.value;
+  const prevVidUnf = vidUnfSel.value;
+
+  const imgModels = state.models.filter((m) => m.category === 'image' && m.role === 'checkpoint');
+  const unfImgModels = state.models.filter((m) => m.category === 'unfiltered' && m.role === 'checkpoint');
+  const vidModels = state.models.filter((m) => (m.category === 'video_audio' || m.category === 'video') && m.role === 'checkpoint');
+  const unfVidModels = state.models.filter((m) => m.category === 'unfiltered_video' && m.role === 'checkpoint');
+
+  imgBaseSel.innerHTML = imgModels.map((m) => `<option value="${m.id}">${formatOptionLabel(m)}</option>`).join('');
+  imgUnfSel.innerHTML = `<option value="">None (Use Base Image Model)</option>` +
+    unfImgModels.map((m) => `<option value="${m.id}">${formatOptionLabel(m)}</option>`).join('');
+  vidBaseSel.innerHTML = vidModels.map((m) => `<option value="${m.id}">${formatOptionLabel(m)}</option>`).join('');
+  vidUnfSel.innerHTML = `<option value="">None (Use Base Video Model)</option>` +
+    unfVidModels.map((m) => `<option value="${m.id}">${formatOptionLabel(m)}</option>`).join('');
+
+  if (prevImgBase && imgModels.some((m) => m.id === prevImgBase)) imgBaseSel.value = prevImgBase;
+  if (prevImgUnf && unfImgModels.some((m) => m.id === prevImgUnf)) imgUnfSel.value = prevImgUnf;
+  if (prevVidBase && vidModels.some((m) => m.id === prevVidBase)) {
+    vidBaseSel.value = prevVidBase;
+  } else if (state.status?.config?.ltx_default_quant === 'q4') {
+    vidBaseSel.value = 'dgrauet/ltx-2.3-mlx-q4';
+  }
+  if (prevVidUnf && unfVidModels.some((m) => m.id === prevVidUnf)) vidUnfSel.value = prevVidUnf;
+
+  refreshImageSelectionMeta();
+  refreshVideoSelectionMeta();
+  populateSimpleModels();
+}
+
+/* ---------- SIMPLE VIEW LOGIC ---------- */
+function populateSimpleModels() {
+  const sel = $('simple-model-select');
+  const dlBtn = $('simple-download-rec-btn');
+  const isVideo = state.simpleMedia !== 'image';
+  const wantUnfiltered = state.simpleStyle === 'unfiltered';
+
+  // STRICT: ONLY downloaded checkpoints matching current media mode
+  const downloaded = state.models.filter((m) => {
+    if (!m.downloaded || m.role !== 'checkpoint') return false;
+    if (state.simpleMedia === 'image') return !!m.supports_t2i;
+    if (state.simpleMedia === 'i2v') return !!m.supports_i2v;
+    return !!m.supports_t2v;
+  });
+
+  // Sort style-matching and recommended models first
+  downloaded.sort((a, b) => {
+    const aMatch = (!!a.unfiltered === wantUnfiltered) ? 0 : 1;
+    const bMatch = (!!b.unfiltered === wantUnfiltered) ? 0 : 1;
+    if (aMatch !== bMatch) return aMatch - bMatch;
+    if (a.recommended !== b.recommended) return a.recommended ? -1 : 1;
+    return (a.est_ram_gb || 16) - (b.est_ram_gb || 16);
+  });
+
+  const prev = sel.value;
+  if (downloaded.length === 0) {
+    sel.innerHTML = `<option value="">No downloaded ${isVideo ? 'video' : 'image'} models yet</option>`;
+    sel.disabled = true;
+    // Suggest best recommended model to download
+    const recCandidate = state.models.find((m) =>
+      m.role === 'checkpoint' &&
+      !m.gated &&
+      (isVideo ? (wantUnfiltered ? m.category === 'unfiltered_video' : m.category === 'video_audio') : m.category === 'image') &&
+      m.recommended
+    );
+    if (recCandidate) {
+      state.simpleRecDownloadId = recCandidate.repo_id;
+      dlBtn.textContent = `Download ${recCandidate.name.split('(')[0].trim()} (~${recCandidate.est_ram_gb} GB)`;
+      dlBtn.classList.remove('hidden');
+    } else {
+      dlBtn.classList.add('hidden');
+    }
+  } else {
+    sel.disabled = false;
+    dlBtn.classList.add('hidden');
+    sel.innerHTML = downloaded.map((m) => {
+      const star = m.recommended ? '★ ' : '';
+      const unf = m.unfiltered ? '[Unfiltered] ' : '';
+      const aud = m.supports_audio ? ' · 48kHz Audio' : '';
+      return `<option value="${m.id}">${star}${unf}${m.name} (${m.disk_size_human}${aud})</option>`;
+    }).join('');
+    if (prev && downloaded.some((m) => m.id === prev)) {
+      sel.value = prev;
+    } else {
+      sel.value = downloaded[0].id;
+    }
+  }
+  updateSimpleRoutingSummary();
+}
+
+function updateSimpleRoutingSummary() {
+  const kf = $('simple-keyframe-chip');
+  kf.classList.toggle('hidden', !state.simpleFramePath);
+  if (state.simpleFrameUrl) $('simple-keyframe-img').src = state.simpleFrameUrl;
+
+  const selId = $('simple-model-select').value;
+  const m = modelById(selId);
+  const autoOffload = state.status?.config?.auto_offload_omlx ?? true;
+  const omlxMem = state.status?.omlx?.model_memory_gb || 0;
+
+  if (!m) {
+    $('simple-routing-summary').innerHTML =
+      `<span style="color:var(--warn);">No downloaded model selected — click <strong>Download Recommended</strong> or switch to <strong>Advanced → Model Manager</strong>.</span>`;
+    $('simple-audio-note').textContent = state.simpleMedia === 'image' ? 'Image Mode' : 'Video Mode';
+    return;
+  }
+
+  const willOffload = autoOffload && omlxMem > 1 && (m.hw_fit === 'heavy' || state.simpleMedia !== 'image' || !state.simpleDraft);
+  const ramMsg = willOffload
+    ? `Auto-Offloads Qwen 4 (${omlxMem} GB) if needed → Restores After`
+    : `~${m.est_ram_gb || 12} GB peak · Coexists smoothly with Qwen 4`;
+
+  $('simple-routing-summary').innerHTML =
+    `<strong style="color:var(--olive);">✓ ${m.name}</strong> · ${m.disk_size_human} · ${ramMsg}`;
+
+  if (state.simpleMedia === 'image') {
+    $('simple-audio-note').textContent = state.simpleDraft ? '512×512 Fast Draft' : '1024×1024 Full HD';
+  } else {
+    const res = state.simpleDraft ? '512×288 Draft' : '1280×704 HQ';
+    $('simple-audio-note').textContent = m.supports_audio ? `${res} · 48kHz Sync Audio` : `${res} · Silent Video`;
+  }
+}
+
+function renderSimpleHero(item) {
+  state.simpleHeroItem = item || null;
+  const mediaEl = $('simple-hero-media');
+  const actionsEl = $('simple-hero-actions');
+  $('simple-qa-card').classList.add('hidden');
+
+  if (!item) {
+    mediaEl.innerHTML = `<div class="stage-placeholder">Pick a <strong>Downloaded Model</strong> below and describe what you want to create.</div>`;
+    $('simple-hero-caption').textContent = 'Ready to create locally on Apple Silicon MLX.';
+    $('simple-hero-seed').textContent = '';
+    actionsEl.classList.add('hidden');
+    return;
+  }
+
+  const mediaTag = item.media_type === 'video'
+    ? `<video src="${item.output_url}?t=${Date.now()}" controls autoplay loop></video>`
+    : `<img src="${item.output_url}?t=${Date.now()}" alt="Render" />`;
+  const modelName = modelById(item.model)?.name || item.model;
+  const qLabel = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height}`;
+
+  mediaEl.innerHTML = `
+    ${mediaTag}
+    <div class="hero-badge-top">
+      <span class="glass-chip olive">${qLabel}</span>
+      <span class="glass-chip">${modelName}</span>
+    </div>
+    <span class="expand-hint">⤢ Click to Scale</span>
+  `;
+  const heroMedia = mediaEl.querySelector('img, video');
+  if (heroMedia && item.media_type === 'image') {
+    heroMedia.onclick = () => openLightbox(item);
+  }
+  $('simple-hero-caption').textContent = item.prompt || '';
+  $('simple-hero-seed').textContent = `seed ${item.seed}`;
+
+  actionsEl.classList.remove('hidden');
+  $('simple-upgrade-btn').classList.toggle('hidden', !item.draft_preview);
+  $('simple-animate-btn').classList.toggle('hidden', item.media_type !== 'image');
+  renderSimpleFilmstrip();
+}
+
+function renderSimpleFilmstrip() {
+  const strip = $('simple-filmstrip');
+  if (!state.history.length) {
+    strip.classList.add('hidden');
+    strip.innerHTML = '';
+    return;
+  }
+  strip.classList.remove('hidden');
+  const recent = state.history.slice(0, 14);
+  strip.innerHTML = `<span class="filmstrip-label">Recent</span>` + recent.map((item) => {
+    const active = state.simpleHeroItem?.id === item.id ? 'active' : '';
+    const thumb = item.media_type === 'video'
+      ? `<video src="${item.output_url}" muted></video>`
+      : `<img src="${item.output_url}" alt="Thumb" />`;
+    const shortTitle = (item.prompt || 'Render').replace(/^["']/, '').slice(0, 18);
+    return `
+      <button class="thumb-btn ${active}" onclick="selectSimpleHistory('${item.id}')">
+        ${thumb}
+        <div class="thumb-meta">
+          <strong>${shortTitle}…</strong>
+          <span>${item.media_type === 'video' ? '▶ ' : ''}${item.draft_preview ? 'Draft' : 'HQ'} · ${item.width}×${item.height}</span>
+        </div>
+      </button>
+    `;
+  }).join('');
+}
+
+window.selectSimpleHistory = (id) => {
+  const item = state.history.find((x) => x.id === id);
+  if (item) renderSimpleHero(item);
+};
+
+function setSimpleKeyframe(path, url) {
+  state.simpleFramePath = path;
+  state.simpleFrameUrl = url;
+  state.simpleMedia = 'i2v';
+  document.querySelectorAll('#simple-media-group .chip-opt').forEach((b) =>
+    b.classList.toggle('active', b.dataset.media === 'i2v')
+  );
+  populateSimpleModels();
+  populateSimplePresets();
+}
+
+function setSimpleProgress(visible, label = '', pct = 0) {
+  const strip = $('simple-progress-strip');
+  strip.classList.toggle('hidden', !visible);
+  if (visible) {
+    $('simple-progress-label').textContent = label;
+    $('simple-progress-bar').style.width = `${pct}%`;
+  } else {
+    $('simple-progress-bar').style.width = '0%';
+  }
+}
+
+/* ---------- DYNAMIC PROMPT PRESETS & REWRITER ---------- */
+async function refreshPresets() {
+  try {
+    const data = await api('/api/presets');
+    state.presets = {
+      image: data.image || [],
+      video: data.video || [],
+    };
+    const renderOpts = (list) =>
+      list.map((p) => `<option value="${p.id}" title="${p.short_desc}">${p.name}</option>`).join('');
+    $('img-preset-select').innerHTML = renderOpts(state.presets.image);
+    $('vid-preset-select').innerHTML = renderOpts(state.presets.video);
+    populateSimplePresets();
+  } catch (err) {
+    console.error('Failed to load presets:', err);
+  }
+}
+
+function populateSimplePresets() {
+  const sel = $('simple-preset-select');
+  if (!sel) return;
+  const list = state.simpleMedia === 'image' ? (state.presets.image || []) : (state.presets.video || []);
+  const prev = sel.value;
+  sel.innerHTML = list.map((p) => `<option value="${p.id}" title="${p.short_desc}">${p.name}</option>`).join('');
+  if (prev && list.some((p) => p.id === prev)) {
+    sel.value = prev;
+  }
+}
+
+const _REWRITE_SCOPES = {
+  simple: { promptId: 'simple-prompt', presetId: 'simple-preset-select', btnId: 'simple-rewrite-btn', undoId: 'simple-undo-btn', undoKey: 'undoSimplePrompt' },
+  img: { promptId: 'img-prompt', presetId: 'img-preset-select', btnId: 'img-enhance-btn', undoId: 'img-undo-btn', undoKey: 'undoImgPrompt' },
+  vid: { promptId: 'vid-prompt', presetId: 'vid-preset-select', btnId: 'vid-enhance-btn', undoId: 'vid-undo-btn', undoKey: 'undoVidPrompt' },
+};
+
+async function runPresetRewrite(scope) {
+  const cfg = _REWRITE_SCOPES[scope];
+  const promptEl = $(cfg.promptId);
+  const raw = promptEl.value.trim();
+  if (!raw) return alert('Enter a short description first.');
+
+  const btn = $(cfg.btnId);
+  btn.disabled = true;
+  if (scope === 'simple') setSimpleProgress(true, 'Rewriting prompt with Local Qwen 4…', 30);
+
+  let mediaType = 'image';
+  let syncAudio = false;
+  if (scope === 'simple') {
+    mediaType = state.simpleMedia === 'image' ? 'image' : (state.simpleFramePath ? 'i2v' : 'video');
+    const m = modelById($('simple-model-select').value);
+    syncAudio = mediaType !== 'image' ? (m ? !!m.supports_audio : true) : false;
+  } else if (scope === 'vid') {
+    mediaType = state.vidI2VPath ? 'i2v' : 'video';
+    syncAudio = $('vid-sync-audio').checked;
+  }
+
+  try {
+    // Preserve original rough seed when auditioning multiple presets on the same prompt
+    if (!state[cfg.undoKey] || promptEl.dataset.lastRewritten !== raw) {
+      state[cfg.undoKey] = raw;
+    }
+    const baseInput = state[cfg.undoKey];
+    const presetId = $(cfg.presetId).value || 'auto';
+    const res = await api('/api/enhance', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        raw_prompt: baseInput,
+        media_type: mediaType,
+        sync_audio: syncAudio,
+        preset_id: presetId,
+      }),
+    });
+    const nextPrompt = res.enhanced_prompt || raw;
+    promptEl.value = nextPrompt;
+    promptEl.dataset.lastRewritten = nextPrompt;
+    $(cfg.undoId).classList.remove('hidden');
+    appendLog(
+      res.fallback
+        ? `Preset "${res.preset_name}" applied via offline template (${res.reason || 'oMLX offline'})`
+        : `Rewrote with "${res.preset_name}" via local ${res.model_id}`
+    );
+  } finally {
+    btn.disabled = false;
+    if (scope === 'simple') setSimpleProgress(false);
+  }
+}
+
+function undoPromptRewrite(scope) {
+  const cfg = _REWRITE_SCOPES[scope];
+  if (state[cfg.undoKey] !== null) {
+    $(cfg.promptId).value = state[cfg.undoKey];
+    delete $(cfg.promptId).dataset.lastRewritten;
+    state[cfg.undoKey] = null;
+  }
+  $(cfg.undoId).classList.add('hidden');
+}
+
+/* ---------- ADVANCED VIEW LOGIC ---------- */
+function populateLoraSelect(selectEl, family) {
+  const prev = selectEl.value;
+  const loras = state.models.filter((m) => m.role === 'lora' && (!family || m.family === family));
+  selectEl.innerHTML = `<option value="">None</option>` +
+    loras.map((m) => `<option value="${m.id}">${m.unfiltered ? '[Unfiltered] ' : ''}${formatOptionLabel(m)}</option>`).join('');
+  if (prev && loras.some((m) => m.id === prev)) selectEl.value = prev;
+}
+
+function activeImageModelEntry() {
+  const unf = $('img-unfiltered-select').value;
+  const base = $('img-base-select').value;
+  return modelById(unf || base);
+}
+
+function activeVideoModelEntry() {
+  const unf = $('vid-unfiltered-select').value;
+  const base = $('vid-base-select').value;
+  return modelById(unf || base);
+}
+
+function refreshImageSelectionMeta() {
+  const base = modelById($('img-base-select').value);
+  const unf = modelById($('img-unfiltered-select').value);
+  renderStatusBadgeRow($('img-base-status'), base, false);
+  renderStatusBadgeRow($('img-unfiltered-status'), unf, true);
+
+  const active = unf || base;
+  populateLoraSelect($('img-lora-select'), active?.family);
+  renderStatusBadgeRow($('img-lora-status'), modelById($('img-lora-select').value), true);
+}
+
+function refreshVideoSelectionMeta() {
+  const base = modelById($('vid-base-select').value);
+  const unf = modelById($('vid-unfiltered-select').value);
+  renderStatusBadgeRow($('vid-base-status'), base, false);
+  renderStatusBadgeRow($('vid-unfiltered-status'), unf, true);
+
+  const active = unf || base;
+  populateLoraSelect($('vid-lora-select'), active?.family);
+  renderStatusBadgeRow($('vid-lora-status'), modelById($('vid-lora-select').value), true);
+
+  const syncBox = $('vid-sync-audio');
+  if (active && !active.supports_audio) {
+    syncBox.checked = false;
+    syncBox.disabled = true;
+  } else {
+    syncBox.disabled = false;
+  }
+}
+
+function renderModelsGrid() {
+  const filter = $('model-filter-cat').value;
+  const items = state.models.filter((m) => {
+    if (filter === 'all') return true;
+    if (filter === 'recommended') return !!m.recommended;
+    return m.category === filter;
+  });
+  $('models-grid').innerHTML = items.map((m) => `
+    <div class="model-card">
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+          <strong style="font-size:13px;">${m.name}</strong>
+          <span class="badge ${m.downloaded ? 'badge-olive' : 'badge-cobalt'}">
+            ${m.downloaded ? `Already Downloaded · ${m.disk_size_human}` : 'Download Now'}
+          </span>
+        </div>
+        <div class="mono" style="font-size:11px;color:var(--muted);margin:4px 0 6px;">${m.repo_id}</div>
+        <div style="font-size:12px;color:var(--muted);">${m.description || ''}</div>
+        ${m.hw_note ? `<div style="font-size:11px;color:var(--ink);margin-top:5px;">${m.hw_note}</div>` : ''}
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+        <div style="display:flex;gap:4px;flex-wrap:wrap;">
+          ${hwBadgeHtml(m)}
+          <span class="badge badge-muted">${m.family}</span>
+          <span class="badge badge-muted">${m.engine}</span>
+          ${m.supports_audio ? `<span class="badge badge-olive">48kHz Audio</span>` : ''}
+          ${m.gated ? `<span class="badge ${m.hf_token_present ? 'badge-muted' : 'badge-warn'}">${m.hf_token_present ? 'Gated · Token OK' : 'Gated · Needs Token'}</span>` : ''}
+        </div>
+        ${m.downloaded ? '' : `<button class="btn btn-sm btn-cobalt" onclick="triggerDownload('${m.repo_id}')">Download Now</button>`}
+      </div>
+    </div>
+  `).join('');
+}
+
+function renderDiscoveredModels() {
+  const box = $('hf-scan-results');
+  if (!state.discovered.length) {
+    box.classList.add('hidden');
+    box.innerHTML = '';
+    return;
+  }
+  box.classList.remove('hidden');
+  box.innerHTML = state.discovered.map((m, idx) => `
+    <div class="model-card">
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+          <strong style="font-size:13px;">${m.name}</strong>
+          <span class="mono" style="font-size:11px;color:var(--muted);">↓ ${(m.downloads || 0).toLocaleString()}</span>
+        </div>
+        <div class="mono" style="font-size:11px;color:var(--muted);margin:4px 0 6px;">${m.repo_id}</div>
+        <div style="font-size:12px;color:var(--muted);">${m.hw_note || m.description || ''}</div>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+        <div style="display:flex;gap:4px;flex-wrap:wrap;">
+          ${hwBadgeHtml(m)}
+          <span class="badge badge-muted">${m.family}</span>
+          ${m.supports_audio ? `<span class="badge badge-olive">Audio+Video</span>` : ''}
+        </div>
+        ${m.already_in_catalog
+          ? `<span class="badge badge-olive">In Studio</span>`
+          : `<button class="btn btn-sm btn-cobalt" onclick="importDiscovered(${idx})">+ Add to Studio</button>`}
+      </div>
+    </div>
+  `).join('');
+}
+
+window.importDiscovered = async (idx) => {
+  const entry = state.discovered[idx];
+  if (!entry) return;
+  try {
+    const data = await api('/api/models/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(entry),
+    });
+    state.models = data.models || [];
+    entry.already_in_catalog = true;
+    populateSelectors();
+    renderModelsGrid();
+    renderDiscoveredModels();
+    appendLog(`Imported ${entry.repo_id} into models.json (${entry.hw_badge})`);
+  } catch (err) {
+    alert(err.message);
+  }
+};
+
+async function runHfDiscovery(preset, query) {
+  $('hf-scan-btn').disabled = true;
+  $('hf-scan-status').textContent = `Scanning Hugging Face Hub (${query ? `query="${query}"` : preset})…`;
+  try {
+    const data = await api('/api/models/discover', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ preset, query: query || '', limit: 24 }),
+    });
+    state.discovered = data.results || [];
+    $('hf-scan-status').textContent = `Found ${state.discovered.length} MLX media models/LoRAs (${state.discovered.filter((x) => x.recommended).length} ★ Recommended for 64 GB).`;
+    renderDiscoveredModels();
+  } catch (err) {
+    $('hf-scan-status').textContent = `HF scan failed: ${err.message}`;
+  } finally {
+    $('hf-scan-btn').disabled = false;
+  }
+}
+
+function renderGallery() {
+  const grid = $('gallery-grid');
+  if (!state.history.length) {
+    grid.innerHTML = `<div style="color:var(--muted);font-size:13px;">No renders saved yet. Generate a Draft Preview to populate your local gallery.</div>`;
+    return;
+  }
+  grid.innerHTML = state.history.map((item) => {
+    const media = item.media_type === 'video'
+      ? `<video src="${item.output_url}" controls muted loop></video>`
+      : `<img src="${item.output_url}" alt="Render" />`;
+    return `
+      <div class="gallery-item">
+        <div class="gallery-thumb" onclick="openLightboxById('${item.id}')">
+          ${media}
+          <span class="expand-hint">⤢ Expand</span>
+        </div>
+        <div class="gallery-body">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span class="badge ${item.draft_preview ? 'badge-muted' : 'badge-olive'}">
+              ${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height}
+            </span>
+            <span class="mono" style="font-size:11px;color:var(--muted);">s:${item.seed}</span>
+          </div>
+          <div style="color:var(--ink);max-height:38px;overflow:hidden;">${item.prompt}</div>
+          <div class="mono" style="font-size:10.5px;color:var(--muted);">${item.model}</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            ${item.draft_preview ? `<button class="btn btn-sm btn-primary" onclick="promoteItem('${item.id}')">Promote to HQ</button>` : ''}
+            ${item.media_type === 'image' ? `<button class="btn btn-sm btn-cobalt" onclick="sendHistoryToI2V('${item.id}')">Send to I2V</button>` : ''}
+            <button class="btn btn-sm btn-olive" onclick="inspectHistoryItem('${item.id}')">Qwen 4 Inspect</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+async function refreshModels() {
+  const data = await api('/api/models');
+  state.models = data.models || [];
+  populateSelectors();
+  renderModelsGrid();
+}
+
+async function refreshHistory() {
+  const data = await api('/api/history');
+  state.history = data.items || [];
+  renderGallery();
+  if (!state.simpleHeroItem && state.history.length) {
+    renderSimpleHero(state.history[0]);
+  } else {
+    renderSimpleFilmstrip();
+  }
+}
+
+async function refreshStatus() {
+  try {
+    const data = await api('/api/status');
+    state.status = data;
+
+    const locked = !!data.config?.offline_lock;
+    const lockPill = $('offline-lock-pill');
+    lockPill.className = `pill clickable ${locked ? 'olive' : 'warn'}`;
+    $('offline-lock-text').textContent = locked ? '100% LOCAL · ZERO CLOUD' : 'OFFLINE LOCK PAUSED';
+
+    const autoOff = data.config?.auto_offload_omlx ?? true;
+    const autoPill = $('auto-offload-pill');
+    autoPill.className = `pill clickable ${autoOff ? 'olive' : 'warn'}`;
+    $('auto-offload-text').textContent = autoOff ? 'Auto-Offload Qwen 4: ON' : 'Auto-Offload Qwen 4: OFF';
+
+    const omlx = data.omlx || {};
+    const omlxPill = $('omlx-pill');
+    if (omlx.online) {
+      omlxPill.className = 'pill olive';
+      const memStr = omlx.model_memory_gb ? ` · ${omlx.model_memory_gb} GB` : '';
+      omlxPill.textContent = `Qwen 4 VLM: ${omlx.model_id}${memStr}`;
+    } else {
+      omlxPill.className = 'pill warn';
+      omlxPill.textContent = 'Qwen 4: Offline / Offloaded';
+    }
+
+    const mem = data.memory || {};
+    $('ram-text').textContent = `RAM ${mem.used_gb ?? '--'} / ${mem.total_gb ?? '--'} GB`;
+    const fill = $('ram-fill');
+    fill.style.width = `${Math.min(100, mem.percent || 0)}%`;
+    fill.className = `ram-fill ${(mem.percent || 0) > 80 ? 'high' : ''}`;
+
+    if (data.config?.ltx_default_quant) {
+      $('quant-switch').value = data.config.ltx_default_quant;
+    }
+
+    const badge = $('job-status-badge');
+    if (data.active_job) {
+      badge.className = 'badge badge-warn';
+      badge.textContent = `RUNNING · ${data.active_job.summary}`;
+    } else {
+      badge.className = 'badge badge-muted';
+      badge.textContent = 'IDLE';
+    }
+    updateSimpleRoutingSummary();
+  } catch (err) {
+    console.error(err);
+  }
+}
+
+function attachJobStream(jobId, onDone) {
+  if (state.activeSource) {
+    state.activeSource.close();
+  }
+  $('console-log').textContent = '';
+  $('job-status-badge').className = 'badge badge-warn';
+  $('job-status-badge').textContent = `RUNNING · ${jobId}`;
+  setSimpleProgress(true, 'Starting local MLX job…', 18);
+
+  const es = new EventSource(`/api/jobs/${jobId}/events`);
+  state.activeSource = es;
+
+  es.onmessage = async (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === 'log') {
+      appendLog(msg.line);
+      if (msg.line.includes('[AUTO-RAM]')) {
+        setSimpleProgress(true, msg.line.replace('[AUTO-RAM]', '').trim(), 38);
+      } else if (msg.line.includes('$ ')) {
+        setSimpleProgress(true, 'Rendering locally on Apple Silicon MLX…', 65);
+      }
+    } else if (msg.type === 'done') {
+      es.close();
+      state.activeSource = null;
+      $('job-status-badge').className = 'badge badge-olive';
+      $('job-status-badge').textContent = 'DONE';
+      setSimpleProgress(true, 'Complete!', 100);
+      setTimeout(() => setSimpleProgress(false), 700);
+      await refreshStatus();
+      await refreshModels();
+      await refreshHistory();
+      if (msg.result && msg.result.output_url) {
+        renderSimpleHero(msg.result);
+      }
+      if (onDone) onDone(msg.result);
+    } else if (msg.type === 'error' || msg.type === 'killed') {
+      es.close();
+      state.activeSource = null;
+      $('job-status-badge').className = 'badge badge-warn';
+      $('job-status-badge').textContent = msg.type.toUpperCase();
+      setSimpleProgress(false);
+      appendLog(`[${msg.type.toUpperCase()}] ${msg.error || ''}`);
+      await refreshStatus();
+      alert(`${msg.type === 'killed' ? 'Render killed' : 'Job failed'}: ${msg.error || ''}`);
+    }
+  };
+}
+
+window.triggerDownload = async (repoId) => {
+  try {
+    appendLog(`Starting explicit download for ${repoId}…`);
+    const { job_id } = await api('/api/download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repo_id: repoId }),
+    });
+    attachJobStream(job_id, () => {
+      appendLog(`Download complete: ${repoId}`);
+    });
+  } catch (err) {
+    alert(err.message);
+  }
+};
+
+function renderImageResult(item) {
+  state.lastImgItem = item;
+  $('img-stage-meta').textContent = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height} · seed ${item.seed}`;
+  $('img-stage-frame').innerHTML = `<img src="${item.output_url}?t=${Date.now()}" alt="Generated image" /><span class="expand-hint">⤢ Click to Scale</span>`;
+  const imgEl = $('img-stage-frame').querySelector('img');
+  if (imgEl) imgEl.onclick = () => openLightbox(item);
+  $('img-stage-actions').classList.remove('hidden');
+  $('img-promote-btn').classList.toggle('hidden', !item.draft_preview);
+  $('img-qwen-box').classList.add('hidden');
+}
+
+/* ---------- SCALABLE LIGHTBOX ---------- */
+function renderLightboxMedia() {
+  const item = state.lbItem;
+  if (!item) return;
+  const stage = $('lb-stage');
+  const isFit = state.lbZoomMode === 'fit';
+  stage.classList.toggle('fit', isFit);
+  stage.classList.toggle('zoomed', !isFit);
+
+  const src = `${item.output_url}?t=${Date.now()}`;
+  if (item.media_type === 'video') {
+    stage.innerHTML = `<video src="${src}" controls autoplay loop></video>`;
+  } else {
+    stage.innerHTML = `<img src="${src}" alt="Scalable preview" />`;
+    const imgEl = stage.querySelector('img');
+    if (imgEl) {
+      if (!isFit) {
+        const targetW = Math.round((item.width || 1024) * state.lbScale);
+        imgEl.style.width = `${targetW}px`;
+        imgEl.style.height = 'auto';
+      } else {
+        imgEl.style.width = '';
+        imgEl.style.height = '';
+      }
+      imgEl.onclick = () => {
+        if (state.lbZoomMode === 'fit') {
+          state.lbZoomMode = 'zoom';
+          state.lbScale = 1.0;
+        } else {
+          state.lbZoomMode = 'fit';
+        }
+        renderLightboxMedia();
+      };
+    }
+  }
+
+  $('lb-zoom-readout').textContent = isFit ? 'Fit' : `${Math.round(state.lbScale * 100)}%`;
+  $('lb-zoom-fit').classList.toggle('btn-cobalt', isFit);
+  $('lb-zoom-100').classList.toggle('btn-cobalt', !isFit && Math.abs(state.lbScale - 1.0) < 0.01);
+}
+
+window.openLightbox = (item) => {
+  if (!item) return;
+  state.lbItem = item;
+  state.lbZoomMode = 'fit';
+  state.lbScale = 1.0;
+
+  $('lb-title').textContent = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height}`;
+  $('lb-meta').textContent = `${modelById(item.model)?.name || item.model} · seed ${item.seed}`;
+  $('lb-caption').textContent = item.prompt || '';
+  $('lb-open-raw').href = item.output_url;
+  $('lb-upgrade').classList.toggle('hidden', !item.draft_preview);
+  $('lb-animate').classList.toggle('hidden', item.media_type !== 'image');
+
+  $('media-lightbox').classList.remove('hidden');
+  renderLightboxMedia();
+};
+
+window.openLightboxById = (id) => {
+  const item = state.history.find((x) => x.id === id);
+  if (item) openLightbox(item);
+};
+
+function closeLightbox() {
+  $('media-lightbox').classList.add('hidden');
+  state.lbItem = null;
+}
+
+function stepLightbox(delta) {
+  if (!state.lbItem || !state.history.length) return;
+  const idx = state.history.findIndex((x) => x.id === state.lbItem.id);
+  if (idx === -1) return;
+  const nextIdx = (idx + delta + state.history.length) % state.history.length;
+  openLightbox(state.history[nextIdx]);
+}
+
+function renderVideoResult(item) {
+  state.lastVidItem = item;
+  $('vid-stage-meta').textContent = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height} · ${item.frames}f · ${item.sync_audio ? '48kHz Audio' : 'Silent'} · seed ${item.seed}`;
+  $('vid-stage-frame').innerHTML = `<video src="${item.output_url}?t=${Date.now()}" controls autoplay loop></video>`;
+  $('vid-stage-actions').classList.remove('hidden');
+  $('vid-promote-btn').classList.toggle('hidden', !item.draft_preview);
+  $('vid-qwen-box').classList.add('hidden');
+}
+
+window.promoteItem = async (historyId) => {
+  try {
+    const item = state.history.find((x) => x.id === historyId);
+    const { job_id } = await api('/api/promote-hq', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ history_id: historyId, use_seedvr2: true }),
+    });
+    attachJobStream(job_id, (res) => {
+      if (item?.media_type === 'video') renderVideoResult(res);
+      else renderImageResult(res);
+    });
+  } catch (err) {
+    alert(err.message);
+  }
+};
+
+function setVideoKeyframe(path, url) {
+  state.vidI2VPath = path;
+  state.vidI2VUrl = url;
+  const drop = $('vid-i2v-drop');
+  drop.classList.add('has-image');
+  drop.innerHTML = `<img src="${url}" alt="I2V Keyframe" /><div class="mono" style="font-size:11px;">${path}</div>`;
+  $('vid-i2v-controls').classList.remove('hidden');
+}
+
+window.sendHistoryToI2V = (historyId) => {
+  const item = state.history.find((x) => x.id === historyId);
+  if (!item) return;
+  setVideoKeyframe(item.output_path, item.output_url);
+  switchTab('video');
+};
+
+async function runQwenInspection(mediaPath, prompt, boxEl, targetPromptEl) {
+  boxEl.classList.remove('hidden');
+  boxEl.innerHTML = 'Analyzing frame with Local Qwen 4 Vision…';
+  try {
+    const res = await api('/api/qwen/inspect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ media_path: mediaPath, original_prompt: prompt }),
+    });
+    boxEl.innerHTML = `
+      <div><strong>Local Qwen 4 VLM QA</strong> (Score: <span class="mono">${res.score_1_to_10 ?? '--'}/10</span> · Promote HQ: <span class="mono">${res.recommend_promote_hq ? 'YES' : 'Refine First'}</span>)</div>
+      <div style="margin-top:4px;"><strong>Strengths:</strong> ${res.strengths || '—'}</div>
+      <div><strong>Notes:</strong> ${res.issues || '—'}</div>
+      ${res.refined_prompt ? `<div style="margin-top:6px;"><button class="btn btn-sm btn-olive" id="apply-refined-tmp">Apply Refined Prompt</button></div>` : ''}
+    `;
+    const btn = boxEl.querySelector('#apply-refined-tmp');
+    if (btn && targetPromptEl && res.refined_prompt) {
+      btn.onclick = () => {
+        targetPromptEl.value = res.refined_prompt;
+      };
+    }
+  } catch (err) {
+    boxEl.innerHTML = `Inspection failed: ${err.message}`;
+  }
+}
+
+window.inspectHistoryItem = (historyId) => {
+  const item = state.history.find((x) => x.id === historyId);
+  if (!item) return;
+  if (item.media_type === 'video') {
+    renderVideoResult(item);
+    switchTab('video');
+    runQwenInspection(item.output_path, item.prompt, $('vid-qwen-box'), $('vid-prompt'));
+  } else {
+    renderImageResult(item);
+    switchTab('image');
+    runQwenInspection(item.output_path, item.prompt, $('img-qwen-box'), $('img-prompt'));
+  }
+};
+
+function renderCustomDrawer(containerEl) {
+  containerEl.innerHTML = `
+    <div style="font-weight:700;font-size:12px;margin-bottom:8px;">Add Custom Hugging Face Repo or LoRA</div>
+    <div class="row">
+      <input id="c-repo-${containerEl.id}" type="text" placeholder="owner/repo-name" />
+      <input id="c-file-${containerEl.id}" type="text" placeholder="optional .safetensors filename" />
+    </div>
+    <div class="row" style="margin-top:8px;">
+      <select id="c-family-${containerEl.id}">
+        <option value="ltx-2.3">ltx-2.3</option>
+        <option value="ltx-2.5">ltx-2.5</option>
+        <option value="wan2.2">wan2.2</option>
+        <option value="bernini">bernini</option>
+        <option value="minimax-h3">minimax-h3</option>
+        <option value="z-image">z-image</option>
+        <option value="flux2">flux2</option>
+        <option value="flux3">flux3</option>
+        <option value="qwen">qwen</option>
+      </select>
+      <select id="c-type-${containerEl.id}">
+        <option value="Unfiltered Video + Audio">Unfiltered Video + Audio</option>
+        <option value="Unfiltered Video">Unfiltered Video</option>
+        <option value="Unfiltered Model">Unfiltered Image Model</option>
+        <option value="LoRA">LoRA</option>
+        <option value="Text Encoder">Text Encoder</option>
+      </select>
+      <button class="btn btn-sm btn-cobalt" id="c-save-${containerEl.id}">Save to models.json</button>
+    </div>
+  `;
+  containerEl.querySelector(`#c-save-${containerEl.id}`).onclick = async () => {
+    const repo_id = containerEl.querySelector(`#c-repo-${containerEl.id}`).value.trim();
+    const filename = containerEl.querySelector(`#c-file-${containerEl.id}`).value.trim() || null;
+    const family = containerEl.querySelector(`#c-family-${containerEl.id}`).value;
+    const entry_type = containerEl.querySelector(`#c-type-${containerEl.id}`).value;
+    try {
+      const data = await api('/api/models/custom', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repo_id, filename, family, entry_type }),
+      });
+      state.models = data.models || [];
+      populateSelectors();
+      renderModelsGrid();
+      containerEl.classList.add('hidden');
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+}
+
+function setupDropzone(dropEl, fileInputEl, onUploaded) {
+  dropEl.addEventListener('click', () => fileInputEl.click());
+  dropEl.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    dropEl.style.borderColor = 'var(--cobalt)';
+  });
+  dropEl.addEventListener('dragleave', () => {
+    dropEl.style.borderColor = '';
+  });
+  const handleFile = async (file) => {
+    if (!file) return;
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await api('/api/upload', { method: 'POST', body: fd });
+    onUploaded(res);
+  };
+  dropEl.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dropEl.style.borderColor = '';
+    if (e.dataTransfer?.files?.[0]) handleFile(e.dataTransfer.files[0]);
+  });
+  fileInputEl.addEventListener('change', () => {
+    if (fileInputEl.files?.[0]) handleFile(fileInputEl.files[0]);
+  });
+}
+
+function switchTab(name) {
+  document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
+  document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${name}`));
+}
+
+function initEvents() {
+  $('view-mode-simple').addEventListener('click', () => setViewMode('simple'));
+  $('view-mode-advanced').addEventListener('click', () => setViewMode('advanced'));
+
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+
+  $('offline-lock-pill').addEventListener('click', async () => {
+    const next = !(state.status?.config?.offline_lock ?? true);
+    await api('/api/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ offline_lock: next }),
+    });
+    await refreshStatus();
+  });
+
+  $('auto-offload-pill').addEventListener('click', async () => {
+    const next = !(state.status?.config?.auto_offload_omlx ?? true);
+    await api('/api/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ auto_offload_omlx: next }),
+    });
+    await refreshStatus();
+  });
+
+  $('quant-switch').addEventListener('change', async (e) => {
+    const q = e.target.value;
+    await api('/api/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ltx_default_quant: q }),
+    });
+    $('vid-base-select').value = q === 'q4' ? 'dgrauet/ltx-2.3-mlx-q4' : 'dgrauet/ltx-2.3-mlx-q8';
+    refreshVideoSelectionMeta();
+    await refreshStatus();
+  });
+
+  $('panic-kill-btn').addEventListener('click', async () => {
+    const res = await api('/api/jobs/kill', { method: 'POST' });
+    appendLog(`Panic Flush executed. Killed=${res.killed}, RAM now ${res.ram_after_gb} GB used (${res.available_gb} GB free).`);
+    await refreshStatus();
+  });
+
+  // Simple view events
+  document.querySelectorAll('#simple-media-group .chip-opt').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#simple-media-group .chip-opt').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.simpleMedia = btn.dataset.media;
+      populateSimpleModels();
+      populateSimplePresets();
+    });
+  });
+
+  document.querySelectorAll('#simple-style-group .chip-opt').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#simple-style-group .chip-opt').forEach((b) => b.classList.remove('active', 'active-unfiltered'));
+      state.simpleStyle = btn.dataset.style;
+      btn.classList.add(state.simpleStyle === 'unfiltered' ? 'active-unfiltered' : 'active');
+      populateSimpleModels();
+    });
+  });
+
+  document.querySelectorAll('#simple-quality-group .chip-opt').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#simple-quality-group .chip-opt').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.simpleDraft = btn.dataset.quality === 'draft';
+      updateSimpleRoutingSummary();
+    });
+  });
+
+  $('simple-enhance-chip').addEventListener('click', () => {
+    state.simpleEnhance = !state.simpleEnhance;
+    $('simple-enhance-chip').classList.toggle('on', state.simpleEnhance);
+    $('simple-enhance-chip').textContent = `✨ Qwen 4 Enhance: ${state.simpleEnhance ? 'ON' : 'OFF'}`;
+  });
+
+  $('simple-model-select').addEventListener('change', updateSimpleRoutingSummary);
+
+  $('simple-download-rec-btn').addEventListener('click', () => {
+    if (state.simpleRecDownloadId) window.triggerDownload(state.simpleRecDownloadId);
+  });
+
+  $('simple-attach-btn').addEventListener('click', () => $('simple-frame-file').click());
+  $('simple-frame-file').addEventListener('change', async () => {
+    const f = $('simple-frame-file').files?.[0];
+    if (!f) return;
+    const fd = new FormData();
+    fd.append('file', f);
+    const res = await api('/api/upload', { method: 'POST', body: fd });
+    setSimpleKeyframe(res.path, res.url);
+  });
+
+  $('simple-clear-frame-btn').addEventListener('click', () => {
+    state.simpleFramePath = '';
+    state.simpleFrameUrl = '';
+    updateSimpleRoutingSummary();
+  });
+
+  $('simple-stop-btn').addEventListener('click', async () => {
+    await api('/api/jobs/kill', { method: 'POST' });
+    setSimpleProgress(false);
+    await refreshStatus();
+  });
+
+  $('simple-upgrade-btn').addEventListener('click', () => {
+    if (state.simpleHeroItem) window.promoteItem(state.simpleHeroItem.id);
+  });
+
+  $('simple-qa-btn').addEventListener('click', () => {
+    if (state.simpleHeroItem) {
+      runQwenInspection(state.simpleHeroItem.output_path, state.simpleHeroItem.prompt, $('simple-qa-card'), $('simple-prompt'));
+    }
+  });
+
+  $('simple-animate-btn').addEventListener('click', async () => {
+    if (!state.simpleHeroItem) return;
+    setSimpleKeyframe(state.simpleHeroItem.output_path, state.simpleHeroItem.output_url);
+    $('simple-animate-btn').disabled = true;
+    setSimpleProgress(true, 'Analyzing keyframe with Local Qwen 4 Vision…', 25);
+    try {
+      const res = await api('/api/qwen/i2v-motion', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          image_path: state.simpleHeroItem.output_path,
+          user_hint: $('simple-prompt').value.trim(),
+          sync_audio: true,
+        }),
+      });
+      if (res.motion_prompt) $('simple-prompt').value = res.motion_prompt;
+    } finally {
+      $('simple-animate-btn').disabled = false;
+      setSimpleProgress(false);
+    }
+  });
+
+  $('simple-create-btn').addEventListener('click', async () => {
+    let prompt = $('simple-prompt').value.trim();
+    if (!prompt) return alert('Enter a description first.');
+    const modelId = $('simple-model-select').value;
+    if (!modelId) return alert('No downloaded model available for this mode yet. Click Download Recommended or switch to Advanced.');
+    const m = modelById(modelId);
+
+    $('simple-create-btn').disabled = true;
+    try {
+      if (state.simpleEnhance && state.status?.omlx?.online) {
+        setSimpleProgress(true, 'Enhancing prompt with Local Qwen 4…', 15);
+        const mt = state.simpleMedia === 'image' ? 'image' : (state.simpleFramePath ? 'i2v' : 'video');
+        const enh = await api('/api/enhance', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            raw_prompt: prompt,
+            media_type: mt,
+            sync_audio: !!m?.supports_audio,
+            preset_id: $('simple-preset-select').value || 'auto',
+          }),
+        });
+        if (enh.enhanced_prompt && !enh.fallback) {
+          if (state.undoSimplePrompt === null) state.undoSimplePrompt = prompt;
+          prompt = enh.enhanced_prompt;
+          $('simple-prompt').value = prompt;
+          $('simple-undo-btn').classList.remove('hidden');
+        }
+      }
+
+      if (state.simpleMedia === 'image') {
+        const { job_id } = await api('/api/generate/image', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt,
+            model: modelId,
+            draft_preview: state.simpleDraft,
+            input_image: state.simpleFramePath,
+          }),
+        });
+        attachJobStream(job_id);
+      } else {
+        const { job_id } = await api('/api/generate/video', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt,
+            model: modelId,
+            sync_audio: !!m?.supports_audio,
+            draft_preview: state.simpleDraft,
+            image_path: state.simpleFramePath,
+          }),
+        });
+        attachJobStream(job_id);
+      }
+    } catch (err) {
+      setSimpleProgress(false);
+      alert(err.message);
+    } finally {
+      $('simple-create-btn').disabled = false;
+    }
+  });
+
+  // Advanced view events
+  $('img-base-select').addEventListener('change', refreshImageSelectionMeta);
+  $('img-unfiltered-select').addEventListener('change', refreshImageSelectionMeta);
+  $('img-lora-select').addEventListener('change', refreshImageSelectionMeta);
+  $('img-lora-scale').addEventListener('input', (e) => {
+    $('img-lora-scale-val').textContent = Number(e.target.value).toFixed(2);
+  });
+
+  $('vid-base-select').addEventListener('change', refreshVideoSelectionMeta);
+  $('vid-unfiltered-select').addEventListener('change', refreshVideoSelectionMeta);
+  $('vid-lora-select').addEventListener('change', refreshVideoSelectionMeta);
+  $('vid-lora-scale').addEventListener('input', (e) => {
+    $('vid-lora-scale-val').textContent = Number(e.target.value).toFixed(2);
+  });
+
+  document.querySelectorAll('#img-mode-toggle .toggle-opt').forEach((b) => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('#img-mode-toggle .toggle-opt').forEach((x) => x.classList.remove('active'));
+      b.classList.add('active');
+      state.imgDraft = b.dataset.draft === 'true';
+    });
+  });
+
+  document.querySelectorAll('#vid-mode-toggle .toggle-opt').forEach((b) => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('#vid-mode-toggle .toggle-opt').forEach((x) => x.classList.remove('active'));
+      b.classList.add('active');
+      state.vidDraft = b.dataset.draft === 'true';
+    });
+  });
+
+  for (const [btnId, drawerId] of [
+    ['toggle-custom-img', 'custom-drawer-img'],
+    ['toggle-custom-vid', 'custom-drawer-vid'],
+    ['toggle-custom-mgr', 'custom-drawer-mgr'],
+  ]) {
+    $(btnId).addEventListener('click', () => {
+      const d = $(drawerId);
+      if (d.classList.contains('hidden')) {
+        renderCustomDrawer(d);
+        d.classList.remove('hidden');
+      } else {
+        d.classList.add('hidden');
+      }
+    });
+  }
+
+  document.querySelectorAll('.preset-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.preset-btn').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.scanPreset = btn.dataset.preset;
+      $('hf-scan-query').value = '';
+      runHfDiscovery(state.scanPreset, '');
+    });
+  });
+
+  $('hf-scan-btn').addEventListener('click', () => {
+    runHfDiscovery(state.scanPreset, $('hf-scan-query').value.trim());
+  });
+
+  $('simple-rewrite-btn').addEventListener('click', () => runPresetRewrite('simple'));
+  $('simple-undo-btn').addEventListener('click', () => undoPromptRewrite('simple'));
+
+  $('img-enhance-btn').addEventListener('click', () => runPresetRewrite('img'));
+  $('img-undo-btn').addEventListener('click', () => undoPromptRewrite('img'));
+
+  $('vid-enhance-btn').addEventListener('click', () => runPresetRewrite('vid'));
+  $('vid-undo-btn').addEventListener('click', () => undoPromptRewrite('vid'));
+
+  $('vid-qwen-motion-btn').addEventListener('click', async () => {
+    if (!state.vidI2VPath) return;
+    $('vid-qwen-motion-btn').disabled = true;
+    try {
+      const res = await api('/api/qwen/i2v-motion', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          image_path: state.vidI2VPath,
+          user_hint: $('vid-prompt').value.trim(),
+          sync_audio: $('vid-sync-audio').checked,
+        }),
+      });
+      $('vid-prompt').value = res.motion_prompt || $('vid-prompt').value;
+      appendLog(`Qwen 4 Vision generated I2V motion prompt (${res.model_id || 'fallback'})`);
+    } finally {
+      $('vid-qwen-motion-btn').disabled = false;
+    }
+  });
+
+  setupDropzone($('img-i2i-drop'), $('img-i2i-file'), (res) => {
+    state.imgI2IPath = res.path;
+    $('img-i2i-drop').classList.add('has-image');
+    $('img-i2i-drop').innerHTML = `<img src="${res.url}" alt="Reference" /><div class="mono" style="font-size:11px;">${res.filename}</div>`;
+    $('img-i2i-clear').classList.remove('hidden');
+  });
+
+  $('img-i2i-clear').addEventListener('click', () => {
+    state.imgI2IPath = '';
+    $('img-i2i-drop').classList.remove('has-image');
+    $('img-i2i-drop').textContent = 'Drop image here or click to attach (optional I2I)';
+    $('img-i2i-clear').classList.add('hidden');
+  });
+
+  setupDropzone($('vid-i2v-drop'), $('vid-i2i-file'), (res) => {
+    setVideoKeyframe(res.path, res.url);
+  });
+
+  $('vid-i2v-clear').addEventListener('click', () => {
+    state.vidI2VPath = '';
+    state.vidI2VUrl = '';
+    $('vid-i2v-drop').classList.remove('has-image');
+    $('vid-i2v-drop').textContent = 'Drop start keyframe image for I2V, click to upload, or use "Send to I2V" from Image Studio';
+    $('vid-i2v-controls').classList.add('hidden');
+  });
+
+  $('img-generate-btn').addEventListener('click', async () => {
+    const prompt = $('img-prompt').value.trim();
+    if (!prompt) return alert('Enter a prompt first.');
+    const activeModel = activeImageModelEntry()?.id || $('img-base-select').value;
+    try {
+      const { job_id } = await api('/api/generate/image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt,
+          model: activeModel,
+          lora: $('img-lora-select').value,
+          lora_scale: Number($('img-lora-scale').value),
+          draft_preview: state.imgDraft,
+          steps: Number($('img-steps').value),
+          seed: Number($('img-seed').value),
+          input_image: state.imgI2IPath,
+        }),
+      });
+      attachJobStream(job_id, renderImageResult);
+    } catch (err) {
+      alert(err.message);
+    }
+  });
+
+  $('vid-generate-btn').addEventListener('click', async () => {
+    const prompt = $('vid-prompt').value.trim();
+    if (!prompt) return alert('Enter a video or motion prompt first.');
+    const activeModel = activeVideoModelEntry()?.id || $('vid-base-select').value;
+    try {
+      const { job_id } = await api('/api/generate/video', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt,
+          model: activeModel,
+          lora: $('vid-lora-select').value,
+          lora_scale: Number($('vid-lora-scale').value),
+          sync_audio: $('vid-sync-audio').checked,
+          draft_preview: state.vidDraft,
+          frames: Number($('vid-frames').value),
+          strength: Number($('vid-strength').value),
+          seed: Number($('vid-seed').value),
+          image_path: state.vidI2VPath,
+        }),
+      });
+      attachJobStream(job_id, renderVideoResult);
+    } catch (err) {
+      alert(err.message);
+    }
+  });
+
+  $('img-promote-btn').addEventListener('click', () => {
+    if (state.lastImgItem) window.promoteItem(state.lastImgItem.id);
+  });
+  $('vid-promote-btn').addEventListener('click', () => {
+    if (state.lastVidItem) window.promoteItem(state.lastVidItem.id);
+  });
+  $('img-send-i2v-btn').addEventListener('click', () => {
+    if (state.lastImgItem) {
+      setVideoKeyframe(state.lastImgItem.output_path, state.lastImgItem.output_url);
+      switchTab('video');
+    }
+  });
+  $('img-inspect-btn').addEventListener('click', () => {
+    if (state.lastImgItem) runQwenInspection(state.lastImgItem.output_path, state.lastImgItem.prompt, $('img-qwen-box'), $('img-prompt'));
+  });
+  $('vid-inspect-btn').addEventListener('click', () => {
+    if (state.lastVidItem) runQwenInspection(state.lastVidItem.output_path, state.lastVidItem.prompt, $('vid-qwen-box'), $('vid-prompt'));
+  });
+
+  $('model-filter-cat').addEventListener('change', renderModelsGrid);
+  $('refresh-models-btn').addEventListener('click', refreshModels);
+  $('refresh-gallery-btn').addEventListener('click', refreshHistory);
+
+  // Lightbox controls
+  $('lb-close').addEventListener('click', closeLightbox);
+  $('media-lightbox').addEventListener('click', (e) => {
+    if (e.target === $('media-lightbox')) closeLightbox();
+  });
+  $('lb-prev').addEventListener('click', () => stepLightbox(-1));
+  $('lb-next').addEventListener('click', () => stepLightbox(1));
+  $('lb-zoom-fit').addEventListener('click', () => {
+    state.lbZoomMode = 'fit';
+    renderLightboxMedia();
+  });
+  $('lb-zoom-100').addEventListener('click', () => {
+    state.lbZoomMode = 'zoom';
+    state.lbScale = 1.0;
+    renderLightboxMedia();
+  });
+  $('lb-zoom-in').addEventListener('click', () => {
+    state.lbZoomMode = 'zoom';
+    state.lbScale = Math.min(3.0, +(state.lbScale + 0.25).toFixed(2));
+    renderLightboxMedia();
+  });
+  $('lb-zoom-out').addEventListener('click', () => {
+    state.lbZoomMode = 'zoom';
+    state.lbScale = Math.max(0.5, +(state.lbScale - 0.25).toFixed(2));
+    renderLightboxMedia();
+  });
+  $('lb-upgrade').addEventListener('click', () => {
+    const id = state.lbItem?.id;
+    closeLightbox();
+    if (id) window.promoteItem(id);
+  });
+  $('lb-animate').addEventListener('click', () => {
+    const item = state.lbItem;
+    closeLightbox();
+    if (!item) return;
+    if (state.viewMode === 'simple') {
+      renderSimpleHero(item);
+      $('simple-animate-btn').click();
+    } else {
+      window.sendHistoryToI2V(item.id);
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (!state.lbItem) return;
+    if (e.key === 'Escape') closeLightbox();
+    else if (e.key === 'ArrowLeft') stepLightbox(-1);
+    else if (e.key === 'ArrowRight') stepLightbox(1);
+    else if (e.key === '+' || e.key === '=') $('lb-zoom-in').click();
+    else if (e.key === '-') $('lb-zoom-out').click();
+    else if (e.key === '0') $('lb-zoom-fit').click();
+  });
+}
+
+(async function boot() {
+  setViewMode(state.viewMode);
+  initEvents();
+  await Promise.all([refreshStatus(), refreshModels(), refreshHistory(), refreshPresets()]);
+  setInterval(refreshStatus, 4000);
+})();

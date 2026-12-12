@@ -1,0 +1,243 @@
+"""On-demand stdio MCP server for AI Media Studio (100% local MLX + oMLX Qwen 4)."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+from mcp.server.mcpserver import MCPServer
+
+STUDIO_HOME = Path(os.environ.get("AI_MEDIA_STUDIO_HOME", Path(__file__).resolve().parent))
+if str(STUDIO_HOME) not in sys.path:
+    sys.path.insert(0, str(STUDIO_HOME))
+
+from studio_core.catalog import discover_hf_models, scan_hf_cache
+from studio_core.config import STUDIO_PYTHON, get_memory_telemetry, load_config
+from studio_core.omlx import (
+    enhance_prompt_local as _enhance_prompt_local,
+    get_omlx_status,
+    inspect_output_local as _inspect_output_local,
+    suggest_i2v_motion_local as _suggest_i2v_motion_local,
+)
+from studio_core.runner import (
+    JOB_MANAGER,
+    start_image_job,
+    start_promote_hq_job,
+    start_video_job,
+)
+
+mcp = MCPServer("local-media-studio")
+
+
+@mcp.tool()
+def enhance_prompt_local(
+    raw_prompt: str,
+    media_type: str = "image",
+    sync_audio: bool = False,
+    preset_id: str = "auto",
+) -> dict[str, Any]:
+    """Expand a rough prompt into a detailed production prompt via local oMLX Qwen 4 and optional style preset."""
+    return _enhance_prompt_local(
+        raw_prompt=raw_prompt,
+        media_type=media_type,
+        sync_audio=sync_audio,
+        preset_id=preset_id,
+    )
+
+
+@mcp.tool()
+def suggest_i2v_motion_local(
+    image_path: str,
+    user_hint: str = "",
+    sync_audio: bool = True,
+) -> dict[str, Any]:
+    """Inspect a keyframe image using local oMLX Qwen 4 VLM and generate an I2V motion + audio prompt."""
+    return _suggest_i2v_motion_local(
+        image_path=image_path,
+        user_hint=user_hint,
+        sync_audio=sync_audio,
+    )
+
+
+@mcp.tool()
+def inspect_output_local(media_path: str, original_prompt: str = "") -> dict[str, Any]:
+    """Visually inspect a generated image or video frame using local oMLX Qwen 4 VLM."""
+    return _inspect_output_local(media_path=media_path, original_prompt=original_prompt)
+
+
+@mcp.tool()
+def list_models(category: str = "all") -> dict[str, Any]:
+    """List local studio models and LoRAs with cache status and 64GB hardware-fit recommendation tags."""
+    omlx_up = get_omlx_status(timeout=0.6).get("online", True)
+    items = scan_hf_cache(omlx_online=omlx_up)
+    cat = category.strip().lower()
+    if cat == "recommended":
+        items = [m for m in items if m.get("recommended")]
+    elif cat and cat != "all":
+        items = [m for m in items if m.get("category") == cat or m.get("role") == cat]
+    return {
+        "models": [
+            {
+                "id": m["id"],
+                "name": m["name"],
+                "category": m["category"],
+                "role": m["role"],
+                "family": m["family"],
+                "engine": m["engine"],
+                "downloaded": m["downloaded"],
+                "status_label": m["status_label"],
+                "disk_size_human": m["disk_size_human"],
+                "gated": m["gated"],
+                "unfiltered": m.get("unfiltered", False),
+                "supports_audio": m["supports_audio"],
+                "est_ram_gb": m.get("est_ram_gb"),
+                "hw_fit": m.get("hw_fit"),
+                "hw_badge": m.get("hw_badge"),
+                "hw_note": m.get("hw_note"),
+                "auto_discovered": m.get("auto_discovered", False),
+            }
+            for m in items
+        ],
+        "memory": get_memory_telemetry(),
+    }
+
+
+@mcp.tool()
+def discover_new_models(preset: str = "unfiltered_video", query: str = "") -> dict[str, Any]:
+    """Scan Hugging Face Hub on demand for new MLX video, audio+video, unfiltered, or image models."""
+    omlx_up = get_omlx_status(timeout=0.6).get("online", True)
+    results = discover_hf_models(preset=preset, query=query, limit=20, omlx_online=omlx_up)
+    return {"results": results}
+
+
+@mcp.tool()
+def generate_image(
+    prompt: str,
+    model: str = "AbstractFramework/z-image-turbo-8bit",
+    lora: str = "",
+    lora_scale: float = 0.8,
+    draft_preview: bool = True,
+    width: int = 0,
+    height: int = 0,
+    seed: int = -1,
+) -> dict[str, Any]:
+    """Generate a local image via mlxgen subprocess (0 GB idle RAM after exit). Use draft_preview=True first."""
+    job_id = start_image_job(
+        prompt=prompt,
+        model=model,
+        lora=lora,
+        lora_scale=lora_scale,
+        draft_preview=draft_preview,
+        width=width,
+        height=height,
+        seed=seed,
+    )
+    return JOB_MANAGER.wait_for_job(job_id)
+
+
+@mcp.tool()
+def generate_video(
+    prompt: str,
+    model: str = "dgrauet/ltx-2.3-mlx-q8",
+    lora: str = "",
+    lora_scale: float = 0.8,
+    sync_audio: bool = True,
+    draft_preview: bool = True,
+    duration_sec: float = 2.0,
+    seed: int = -1,
+) -> dict[str, Any]:
+    """Generate a local video (with optional 48kHz sync audio on LTX-2) via isolated MLX subprocess."""
+    job_id = start_video_job(
+        prompt=prompt,
+        model=model,
+        lora=lora,
+        lora_scale=lora_scale,
+        sync_audio=sync_audio,
+        draft_preview=draft_preview,
+        duration_sec=duration_sec,
+        seed=seed,
+    )
+    return JOB_MANAGER.wait_for_job(job_id)
+
+
+@mcp.tool()
+def image_to_video(
+    image_path: str,
+    prompt: str,
+    model: str = "dgrauet/ltx-2.3-mlx-q8",
+    lora: str = "",
+    lora_scale: float = 0.8,
+    sync_audio: bool = True,
+    draft_preview: bool = True,
+    strength: float = 0.85,
+    duration_sec: float = 2.0,
+    seed: int = -1,
+) -> dict[str, Any]:
+    """Animate a local image into video via LTX-2 or Wan 2.2 isolated MLX subprocess."""
+    job_id = start_video_job(
+        prompt=prompt,
+        model=model,
+        lora=lora,
+        lora_scale=lora_scale,
+        sync_audio=sync_audio,
+        draft_preview=draft_preview,
+        duration_sec=duration_sec,
+        seed=seed,
+        image_path=image_path,
+        strength=strength,
+    )
+    return JOB_MANAGER.wait_for_job(job_id)
+
+
+@mcp.tool()
+def promote_to_hq(history_id: str) -> dict[str, Any]:
+    """Promote a completed draft image or video to full High Quality using its locked seed and prompt."""
+    job_id = start_promote_hq_job(history_id, use_seedvr2=True)
+    return JOB_MANAGER.wait_for_job(job_id)
+
+
+@mcp.tool()
+def launch_studio_ui() -> dict[str, Any]:
+    """Start the local Daylight Studio web UI at http://127.0.0.1:7860 if not running and open it in the browser."""
+    cfg = load_config()
+    host = cfg.get("host", "127.0.0.1")
+    port = int(cfg.get("port", 7860))
+    url = f"http://{host}:{port}"
+
+    already_running = False
+    try:
+        r = httpx.get(f"{url}/api/status", timeout=1.5)
+        already_running = r.status_code == 200
+    except Exception:
+        already_running = False
+
+    pid = None
+    if not already_running:
+        log_file = (STUDIO_HOME / "outputs" / "studio_server.log").open("a", encoding="utf-8")
+        proc = subprocess.Popen(
+            [str(STUDIO_PYTHON), "-m", "uvicorn", "backend:app", "--host", host, "--port", str(port)],
+            cwd=str(STUDIO_HOME),
+            stdout=log_file,
+            stderr=log_file,
+            start_new_session=True,
+        )
+        pid = proc.pid
+        for _ in range(25):
+            try:
+                r = httpx.get(f"{url}/api/status", timeout=1.0)
+                if r.status_code == 200:
+                    break
+            except Exception:
+                time.sleep(0.3)
+
+    subprocess.run(["open", url], check=False)
+    return {"url": url, "already_running": already_running, "pid": pid}
+
+
+if __name__ == "__main__":
+    mcp.run(transport="stdio")

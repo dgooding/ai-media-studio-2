@@ -1,0 +1,408 @@
+"""FastAPI backend for AI Media Studio (100% local Apple Silicon MLX)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from studio_core.catalog import (
+    add_custom_model,
+    discover_hf_models,
+    import_discovered_model,
+    scan_hf_cache,
+)
+from studio_core.config import (
+    OUTPUTS_DIR,
+    UPLOADS_DIR,
+    WEB_DIR,
+    check_hf_token,
+    get_memory_telemetry,
+    load_config,
+    save_config,
+)
+from studio_core.omlx import (
+    enhance_prompt_local,
+    get_omlx_status,
+    inspect_output_local,
+    offload_omlx_if_needed,
+    recommend_settings_local,
+    restore_omlx_after_offload,
+    suggest_i2v_motion_local,
+)
+from studio_core.presets import get_presets_grouped
+from studio_core.runner import (
+    JOB_MANAGER,
+    load_history,
+    start_download_job,
+    start_image_job,
+    start_promote_hq_job,
+    start_video_job,
+)
+
+OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+
+app = FastAPI(title="AI Media Studio", version="1.0.0")
+app.mount("/outputs", StaticFiles(directory=str(OUTPUTS_DIR)), name="outputs")
+
+
+class ConfigUpdate(BaseModel):
+    offline_lock: bool | None = None
+    auto_offload_omlx: bool | None = None
+    ltx_default_quant: str | None = None
+    ltx_low_ram: bool | None = None
+    mlx_low_ram: bool | None = None
+    mlx_cache_limit_gb: int | None = None
+
+
+class CustomModelReq(BaseModel):
+    repo_id: str
+    filename: str | None = None
+    family: str = "z-image"
+    entry_type: str = "Unfiltered Model"
+    name: str | None = None
+
+
+class DiscoverModelsReq(BaseModel):
+    preset: str = "unfiltered_video"
+    query: str = ""
+    limit: int = Field(default=25, ge=1, le=50)
+
+
+class DownloadReq(BaseModel):
+    repo_id: str
+
+
+class EnhanceReq(BaseModel):
+    raw_prompt: str
+    media_type: str = "image"
+    sync_audio: bool = False
+    style_hint: str = ""
+    preset_id: str = "auto"
+
+
+class QwenI2VMotionReq(BaseModel):
+    image_path: str
+    user_hint: str = ""
+    sync_audio: bool = True
+
+
+class QwenInspectReq(BaseModel):
+    media_path: str
+    original_prompt: str = ""
+
+
+class QwenRecommendReq(BaseModel):
+    idea: str
+
+
+class ImageGenReq(BaseModel):
+    prompt: str
+    model: str = "AbstractFramework/z-image-turbo-8bit"
+    lora: str = ""
+    lora_scale: float = Field(default=0.8, ge=0.0, le=1.5)
+    draft_preview: bool = True
+    width: int = 0
+    height: int = 0
+    steps: int = 0
+    seed: int = -1
+    input_image: str = ""
+    use_seedvr2_hq: bool = True
+
+
+class VideoGenReq(BaseModel):
+    prompt: str
+    model: str = "dgrauet/ltx-2.3-mlx-q8"
+    lora: str = ""
+    lora_scale: float = Field(default=0.8, ge=0.0, le=1.5)
+    sync_audio: bool = True
+    draft_preview: bool = True
+    width: int = 0
+    height: int = 0
+    duration_sec: float = 2.0
+    frames: int = 0
+    seed: int = -1
+    image_path: str = ""
+    strength: float = Field(default=0.85, ge=0.0, le=1.0)
+
+
+class PromoteHQReq(BaseModel):
+    history_id: str
+    use_seedvr2: bool = True
+
+
+def _resolve_studio_media_path(path_or_url: str) -> Path:
+    val = (path_or_url or "").strip()
+    if val.startswith("/outputs/"):
+        rel = val[len("/outputs/") :]
+        return (OUTPUTS_DIR / rel).resolve()
+    p = Path(val).expanduser().resolve()
+    return p
+
+
+@app.get("/")
+def serve_index() -> FileResponse:
+    return FileResponse(WEB_DIR / "index.html")
+
+
+@app.get("/styles.css")
+def serve_css() -> FileResponse:
+    return FileResponse(WEB_DIR / "styles.css", media_type="text/css")
+
+
+@app.get("/app.js")
+def serve_js() -> FileResponse:
+    return FileResponse(WEB_DIR / "app.js", media_type="application/javascript")
+
+
+@app.get("/api/status")
+def api_status() -> dict[str, Any]:
+    cfg = load_config()
+    return {
+        "config": cfg,
+        "memory": get_memory_telemetry(),
+        "omlx": get_omlx_status(timeout=1.5),
+        "active_job": JOB_MANAGER.get_active_job(),
+        "hf_token_present": check_hf_token(),
+    }
+
+
+@app.post("/api/config")
+def api_update_config(req: ConfigUpdate) -> dict[str, Any]:
+    cfg = load_config()
+    if req.offline_lock is not None:
+        cfg["offline_lock"] = bool(req.offline_lock)
+    if req.auto_offload_omlx is not None:
+        cfg["auto_offload_omlx"] = bool(req.auto_offload_omlx)
+    if req.ltx_default_quant in ("q8", "q4"):
+        cfg["ltx_default_quant"] = req.ltx_default_quant
+    if req.ltx_low_ram is not None:
+        cfg["ltx_low_ram"] = bool(req.ltx_low_ram)
+    if req.mlx_low_ram is not None:
+        cfg["mlx_low_ram"] = bool(req.mlx_low_ram)
+    if req.mlx_cache_limit_gb is not None:
+        cfg["mlx_cache_limit_gb"] = max(1, min(32, int(req.mlx_cache_limit_gb)))
+    return {"config": save_config(cfg)}
+
+
+@app.post("/api/omlx/offload")
+def api_omlx_offload() -> dict[str, Any]:
+    return offload_omlx_if_needed(required_gb=999.0, force=True)
+
+
+@app.post("/api/omlx/restore")
+def api_omlx_restore() -> dict[str, Any]:
+    return restore_omlx_after_offload("cli_stop")
+
+
+@app.get("/api/models")
+def api_models() -> dict[str, Any]:
+    omlx_up = get_omlx_status(timeout=0.6).get("online", True)
+    models = scan_hf_cache(omlx_online=omlx_up)
+    return {"models": models, "hf_token_present": check_hf_token()}
+
+
+@app.post("/api/models/custom")
+def api_add_custom_model(req: CustomModelReq) -> dict[str, Any]:
+    try:
+        item = add_custom_model(
+            repo_id=req.repo_id,
+            filename=req.filename,
+            family=req.family,
+            entry_type=req.entry_type,
+            name=req.name,
+        )
+        omlx_up = get_omlx_status(timeout=0.6).get("online", True)
+        return {"item": item, "models": scan_hf_cache(omlx_online=omlx_up)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/models/discover")
+def api_discover_models(req: DiscoverModelsReq) -> dict[str, Any]:
+    omlx_up = get_omlx_status(timeout=0.6).get("online", True)
+    results = discover_hf_models(
+        preset=req.preset,
+        query=req.query,
+        limit=req.limit,
+        omlx_online=omlx_up,
+    )
+    return {"results": results}
+
+
+@app.post("/api/models/import")
+def api_import_model(entry: dict[str, Any]) -> dict[str, Any]:
+    try:
+        item = import_discovered_model(entry)
+        omlx_up = get_omlx_status(timeout=0.6).get("online", True)
+        return {"item": item, "models": scan_hf_cache(omlx_online=omlx_up)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/download")
+def api_download(req: DownloadReq) -> dict[str, Any]:
+    try:
+        job_id = start_download_job(req.repo_id)
+        return {"job_id": job_id}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get("/api/presets")
+def api_presets() -> dict[str, Any]:
+    return get_presets_grouped()
+
+
+@app.post("/api/enhance")
+def api_enhance(req: EnhanceReq) -> dict[str, Any]:
+    return enhance_prompt_local(
+        raw_prompt=req.raw_prompt,
+        media_type=req.media_type,
+        sync_audio=req.sync_audio,
+        style_hint=req.style_hint,
+        preset_id=req.preset_id,
+    )
+
+
+@app.post("/api/qwen/i2v-motion")
+def api_qwen_i2v_motion(req: QwenI2VMotionReq) -> dict[str, Any]:
+    resolved = _resolve_studio_media_path(req.image_path)
+    return suggest_i2v_motion_local(
+        image_path=resolved,
+        user_hint=req.user_hint,
+        sync_audio=req.sync_audio,
+    )
+
+
+@app.post("/api/qwen/inspect")
+def api_qwen_inspect(req: QwenInspectReq) -> dict[str, Any]:
+    resolved = _resolve_studio_media_path(req.media_path)
+    return inspect_output_local(media_path=resolved, original_prompt=req.original_prompt)
+
+
+@app.post("/api/qwen/recommend")
+def api_qwen_recommend(req: QwenRecommendReq) -> dict[str, Any]:
+    return recommend_settings_local(req.idea, scan_hf_cache())
+
+
+@app.post("/api/upload")
+async def api_upload(file: UploadFile = File(...)) -> dict[str, Any]:
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    suffix = Path(file.filename or "keyframe.png").suffix.lower()
+    if suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
+        suffix = ".png"
+    dest = UPLOADS_DIR / f"upload_{uuid.uuid4().hex[:10]}{suffix}"
+    data = await file.read()
+    dest.write_bytes(data)
+    return {
+        "path": str(dest),
+        "url": f"/outputs/uploads/{dest.name}",
+        "filename": dest.name,
+    }
+
+
+@app.post("/api/generate/image")
+def api_generate_image(req: ImageGenReq) -> dict[str, Any]:
+    try:
+        input_img = str(_resolve_studio_media_path(req.input_image)) if req.input_image.strip() else ""
+        job_id = start_image_job(
+            prompt=req.prompt,
+            model=req.model,
+            lora=req.lora,
+            lora_scale=req.lora_scale,
+            draft_preview=req.draft_preview,
+            width=req.width,
+            height=req.height,
+            steps=req.steps,
+            seed=req.seed,
+            input_image=input_img,
+            use_seedvr2_hq=req.use_seedvr2_hq,
+        )
+        return {"job_id": job_id}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/generate/video")
+def api_generate_video(req: VideoGenReq) -> dict[str, Any]:
+    try:
+        input_img = str(_resolve_studio_media_path(req.image_path)) if req.image_path.strip() else ""
+        job_id = start_video_job(
+            prompt=req.prompt,
+            model=req.model,
+            lora=req.lora,
+            lora_scale=req.lora_scale,
+            sync_audio=req.sync_audio,
+            draft_preview=req.draft_preview,
+            width=req.width,
+            height=req.height,
+            duration_sec=req.duration_sec,
+            frames=req.frames,
+            seed=req.seed,
+            image_path=input_img,
+            strength=req.strength,
+        )
+        return {"job_id": job_id}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/promote-hq")
+def api_promote_hq(req: PromoteHQReq) -> dict[str, Any]:
+    try:
+        job_id = start_promote_hq_job(req.history_id, use_seedvr2=req.use_seedvr2)
+        return {"job_id": job_id}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/jobs/kill")
+def api_kill_active_job() -> dict[str, Any]:
+    return JOB_MANAGER.kill_active_job()
+
+
+@app.get("/api/jobs/{job_id}")
+def api_get_job(job_id: str) -> dict[str, Any]:
+    job = JOB_MANAGER.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return job
+
+
+@app.get("/api/jobs/{job_id}/events")
+async def api_job_events(job_id: str) -> StreamingResponse:
+    if not JOB_MANAGER.get_job(job_id):
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    q = JOB_MANAGER.subscribe(job_id)
+
+    async def event_stream():
+        try:
+            while True:
+                try:
+                    ev = await asyncio.wait_for(q.get(), timeout=15.0)
+                    yield f"data: {json.dumps(ev)}\n\n"
+                    if ev.get("type") in ("done", "error", "killed"):
+                        break
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        finally:
+            JOB_MANAGER.unsubscribe(job_id, q)
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+@app.get("/api/history")
+def api_history() -> dict[str, Any]:
+    return {"items": load_history()}
