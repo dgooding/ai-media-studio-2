@@ -8,10 +8,12 @@ A fast, offline-capable **Apple Silicon AI Image & Video Studio** combining nati
 
 ## Visual Feature Walkthrough
 
-### 1. Simple View — Distraction-Free Creative Dock & Downloaded-Only Selector
-A calm, studio-first canvas with a full-bleed preview stage, clickable `RECENT` filmstrip, **Downloaded-Only Model Dropdown** (`#simple-model-select`), **22-Preset Prompt Style Rewriter**, inline progress bar, and live **Auto-Offload Qwen 4** memory telemetry in the top bar.
+### 1. Simple View — 4-Edge Dockable Studio & Downloaded-Only Selector
+A calm, studio-first canvas with a grounded **4-edge dockable control rail** (`Left` / `Right` / `Top` / `Bottom` snap buttons and drag-to-snap handle), full-height uncropped preview stage, clickable `RECENT` filmstrip with subtle physical `MB` sizes, hover circle-`×` delete, **clickable full-prompt pop-out modal** (with Model, Render Time in minutes, and Machine telemetry), **Downloaded-Only Model Dropdown** (`#simple-model-select`), **22-Preset Prompt Style Rewriter**, single-strip live ETA progress bar, and live **Auto-Offload Qwen 4** memory telemetry in the top bar.
 
 ![Simple View](docs/screenshots/01-simple-view.png)
+
+> **Sample Render (shown above):** [▶ Watch / Download HQ I2V Video — `1280×704 · LTX-2.3 MLX int8 · 48kHz Audio · 0.62 MB`](docs/screenshots/demo-ltx-2.3-i2v.mp4)
 
 ---
 
