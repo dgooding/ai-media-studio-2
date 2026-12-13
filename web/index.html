@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Media Studio · 100% Local MLX</title>
-  <link rel="stylesheet" href="/styles.css?v=14" />
+  <link rel="stylesheet" href="/styles.css?v=15" />
 </head>
 <body class="mode-simple">
   <header class="topbar">
@@ -209,16 +209,20 @@
       </div>
 
       <div id="enhance-dropzone" class="dropzone enhance-dropzone" tabindex="0" role="button" aria-label="Upload photo to enhance">
-        Drop any photo here, click to upload, or pick from Recent Photos →
+        Drop any photo, click to upload, or press ⌘V to paste
       </div>
       <input id="enhance-file-input" type="file" accept="image/*" class="hidden" />
 
-      <div id="enhance-source-card" class="enhance-source-card hidden">
-        <img id="enhance-source-thumb" src="" alt="Source photo" />
+      <div id="enhance-source-card" class="enhance-source-card hidden" title="Drop a new photo here anytime to replace">
+        <button type="button" id="enhance-thumb-btn" class="enhance-thumb-btn" title="Click or drop a photo to change">
+          <img id="enhance-source-thumb" src="" alt="Source photo" />
+          <span class="enhance-thumb-overlay">Change</span>
+        </button>
         <div class="enhance-source-info">
           <strong id="enhance-source-name">photo.png</strong>
           <span id="enhance-source-meta" class="mono">--</span>
           <div class="enhance-source-btns">
+            <button type="button" id="enhance-source-change" class="btn btn-sm btn-cobalt" title="Choose a different photo from disk">📁 Change</button>
             <button type="button" id="enhance-diagnose-btn" class="btn btn-sm btn-olive">✨ Qwen 4 Diagnose</button>
             <button type="button" id="enhance-source-clear" class="btn btn-sm">Clear</button>
           </div>
@@ -689,6 +693,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=15"></script>
+  <script src="/app.js?v=16"></script>
 </body>
 </html>

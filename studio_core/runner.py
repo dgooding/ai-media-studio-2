@@ -79,11 +79,20 @@ def load_history() -> list[dict[str, Any]]:
         data = json.loads(HISTORY_PATH.read_text(encoding="utf-8"))
         if not isinstance(data, list):
             return []
+        outputs_root = OUTPUTS_DIR.resolve()
         for item in data:
-            if isinstance(item, dict) and (
-                item.get("file_size_bytes") is None or item.get("file_size_mb") is None
-            ):
+            if not isinstance(item, dict):
+                continue
+            if item.get("file_size_bytes") is None or item.get("file_size_mb") is None:
                 _attach_file_size(item)
+            src_img = (item.get("source_image") or "").strip()
+            if src_img and item.get("source_url"):
+                try:
+                    sp = Path(src_img).expanduser().resolve()
+                    if outputs_root in sp.parents and not sp.is_file():
+                        item["source_url"] = None
+                except Exception:
+                    pass
         return data
     except Exception:
         return []

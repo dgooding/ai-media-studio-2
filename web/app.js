@@ -1306,6 +1306,12 @@ function renderCustomDrawer(containerEl) {
 
 function setupDropzone(dropEl, fileInputEl, onUploaded) {
   dropEl.addEventListener('click', () => fileInputEl.click());
+  dropEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      fileInputEl.click();
+    }
+  });
   dropEl.addEventListener('dragover', (e) => {
     e.preventDefault();
     dropEl.style.borderColor = 'var(--cobalt)';
@@ -1315,10 +1321,16 @@ function setupDropzone(dropEl, fileInputEl, onUploaded) {
   });
   const handleFile = async (file) => {
     if (!file) return;
-    const fd = new FormData();
-    fd.append('file', file);
-    const res = await api('/api/upload', { method: 'POST', body: fd });
-    onUploaded(res);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await api('/api/upload', { method: 'POST', body: fd });
+      onUploaded(res);
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      fileInputEl.value = '';
+    }
   };
   dropEl.addEventListener('drop', (e) => {
     e.preventDefault();
@@ -2218,8 +2230,58 @@ function initEvents() {
   });
 
   // Photo Enhance 10,000x controls
-  setupDropzone($('enhance-dropzone'), $('enhance-file-input'), (res) => {
-    setEnhanceSource(res.path, res.url, res.filename, 'Uploaded photo');
+  const applyUploadedEnhancePhoto = (res) => {
+    const dims = res.width && res.height ? `${res.width}×${res.height}` : 'Uploaded photo';
+    const sz = res.file_size_mb ? ` · ${res.file_size_mb} MB` : '';
+    setEnhanceSource(res.path, res.url, res.filename, `${dims}${sz}`);
+  };
+  const uploadEnhanceFile = async (file) => {
+    if (!file) return;
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await api('/api/upload', { method: 'POST', body: fd });
+      applyUploadedEnhancePhoto(res);
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      if ($('enhance-file-input')) $('enhance-file-input').value = '';
+    }
+  };
+  setupDropzone($('enhance-dropzone'), $('enhance-file-input'), applyUploadedEnhancePhoto);
+
+  $('enhance-source-change')?.addEventListener('click', () => $('enhance-file-input')?.click());
+  $('enhance-thumb-btn')?.addEventListener('click', () => $('enhance-file-input')?.click());
+
+  [$('enhance-source-card'), $('enhance-stage-frame')].forEach((zone) => {
+    if (!zone) return;
+    zone.addEventListener('dragover', (e) => {
+      if (!e.dataTransfer?.types?.includes('Files')) return;
+      e.preventDefault();
+      zone.classList.add('drop-active');
+    });
+    zone.addEventListener('dragleave', (e) => {
+      if (!zone.contains(e.relatedTarget)) zone.classList.remove('drop-active');
+    });
+    zone.addEventListener('drop', (e) => {
+      if (!e.dataTransfer?.files?.length) return;
+      e.preventDefault();
+      zone.classList.remove('drop-active');
+      const file = [...e.dataTransfer.files].find((f) => f.type.startsWith('image/')) || e.dataTransfer.files[0];
+      if (file) uploadEnhanceFile(file);
+    });
+  });
+
+  document.addEventListener('paste', (e) => {
+    if (state.viewMode !== 'enhance') return;
+    const items = [...(e.clipboardData?.items || [])];
+    const imgItem = items.find((it) => it.type?.startsWith('image/'));
+    if (!imgItem) return;
+    const file = imgItem.getAsFile();
+    if (file) {
+      e.preventDefault();
+      uploadEnhanceFile(file);
+    }
   });
 
   $('enhance-source-clear')?.addEventListener('click', clearEnhanceSource);

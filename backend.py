@@ -458,6 +458,15 @@ async def api_upload(file: UploadFile = File(...)) -> dict[str, Any]:
                 dest.unlink(missing_ok=True)
                 raise HTTPException(status_code=413, detail="Upload exceeds 25 MB limit")
             out.write(chunk)
+    size_bytes = dest.stat().st_size
+    size_mb = round(size_bytes / (1024 * 1024), 2)
+    width = 0
+    height = 0
+    try:
+        with Image.open(dest) as im:
+            width, height = ImageOps.exif_transpose(im).size
+    except Exception:
+        pass
     # Uploads are scratch space for keyframes; keep the newest 50 only.
     for stale in sorted(UPLOADS_DIR.glob("upload_*"), key=lambda f: f.stat().st_mtime)[:-50]:
         stale.unlink(missing_ok=True)
@@ -465,6 +474,10 @@ async def api_upload(file: UploadFile = File(...)) -> dict[str, Any]:
         "path": str(dest),
         "url": f"/outputs/uploads/{dest.name}",
         "filename": dest.name,
+        "width": width,
+        "height": height,
+        "file_size_bytes": size_bytes,
+        "file_size_mb": size_mb,
     }
 
 
