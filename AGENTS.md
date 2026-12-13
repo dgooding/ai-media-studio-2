@@ -11,6 +11,7 @@ Read this before changing anything. Applies to Antigravity, OpenCode, Cursor or 
 - `mcp_server.py` — stdio MCP surface. **Additive changes only**: renaming or removing a tool silently breaks
   already-running MCP clients (Antigravity spawns its own child with the old code).
 - `web/` — plain HTML/CSS/JS, no build step.
+- `opencode.json`, `docs/CHAT_HANDOFF.md`, `CHANGELOG.md` — OpenCode config, handoff context, and beta changelog.
 
 ## Shared local services (do not break)
 
@@ -30,6 +31,7 @@ Read this before changing anything. Applies to Antigravity, OpenCode, Cursor or 
 - `studio_core/omlx.py` refuses to unload Qwen while `active_requests > 0`, even when forced.
 - `offline_lock` covers render subprocesses (`HF_HUB_OFFLINE`); the explicit "Scan HF Hub" action is the only
   intended network path.
+- `launchd` runs with a minimal `PATH` that excludes `/usr/sbin`; use `/usr/sbin/sysctl` (or `shutil.which("sysctl") or "/usr/sbin/sysctl"`) when shelling out to `sysctl`.
 
 ## Validation before every commit
 
@@ -44,5 +46,5 @@ Full workflow check: `.venv/bin/python test_workflow.py`.
 
 ## Git
 
-Work on a branch, never push to `main` directly. One concern per commit; include the validation output that
+Work on `studio-ui` (`studio2` tracks `studio-ui -> main` on `ai-media-studio-2`; `origin` tracks `studio-ui` on `ai-media-studio`). Never push directly to `origin/main`. One concern per commit; include the validation output that
 proves the change in the commit message body.
