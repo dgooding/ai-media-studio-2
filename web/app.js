@@ -67,6 +67,13 @@ function modelById(id) {
   return state.models.find((m) => m.id === id || m.repo_id === id);
 }
 
+function formatSizeMb(item) {
+  const bytes = Number(item?.file_size_bytes);
+  const mb = Number.isFinite(bytes) && bytes > 0 ? bytes / (1024 * 1024) : Number(item?.file_size_mb);
+  if (!Number.isFinite(mb) || mb <= 0) return '';
+  return `${mb >= 10 ? mb.toFixed(1) : mb.toFixed(2)} MB`;
+}
+
 function setDockPos(pos) {
   const valid = ['left', 'right', 'top', 'bottom'].includes(pos) ? pos : 'left';
   state.dockPos = valid;
@@ -317,7 +324,8 @@ function renderSimpleHero(item) {
   capEl.classList.toggle('clickable', !!item.prompt);
   if (item.prompt) capEl.title = 'Click to view & copy full prompt';
   else capEl.removeAttribute('title');
-  $('simple-hero-meta').textContent = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height} · seed ${item.seed}`;
+  const sz = formatSizeMb(item);
+  $('simple-hero-meta').textContent = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height}${sz ? ` · ${sz}` : ''} · seed ${item.seed}`;
 
   actionsEl.classList.remove('hidden');
   $('simple-upgrade-btn').classList.toggle('hidden', !item.draft_preview);
@@ -341,12 +349,13 @@ function renderSimpleFilmstrip() {
       ? `<video src="${item.output_url}" muted preload="metadata"></video>`
       : `<img src="${item.output_url}" alt="Thumb" />`;
     const shortTitle = (item.prompt || 'Render').replace(/^["']/, '').slice(0, 18);
+    const sz = formatSizeMb(item);
     return `
       <div class="thumb-btn ${active}" role="button" tabindex="0" onclick="selectSimpleHistory('${item.id}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();selectSimpleHistory('${item.id}');}">
         ${thumb}
         <div class="thumb-meta">
           <strong>${shortTitle}…</strong>
-          <span>${item.media_type === 'video' ? '▶ ' : ''}${item.draft_preview ? 'Draft' : 'HQ'} · ${item.width}×${item.height}</span>
+          <span>${item.media_type === 'video' ? '▶ ' : ''}${item.draft_preview ? 'Draft' : 'HQ'} · ${item.width}×${item.height}${sz ? ` · ${sz}` : ''}</span>
         </div>
         <button type="button" class="thumb-delete-btn" title="Delete from disk" aria-label="Delete render" onclick="deleteHistoryItem('${item.id}', event)">×</button>
       </div>
@@ -710,6 +719,7 @@ function renderGallery() {
     return;
   }
   grid.innerHTML = state.history.map((item) => {
+    const sz = formatSizeMb(item);
     const media = item.media_type === 'video'
       ? `<video src="${item.output_url}" controls muted loop preload="metadata"></video>`
       : `<img src="${item.output_url}" alt="Render" />`;
@@ -725,7 +735,7 @@ function renderGallery() {
             <span class="badge ${item.draft_preview ? 'badge-muted' : 'badge-olive'}">
               ${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height}
             </span>
-            <span class="mono" style="font-size:11px;color:var(--muted);">s:${item.seed}</span>
+            <span class="mono" style="font-size:11px;color:var(--muted);">${sz ? `${sz} · ` : ''}s:${item.seed}</span>
           </div>
           <div class="gallery-prompt-preview" title="Click to view & copy full prompt" onclick="openPromptModalById('${item.id}')">${item.prompt}</div>
           <div class="mono" style="font-size:10.5px;color:var(--muted);">${item.model}</div>
@@ -890,7 +900,8 @@ window.triggerDownload = async (repoId) => {
 
 function renderImageResult(item) {
   state.lastImgItem = item;
-  $('img-stage-meta').textContent = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height} · seed ${item.seed}`;
+  const sz = formatSizeMb(item);
+  $('img-stage-meta').textContent = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height}${sz ? ` · ${sz}` : ''} · seed ${item.seed}`;
   $('img-stage-frame').innerHTML = `<img src="${item.output_url}?t=${Date.now()}" alt="Generated image" /><span class="expand-hint">⤢ Click to Scale</span>`;
   const imgEl = $('img-stage-frame').querySelector('img');
   if (imgEl) imgEl.onclick = () => openLightbox(item);
@@ -946,8 +957,9 @@ window.openLightbox = (item) => {
   state.lbZoomMode = 'fit';
   state.lbScale = 1.0;
 
+  const sz = formatSizeMb(item);
   $('lb-title').textContent = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height}`;
-  $('lb-meta').textContent = `${modelById(item.model)?.name || item.model} · seed ${item.seed}`;
+  $('lb-meta').textContent = `${modelById(item.model)?.name || item.model}${sz ? ` · ${sz}` : ''} · seed ${item.seed}`;
   $('lb-caption').textContent = item.prompt || '';
   $('lb-open-raw').href = item.output_url;
   $('lb-upgrade').classList.toggle('hidden', !item.draft_preview);
@@ -971,7 +983,8 @@ function openPromptModal(item) {
   if (!item || !item.prompt) return;
   state.promptModalItem = item;
   const modelName = modelById(item.model)?.name || item.model;
-  $('prompt-modal-meta').textContent = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height} · seed ${item.seed} · ${modelName}`;
+  const sz = formatSizeMb(item);
+  $('prompt-modal-meta').textContent = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height}${sz ? ` · ${sz}` : ''} · seed ${item.seed} · ${modelName}`;
   $('prompt-modal-text').textContent = item.prompt;
   const copyBtn = $('prompt-modal-copy');
   if (copyBtn) copyBtn.textContent = 'Copy Prompt';
@@ -1044,7 +1057,8 @@ function stepLightbox(delta) {
 
 function renderVideoResult(item) {
   state.lastVidItem = item;
-  $('vid-stage-meta').textContent = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height} · ${item.frames}f · ${item.sync_audio ? '48kHz Audio' : 'Silent'} · seed ${item.seed}`;
+  const sz = formatSizeMb(item);
+  $('vid-stage-meta').textContent = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height} · ${item.frames}f · ${item.sync_audio ? '48kHz Audio' : 'Silent'}${sz ? ` · ${sz}` : ''} · seed ${item.seed}`;
   $('vid-stage-frame').innerHTML = `<video src="${item.output_url}?t=${Date.now()}" controls autoplay loop></video>`;
   $('vid-stage-actions').classList.remove('hidden');
   $('vid-promote-btn').classList.toggle('hidden', !item.draft_preview);

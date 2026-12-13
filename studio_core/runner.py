@@ -50,19 +50,44 @@ def _resolve_seed(seed: int | None) -> int:
 _HISTORY_LOCK = threading.Lock()
 
 
+def _attach_file_size(item: dict[str, Any]) -> dict[str, Any]:
+    """Populate physical file_size_bytes and file_size_mb from outputs/ if missing or updated."""
+    raw_path = (item.get("output_path") or "").strip()
+    if not raw_path:
+        return item
+    try:
+        outputs_root = OUTPUTS_DIR.resolve()
+        p = Path(raw_path).expanduser().resolve()
+        if outputs_root in p.parents and p.is_file():
+            size_bytes = p.stat().st_size
+            item["file_size_bytes"] = size_bytes
+            item["file_size_mb"] = round(size_bytes / (1024 * 1024), 2)
+    except Exception:
+        pass
+    return item
+
+
 def load_history() -> list[dict[str, Any]]:
     """Read outputs/history.json newest-first."""
     if not HISTORY_PATH.exists():
         return []
     try:
         data = json.loads(HISTORY_PATH.read_text(encoding="utf-8"))
-        return data if isinstance(data, list) else []
+        if not isinstance(data, list):
+            return []
+        for item in data:
+            if isinstance(item, dict) and (
+                item.get("file_size_bytes") is None or item.get("file_size_mb") is None
+            ):
+                _attach_file_size(item)
+        return data
     except Exception:
         return []
 
 
 def save_history_item(item: dict[str, Any]) -> dict[str, Any]:
     """Prepend a completed output record into outputs/history.json."""
+    _attach_file_size(item)
     with _HISTORY_LOCK:
         OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
         items = load_history()
