@@ -23,6 +23,7 @@ from .config import (
     MLXGEN_BIN,
     OUTPUTS_DIR,
     STUDIO_PYTHON,
+    get_machine_info,
     get_memory_telemetry,
     load_config,
 )
@@ -990,6 +991,7 @@ def start_image_job(**kwargs: Any) -> str:
     required_gb = float(est_ram + 4)
 
     def _run(job_id: str) -> None:
+        render_started = time.monotonic()
         offload_res: dict[str, Any] = {"offloaded": False}
         if load_config().get("auto_offload_omlx", True):
             offload_res = offload_omlx_if_needed(required_gb=required_gb, force=(hw_fit == "heavy"))
@@ -1028,6 +1030,10 @@ def start_image_job(**kwargs: Any) -> str:
                         meta["output_url"] = f"/outputs/{upscaled_path.name}"
                         meta["upscaled_with"] = "AbstractFramework/seedvr2-3b-8bit"
 
+            elapsed_sec = round(max(0.0, time.monotonic() - render_started), 2)
+            meta["render_time_sec"] = elapsed_sec
+            meta["render_time_min"] = round(elapsed_sec / 60.0, 2)
+            meta["machine"] = get_machine_info()
             meta["created_at"] = datetime.now(timezone.utc).isoformat()
             save_history_item(meta)
             return meta
@@ -1052,6 +1058,7 @@ def start_video_job(**kwargs: Any) -> str:
     required_gb = float(est_ram + (8 if not meta["draft_preview"] else 6))
 
     def _run(job_id: str) -> None:
+        render_started = time.monotonic()
         offload_res: dict[str, Any] = {"offloaded": False}
         if load_config().get("auto_offload_omlx", True):
             offload_res = offload_omlx_if_needed(required_gb=required_gb, force=(hw_fit == "heavy" or not meta["draft_preview"]))
@@ -1063,6 +1070,10 @@ def start_video_job(**kwargs: Any) -> str:
             out_file = Path(meta["output_path"])
             if not out_file.exists():
                 raise RuntimeError(f"Expected output video not created: {out_file}")
+            elapsed_sec = round(max(0.0, time.monotonic() - render_started), 2)
+            meta["render_time_sec"] = elapsed_sec
+            meta["render_time_min"] = round(elapsed_sec / 60.0, 2)
+            meta["machine"] = get_machine_info()
             meta["created_at"] = datetime.now(timezone.utc).isoformat()
             save_history_item(meta)
             return meta

@@ -979,12 +979,55 @@ function closeLightbox() {
   state.lbItem = null;
 }
 
+function _escHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function formatRenderMinutes(item) {
+  const secVal = Number(item?.render_time_sec);
+  const minVal = Number(item?.render_time_min);
+  const sec = Number.isFinite(secVal) && secVal > 0
+    ? secVal
+    : (Number.isFinite(minVal) && minVal > 0 ? minVal * 60 : 0);
+  if (sec <= 0) return 'Not recorded';
+  const minsText = `${(sec / 60).toFixed(2)} min`;
+  const totalSec = Math.round(sec);
+  const clockText = totalSec >= 60
+    ? `${Math.floor(totalSec / 60)}m ${totalSec % 60}s`
+    : `${totalSec}s`;
+  return `${minsText} (${clockText})`;
+}
+
 function openPromptModal(item) {
   if (!item || !item.prompt) return;
   state.promptModalItem = item;
   const modelName = modelById(item.model)?.name || item.model;
   const sz = formatSizeMb(item);
-  $('prompt-modal-meta').textContent = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height}${sz ? ` · ${sz}` : ''} · seed ${item.seed} · ${modelName}`;
+  $('prompt-modal-meta').textContent = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height}${sz ? ` · ${sz}` : ''} · seed ${item.seed}`;
+
+  const paramParts = [];
+  if (item.steps) paramParts.push(`${item.steps} steps`);
+  if (item.media_type === 'video' && item.frames) {
+    paramParts.push(`${item.frames}f · ${item.sync_audio ? '48kHz Audio' : 'Silent'}`);
+  }
+  if (item.lora) paramParts.push(`LoRA: ${item.lora}`);
+  const modelDisplay = modelName !== item.model ? `${modelName} (${item.model})` : modelName;
+  const modelSpec = paramParts.length ? `${modelDisplay} · ${paramParts.join(' · ')}` : modelDisplay;
+  const machineSpec = item.machine?.summary || (state.status?.machine?.summary ? `${state.status.machine.summary} (this Mac)` : 'Apple Silicon (Local MLX)');
+
+  const specsEl = $('prompt-modal-specs');
+  if (specsEl) {
+    specsEl.innerHTML = [
+      ['Model', modelSpec],
+      ['Render Time', formatRenderMinutes(item)],
+      ['Machine', machineSpec],
+    ].map(([k, v]) => `<span class="spec-k">${k}</span><span class="spec-v">${_escHtml(v)}</span>`).join('');
+  }
+
   $('prompt-modal-text').textContent = item.prompt;
   const copyBtn = $('prompt-modal-copy');
   if (copyBtn) copyBtn.textContent = 'Copy Prompt';

@@ -25,6 +25,7 @@ from studio_core.config import (
     UPLOADS_DIR,
     WEB_DIR,
     check_hf_token,
+    get_machine_info,
     get_memory_telemetry,
     load_config,
     save_config,
@@ -179,6 +180,7 @@ def api_status() -> dict[str, Any]:
     return {
         "config": cfg,
         "memory": get_memory_telemetry(),
+        "machine": get_machine_info(),
         "omlx": get_omlx_status(timeout=1.5),
         "active_job": JOB_MANAGER.get_active_job(),
         "hf_token_present": check_hf_token(),

@@ -1522,6 +1522,31 @@ body.mode-advanced .simple-only { display: none !important; }
   font-size: 11px;
   color: var(--muted);
 }
+.prompt-modal-specs {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 12px;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 12px;
+  align-items: baseline;
+  font-size: 12px;
+}
+.prompt-modal-specs .spec-k {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.prompt-modal-specs .spec-v {
+  color: var(--ink);
+  word-break: break-word;
+  line-height: 1.4;
+}
 .prompt-modal-text {
   background: var(--surface-alt);
   border: 1px solid var(--border);

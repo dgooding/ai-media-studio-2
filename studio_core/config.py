@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import os
+import platform
 import shutil
 import subprocess
 from pathlib import Path
@@ -38,6 +40,44 @@ def detect_system_memory_gb() -> int:
         return max(1, round(int(out) / (1024**3)))
     except Exception:
         return max(1, round(psutil.virtual_memory().total / (1024**3)))
+
+
+def _sysctl_str(key: str) -> str:
+    sysctl_bin = shutil.which("sysctl") or "/usr/sbin/sysctl"
+    try:
+        return subprocess.check_output([sysctl_bin, "-n", key], text=True, timeout=2).strip()
+    except Exception:
+        return ""
+
+
+@functools.lru_cache(maxsize=1)
+def get_machine_info() -> dict[str, Any]:
+    """Return cached Apple Silicon host hardware & OS details."""
+    chip = _sysctl_str("machdep.cpu.brand_string") or platform.processor() or "Apple Silicon"
+    hw_model = _sysctl_str("hw.model")
+    ram_gb = detect_system_memory_gb()
+    cpu_cores = os.cpu_count() or 0
+    arch = platform.machine()
+    macos_version = platform.mac_ver()[0] or ""
+
+    parts = [chip, f"{ram_gb} GB Unified RAM"]
+    if macos_version:
+        os_str = f"macOS {macos_version}"
+        if hw_model:
+            os_str += f" ({hw_model})"
+        parts.append(os_str)
+    elif hw_model:
+        parts.append(hw_model)
+
+    return {
+        "chip": chip,
+        "hw_model": hw_model,
+        "ram_gb": ram_gb,
+        "cpu_cores": cpu_cores,
+        "arch": arch,
+        "macos_version": macos_version,
+        "summary": " · ".join(parts),
+    }
 
 
 def default_config() -> dict[str, Any]:
