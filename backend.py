@@ -41,6 +41,7 @@ from studio_core.omlx import (
 from studio_core.presets import get_presets_grouped
 from studio_core.runner import (
     JOB_MANAGER,
+    delete_history_item,
     load_history,
     start_download_job,
     start_image_job,
@@ -426,3 +427,11 @@ async def api_job_events(job_id: str) -> StreamingResponse:
 @app.get("/api/history")
 def api_history() -> dict[str, Any]:
     return {"items": load_history()}
+
+
+@app.delete("/api/history/{history_id}")
+def api_delete_history_item(history_id: str) -> dict[str, Any]:
+    try:
+        return delete_history_item(history_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc

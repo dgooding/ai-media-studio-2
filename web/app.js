@@ -42,6 +42,7 @@ const state = {
   lbItem: null,
   lbZoomMode: 'fit',
   lbScale: 1.0,
+  promptModalItem: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -283,7 +284,10 @@ function renderSimpleHero(item) {
 
   if (!item) {
     mediaEl.innerHTML = `<div class="stage-placeholder">Pick a <strong>Downloaded Model</strong> and describe what you want to create.</div>`;
-    $('simple-hero-caption').textContent = 'Ready to create locally on Apple Silicon MLX.';
+    const capEl = $('simple-hero-caption');
+    capEl.textContent = 'Ready to create locally on Apple Silicon MLX.';
+    capEl.classList.remove('clickable');
+    capEl.removeAttribute('title');
     $('simple-hero-meta').textContent = 'Ready';
     actionsEl.classList.add('hidden');
     return;
@@ -301,13 +305,18 @@ function renderSimpleHero(item) {
       <span class="glass-chip olive">${qLabel}</span>
       <span class="glass-chip">${modelName}</span>
     </div>
+    <button type="button" class="media-delete-btn" title="Delete from disk" aria-label="Delete render" onclick="deleteHistoryItem('${item.id}', event)">×</button>
     <span class="expand-hint">⤢ Click to Scale</span>
   `;
   const heroMedia = mediaEl.querySelector('img, video');
   if (heroMedia && item.media_type === 'image') {
     heroMedia.onclick = () => openLightbox(item);
   }
-  $('simple-hero-caption').textContent = item.prompt || '';
+  const capEl = $('simple-hero-caption');
+  capEl.textContent = item.prompt || '';
+  capEl.classList.toggle('clickable', !!item.prompt);
+  if (item.prompt) capEl.title = 'Click to view & copy full prompt';
+  else capEl.removeAttribute('title');
   $('simple-hero-meta').textContent = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height} · seed ${item.seed}`;
 
   actionsEl.classList.remove('hidden');
@@ -333,13 +342,14 @@ function renderSimpleFilmstrip() {
       : `<img src="${item.output_url}" alt="Thumb" />`;
     const shortTitle = (item.prompt || 'Render').replace(/^["']/, '').slice(0, 18);
     return `
-      <button class="thumb-btn ${active}" onclick="selectSimpleHistory('${item.id}')">
+      <div class="thumb-btn ${active}" role="button" tabindex="0" onclick="selectSimpleHistory('${item.id}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();selectSimpleHistory('${item.id}');}">
         ${thumb}
         <div class="thumb-meta">
           <strong>${shortTitle}…</strong>
           <span>${item.media_type === 'video' ? '▶ ' : ''}${item.draft_preview ? 'Draft' : 'HQ'} · ${item.width}×${item.height}</span>
         </div>
-      </button>
+        <button type="button" class="thumb-delete-btn" title="Delete from disk" aria-label="Delete render" onclick="deleteHistoryItem('${item.id}', event)">×</button>
+      </div>
     `;
   }).join('');
 }
@@ -707,6 +717,7 @@ function renderGallery() {
       <div class="gallery-item">
         <div class="gallery-thumb" onclick="openLightboxById('${item.id}')">
           ${media}
+          <button type="button" class="media-delete-btn" title="Delete from disk" aria-label="Delete render" onclick="deleteHistoryItem('${item.id}', event)">×</button>
           <span class="expand-hint">⤢ Expand</span>
         </div>
         <div class="gallery-body">
@@ -716,7 +727,7 @@ function renderGallery() {
             </span>
             <span class="mono" style="font-size:11px;color:var(--muted);">s:${item.seed}</span>
           </div>
-          <div style="color:var(--ink);max-height:38px;overflow:hidden;">${item.prompt}</div>
+          <div class="gallery-prompt-preview" title="Click to view & copy full prompt" onclick="openPromptModalById('${item.id}')">${item.prompt}</div>
           <div class="mono" style="font-size:10.5px;color:var(--muted);">${item.model}</div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
             ${item.draft_preview ? `<button class="btn btn-sm btn-primary" onclick="promoteItem('${item.id}')">Promote to HQ</button>` : ''}
@@ -955,6 +966,73 @@ function closeLightbox() {
   $('media-lightbox').classList.add('hidden');
   state.lbItem = null;
 }
+
+function openPromptModal(item) {
+  if (!item || !item.prompt) return;
+  state.promptModalItem = item;
+  const modelName = modelById(item.model)?.name || item.model;
+  $('prompt-modal-meta').textContent = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height} · seed ${item.seed} · ${modelName}`;
+  $('prompt-modal-text').textContent = item.prompt;
+  const copyBtn = $('prompt-modal-copy');
+  if (copyBtn) copyBtn.textContent = 'Copy Prompt';
+  $('prompt-modal').classList.remove('hidden');
+}
+
+function closePromptModal() {
+  $('prompt-modal')?.classList.add('hidden');
+  state.promptModalItem = null;
+}
+
+window.openPromptModalById = (id) => {
+  const item = state.history.find((x) => x.id === id);
+  if (item) openPromptModal(item);
+};
+
+window.deleteHistoryItem = async (id, ev) => {
+  if (ev) {
+    ev.stopPropagation();
+    ev.preventDefault();
+  }
+  const target = state.history.find((x) => x.id === id);
+  try {
+    const res = await api(`/api/history/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    state.history = state.history.filter((x) => x.id !== id);
+
+    if (state.lbItem?.id === id) closeLightbox();
+    if (state.promptModalItem?.id === id) closePromptModal();
+
+    const deletedPath = target?.output_path;
+    if (deletedPath && state.simpleFramePath === deletedPath) {
+      state.simpleFramePath = '';
+      state.simpleFrameUrl = '';
+      updateSimpleRoutingSummary();
+    }
+    if (deletedPath && state.imgI2IPath === deletedPath) {
+      state.imgI2IPath = '';
+      $('img-i2i-drop').classList.remove('has-image');
+      $('img-i2i-drop').textContent = 'Drop image here or click to attach (optional I2I)';
+      $('img-i2i-clear').classList.add('hidden');
+    }
+    if (deletedPath && state.vidI2VPath === deletedPath) {
+      state.vidI2VPath = '';
+      state.vidI2VUrl = '';
+      $('vid-i2v-drop').classList.remove('has-image');
+      $('vid-i2v-drop').textContent = 'Drop start keyframe image for I2V, click to upload, or use "Send to I2V" from Image Studio';
+      $('vid-i2v-controls').classList.add('hidden');
+    }
+    if (state.lastImgItem?.id === id) state.lastImgItem = null;
+    if (state.lastVidItem?.id === id) state.lastVidItem = null;
+
+    renderGallery();
+    if (state.simpleHeroItem?.id === id) {
+      renderSimpleHero(state.history[0] || null);
+    }
+    renderSimpleFilmstrip();
+    appendLog(`Deleted render ${id}${res.deleted_file ? ` (${res.deleted_file})` : ''}`);
+  } catch (err) {
+    alert(err.message);
+  }
+};
 
 function stepLightbox(delta) {
   if (!state.lbItem || !state.history.length) return;
@@ -1667,7 +1745,64 @@ function initEvents() {
       window.sendHistoryToI2V(item.id);
     }
   });
+  $('simple-hero-caption')?.addEventListener('click', () => {
+    if (state.simpleHeroItem?.prompt) openPromptModal(state.simpleHeroItem);
+  });
+
+  // Full Prompt Pop-Out Modal controls
+  $('prompt-modal-close')?.addEventListener('click', closePromptModal);
+  $('prompt-modal')?.addEventListener('click', (e) => {
+    if (e.target === $('prompt-modal')) closePromptModal();
+  });
+  $('prompt-modal-copy')?.addEventListener('click', async () => {
+    const text = $('prompt-modal-text')?.textContent || '';
+    if (!text) return;
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      copied = document.execCommand('copy');
+      ta.remove();
+    }
+    if (copied) {
+      const btn = $('prompt-modal-copy');
+      btn.textContent = '✓ Copied!';
+      setTimeout(() => {
+        if ($('prompt-modal-copy')) $('prompt-modal-copy').textContent = 'Copy Prompt';
+      }, 1500);
+    }
+  });
+  $('prompt-modal-use')?.addEventListener('click', () => {
+    const item = state.promptModalItem;
+    const text = $('prompt-modal-text')?.textContent || '';
+    if (!text) return;
+    closePromptModal();
+    if (state.viewMode === 'simple') {
+      $('simple-prompt').value = text;
+      $('simple-prompt').focus();
+    } else if (item?.media_type === 'video') {
+      switchTab('video');
+      $('vid-prompt').value = text;
+      $('vid-prompt').focus();
+    } else {
+      switchTab('image');
+      $('img-prompt').value = text;
+      $('img-prompt').focus();
+    }
+  });
+
   document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && state.promptModalItem) {
+      closePromptModal();
+      return;
+    }
     if (!state.lbItem) return;
     if (e.key === 'Escape') closeLightbox();
     else if (e.key === 'ArrowLeft') stepLightbox(-1);

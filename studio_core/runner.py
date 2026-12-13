@@ -47,6 +47,9 @@ def _resolve_seed(seed: int | None) -> int:
     return int(seed)
 
 
+_HISTORY_LOCK = threading.Lock()
+
+
 def load_history() -> list[dict[str, Any]]:
     """Read outputs/history.json newest-first."""
     if not HISTORY_PATH.exists():
@@ -60,13 +63,53 @@ def load_history() -> list[dict[str, Any]]:
 
 def save_history_item(item: dict[str, Any]) -> dict[str, Any]:
     """Prepend a completed output record into outputs/history.json."""
-    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
-    items = load_history()
-    items = [x for x in items if x.get("id") != item.get("id")]
-    items.insert(0, item)
-    items = items[:200]
-    HISTORY_PATH.write_text(json.dumps(items, indent=2) + "\n", encoding="utf-8")
+    with _HISTORY_LOCK:
+        OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+        items = load_history()
+        items = [x for x in items if x.get("id") != item.get("id")]
+        items.insert(0, item)
+        items = items[:200]
+        HISTORY_PATH.write_text(json.dumps(items, indent=2) + "\n", encoding="utf-8")
     return item
+
+
+def delete_history_item(history_id: str) -> dict[str, Any]:
+    """Remove a history record and safely unlink its media file inside outputs/."""
+    with _HISTORY_LOCK:
+        items = load_history()
+        target = next((x for x in items if x.get("id") == history_id), None)
+        if not target:
+            raise ValueError(f"History item not found: {history_id}")
+        remaining = [x for x in items if x.get("id") != history_id]
+        OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+        HISTORY_PATH.write_text(json.dumps(remaining, indent=2) + "\n", encoding="utf-8")
+
+    deleted_file: str | None = None
+    bytes_freed = 0
+    raw_path = (target.get("output_path") or "").strip()
+    if raw_path:
+        outputs_root = OUTPUTS_DIR.resolve()
+        p = Path(raw_path).expanduser().resolve()
+        protected = {
+            HISTORY_PATH.resolve(),
+            (OUTPUTS_DIR / "studio_server.log").resolve(),
+        }
+        still_referenced = any(
+            (x.get("output_path") or "").strip()
+            and Path(x["output_path"]).expanduser().resolve() == p
+            for x in remaining
+        )
+        if outputs_root in p.parents and p not in protected and p.is_file() and not still_referenced:
+            bytes_freed = p.stat().st_size
+            p.unlink(missing_ok=True)
+            deleted_file = str(p)
+
+    return {
+        "deleted": True,
+        "id": history_id,
+        "deleted_file": deleted_file,
+        "bytes_freed": bytes_freed,
+    }
 
 
 def get_history_item(history_id: str) -> dict[str, Any] | None:

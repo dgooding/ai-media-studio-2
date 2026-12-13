@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Media Studio · 100% Local MLX</title>
-  <link rel="stylesheet" href="/styles.css?v=9" />
+  <link rel="stylesheet" href="/styles.css?v=10" />
 </head>
 <body class="mode-simple">
   <header class="topbar">
@@ -513,6 +513,22 @@
     </div>
   </div>
 
-  <script src="/app.js?v=9"></script>
+  <!-- FULL PROMPT POP-OUT MODAL -->
+  <div id="prompt-modal" class="prompt-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="prompt-modal-title">
+    <div class="prompt-modal-card">
+      <button type="button" id="prompt-modal-close" class="modal-corner-close" title="Close (Esc)" aria-label="Close prompt">×</button>
+      <div class="prompt-modal-head">
+        <strong id="prompt-modal-title">Full Prompt</strong>
+        <span id="prompt-modal-meta" class="mono"></span>
+      </div>
+      <div id="prompt-modal-text" class="prompt-modal-text"></div>
+      <div class="prompt-modal-actions">
+        <button type="button" id="prompt-modal-copy" class="btn btn-sm btn-primary">Copy Prompt</button>
+        <button type="button" id="prompt-modal-use" class="btn btn-sm">Use in Prompt Box</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js?v=10"></script>
 </body>
 </html>
