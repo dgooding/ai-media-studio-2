@@ -27,6 +27,7 @@ HISTORY_PATH = OUTPUTS_DIR / "history.json"
 STUDIO_PYTHON = STUDIO_HOME / ".venv" / "bin" / "python"
 HF_BIN = STUDIO_HOME / ".venv" / "bin" / "hf"
 MLXGEN_BIN = STUDIO_HOME / ".venv-mlxgen" / "bin" / "mlxgen"
+MFLUX_GENERATE_BIN = STUDIO_HOME / ".venv-mlxgen" / "bin" / "mflux-generate"
 MLXGEN_PYTHON = STUDIO_HOME / ".venv-mlxgen" / "bin" / "python"
 LTX_BIN = STUDIO_HOME / "engines" / "ltx-2-mlx" / ".venv" / "bin" / "ltx-2-mlx"
 OMLX_BIN = Path(shutil.which("omlx") or (Path.home() / ".local" / "bin" / "omlx"))

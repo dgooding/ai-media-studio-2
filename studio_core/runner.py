@@ -20,6 +20,7 @@ from .catalog import get_model_entry, scan_hf_cache
 from .config import (
     HISTORY_PATH,
     LTX_BIN,
+    MFLUX_GENERATE_BIN,
     MLXGEN_BIN,
     MLXGEN_PYTHON,
     OUTPUTS_DIR,
@@ -879,9 +880,12 @@ def build_image_job_args(
     mode_tag = "draft" if draft_preview else "hq"
     out_path = OUTPUTS_DIR / f"img_{mode_tag}_{item_id}_s{resolved_seed}.png"
 
-    cmd = [
-        str(MLXGEN_BIN),
-        "generate",
+    use_mflux_flux1 = bool(entry and entry.get("family") == "flux")
+    cmd = (
+        [str(MFLUX_GENERATE_BIN)]
+        if use_mflux_flux1
+        else [str(MLXGEN_BIN), "generate"]
+    ) + [
         "--model",
         model_arg,
         "--prompt",
@@ -899,28 +903,40 @@ def build_image_job_args(
         "--json-events",
     ]
 
+    if entry and entry.get("base_model"):
+        cmd.extend(["--base-model", str(entry["base_model"])])
+    if entry and entry.get("quantize"):
+        cmd.extend(["--quantize", str(entry["quantize"])])
+
     if cfg.get("mlx_low_ram", True):
         cmd.append("--low-ram")
     cache_gb = int(cfg.get("mlx_cache_limit_gb", 4))
     if cache_gb > 0:
         cmd.extend(["--mlx-cache-limit-gb", str(cache_gb)])
 
-    if entry and entry.get("custom") and entry.get("family") in {
-        "qwen",
-        "flux2",
-        "flux3",
-        "fibo",
-        "z-image",
-        "ernie-image",
-        "wan",
-        "bonsai",
-    }:
+    if (
+        not use_mflux_flux1
+        and entry
+        and (entry.get("custom") or entry.get("unfiltered"))
+        and entry.get("family")
+        in {
+            "qwen",
+            "flux2",
+            "flux3",
+            "fibo",
+            "z-image",
+            "ernie-image",
+            "wan",
+            "bonsai",
+        }
+    ):
         cmd.extend(["--family", entry["family"]])
 
     is_edit_model = "edit" in model.lower() or "edit" in model_arg.lower()
     strength_val: float | None = None
     if input_image:
-        cmd.extend(["--image", str(Path(input_image).expanduser().resolve())])
+        img_flag = "--image-path" if use_mflux_flux1 else "--image"
+        cmd.extend([img_flag, str(Path(input_image).expanduser().resolve())])
         if not is_edit_model:
             strength_val = round(max(0.05, min(1.0, float(image_strength))), 3)
             cmd.extend(["--image-strength", str(strength_val)])

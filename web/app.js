@@ -1314,6 +1314,7 @@ function renderCustomDrawer(containerEl) {
         <option value="bernini">bernini</option>
         <option value="minimax-h3">minimax-h3</option>
         <option value="z-image">z-image</option>
+        <option value="flux">flux (FLUX.1-dev / Schnell)</option>
         <option value="flux2">flux2</option>
         <option value="flux3">flux3</option>
         <option value="qwen">qwen</option>

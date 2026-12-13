@@ -560,6 +560,8 @@ DEFAULT_CATALOG: list[dict[str, Any]] = [
         "category": "unfiltered",
         "role": "checkpoint",
         "family": "flux",
+        "base_model": "dev",
+        "quantize": 8,
         "supports_t2i": True,
         "supports_i2i": True,
         "supports_t2v": False,
@@ -567,11 +569,126 @@ DEFAULT_CATALOG: list[dict[str, Any]] = [
         "supports_audio": False,
         "gated": False,
         "unfiltered": True,
-        "est_ram_gb": 24,
+        "est_ram_gb": 16,
         "filename": None,
-        "description": "Unfiltered FLUX.1-dev fine-tune (uses MLX-Gen flux/dev routing).",
+        "description": "Unfiltered FLUX.1-dev abliterated fine-tune (mflux-generate --base-model dev --quantize 8).",
         "default_steps_draft": 8,
         "default_steps_hq": 20,
+    },
+    {
+        "id": "aoxo/flux.1dev-abliteratedv2",
+        "repo_id": "aoxo/flux.1dev-abliteratedv2",
+        "name": "FLUX.1-dev Abliterated v2 (Unfiltered Checkpoint)",
+        "engine": "mlx-gen",
+        "category": "unfiltered",
+        "role": "checkpoint",
+        "family": "flux",
+        "base_model": "dev",
+        "quantize": 8,
+        "supports_t2i": True,
+        "supports_i2i": True,
+        "supports_t2v": False,
+        "supports_i2v": False,
+        "supports_audio": False,
+        "gated": False,
+        "unfiltered": True,
+        "est_ram_gb": 16,
+        "filename": None,
+        "description": "Improved v2 abliterated FLUX.1-dev fine-tune for uncensored T2I & I2I (mflux-generate 8-bit).",
+        "default_steps_draft": 8,
+        "default_steps_hq": 20,
+    },
+    {
+        "id": "SicariusSicariiStuff/flux.1dev-abliteratedv2",
+        "repo_id": "SicariusSicariiStuff/flux.1dev-abliteratedv2",
+        "name": "FLUX.1-dev Abliterated v2 (Sicarius Edition)",
+        "engine": "mlx-gen",
+        "category": "unfiltered",
+        "role": "checkpoint",
+        "family": "flux",
+        "base_model": "dev",
+        "quantize": 8,
+        "supports_t2i": True,
+        "supports_i2i": True,
+        "supports_t2v": False,
+        "supports_i2v": False,
+        "supports_audio": False,
+        "gated": False,
+        "unfiltered": True,
+        "est_ram_gb": 16,
+        "filename": None,
+        "description": "Sicarius mirror of abliterated FLUX.1-dev v2 (ungated, mflux-generate 8-bit).",
+        "default_steps_draft": 8,
+        "default_steps_hq": 20,
+    },
+    {
+        "id": "darknight9121/FLUX.2-klein-base-9B-bucket-uncensored",
+        "repo_id": "darknight9121/FLUX.2-klein-base-9B-bucket-uncensored",
+        "name": "FLUX.2 Klein 9B Base Uncensored (Bucket Fine-Tune)",
+        "engine": "mlx-gen",
+        "category": "unfiltered",
+        "role": "checkpoint",
+        "family": "flux2",
+        "base_model": "flux2-klein-base-9b",
+        "quantize": 8,
+        "supports_t2i": True,
+        "supports_i2i": True,
+        "supports_t2v": False,
+        "supports_i2v": False,
+        "supports_audio": False,
+        "gated": False,
+        "unfiltered": True,
+        "est_ram_gb": 16,
+        "filename": None,
+        "description": "Popular uncensored FLUX.2 Klein 9B base checkpoint (32k+ HF pulls, mlxgen flux2 8-bit).",
+        "default_steps_draft": 8,
+        "default_steps_hq": 20,
+    },
+    {
+        "id": "shuttleai/shuttle-3.1-aesthetic",
+        "repo_id": "shuttleai/shuttle-3.1-aesthetic",
+        "name": "Shuttle 3.1 Aesthetic (4-Step Unfiltered FLUX.1)",
+        "engine": "mlx-gen",
+        "category": "unfiltered",
+        "role": "checkpoint",
+        "family": "flux",
+        "base_model": "schnell",
+        "quantize": 8,
+        "supports_t2i": True,
+        "supports_i2i": True,
+        "supports_t2v": False,
+        "supports_i2v": False,
+        "supports_audio": False,
+        "gated": False,
+        "unfiltered": True,
+        "est_ram_gb": 15,
+        "filename": None,
+        "description": "Apache-2.0 4-step unfiltered FLUX.1 schnell fine-tune focused on aesthetic anatomy & art.",
+        "default_steps_draft": 4,
+        "default_steps_hq": 6,
+    },
+    {
+        "id": "shuttleai/shuttle-jaguar",
+        "repo_id": "shuttleai/shuttle-jaguar",
+        "name": "Shuttle Jaguar (4-Step Unfiltered Photoreal FLUX.1)",
+        "engine": "mlx-gen",
+        "category": "unfiltered",
+        "role": "checkpoint",
+        "family": "flux",
+        "base_model": "schnell",
+        "quantize": 8,
+        "supports_t2i": True,
+        "supports_i2i": True,
+        "supports_t2v": False,
+        "supports_i2v": False,
+        "supports_audio": False,
+        "gated": False,
+        "unfiltered": True,
+        "est_ram_gb": 15,
+        "filename": None,
+        "description": "Apache-2.0 4-step unfiltered photorealistic FLUX.1 schnell variant (mflux-generate 8-bit).",
+        "default_steps_draft": 4,
+        "default_steps_hq": 6,
     },
     # --- Auxiliary Abliterated Text Encoders / Helpers (managed separately) ---
     {
@@ -853,8 +970,8 @@ def load_catalog() -> list[dict[str, Any]]:
         if eid in defaults_by_id and not entry.get("custom"):
             # Backfill newly introduced metadata (est_ram_gb, unfiltered, description updates)
             updated = {**defaults_by_id[eid], **entry}
-            for k in ("est_ram_gb", "unfiltered", "category", "role", "supports_audio"):
-                if k not in entry or entry.get(k) != defaults_by_id[eid].get(k):
+            for k in ("est_ram_gb", "unfiltered", "category", "role", "supports_audio", "base_model", "quantize", "description"):
+                if k in defaults_by_id[eid] and (k not in entry or entry.get(k) != defaults_by_id[eid].get(k)):
                     updated[k] = defaults_by_id[eid][k]
                     changed = True
             merged.append(updated)
@@ -1188,20 +1305,21 @@ def _infer_repo_metadata(repo_id: str, snap_dir: Path | None = None) -> dict[str
             "unfiltered": False,
         }
 
-    if any(k in low for k in ("z-image", "flux", "qwen-image", "ernie-image", "bonsai-image", "fibo", "krea")):
+    if any(k in low for k in ("z-image", "flux", "qwen-image", "ernie-image", "bonsai-image", "fibo", "krea", "shuttle")):
         if "flux-3" in low or "flux3" in low:
             fam = "flux3"
         elif "flux.2" in low or "flux2" in low:
             fam = "flux2"
-        elif "flux" in low:
+        elif "flux" in low or "shuttle" in low:
             fam = "flux"
         elif "qwen" in low:
             fam = "qwen"
         else:
             fam = "z-image"
+        is_unfiltered = unfiltered or ("shuttle" in low)
         return {
             "engine": "mlx-gen",
-            "category": "unfiltered" if unfiltered else "image",
+            "category": "unfiltered" if is_unfiltered else "image",
             "role": "checkpoint",
             "family": fam,
             "supports_t2i": True,
@@ -1209,7 +1327,7 @@ def _infer_repo_metadata(repo_id: str, snap_dir: Path | None = None) -> dict[str
             "supports_t2v": False,
             "supports_i2v": False,
             "supports_audio": False,
-            "unfiltered": unfiltered,
+            "unfiltered": is_unfiltered,
         }
 
     return None
@@ -1441,6 +1559,12 @@ def discover_hf_models(
             "https://huggingface.co/api/models?author=AbstractFramework&search=minimax&sort=downloads&direction=-1&limit=10",
             "https://huggingface.co/api/models?author=AbstractFramework&search=bernini&sort=downloads&direction=-1&limit=10",
         ]
+    elif preset == "unfiltered_image":
+        urls = [
+            "https://huggingface.co/api/models?search=flux.1dev+abliterated&sort=downloads&direction=-1&limit=15",
+            "https://huggingface.co/api/models?search=flux.2+klein+uncensored&sort=downloads&direction=-1&limit=15",
+            "https://huggingface.co/api/models?search=z-image+uncensored&sort=downloads&direction=-1&limit=15",
+        ]
     elif preset == "image":
         urls = [
             "https://huggingface.co/api/models?author=AbstractFramework&sort=downloads&direction=-1&limit=25",
@@ -1471,6 +1595,9 @@ def discover_hf_models(
     results: list[dict[str, Any]] = []
     for m in raw_items:
         rid = m["id"]
+        low_rid = rid.lower()
+        if preset == "unfiltered_image" and any(skip in low_rid for skip in ("gguf", "nf4", "fp4", "upsampler", "text-encoder", "text_encoder")):
+            continue
         meta = _infer_repo_metadata(rid)
         if not meta:
             continue
