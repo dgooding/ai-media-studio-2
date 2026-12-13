@@ -14,9 +14,12 @@ const state = {
   lastVidItem: null,
   activeSource: null,
   // Simple view state
-  simpleMedia: 'image',
+  simpleMedia: ['image', 'video', 'i2v'].includes(localStorage.getItem('studio_simple_media'))
+    ? localStorage.getItem('studio_simple_media')
+    : 'image',
   simpleStyle: 'standard',
   simpleDraft: true,
+  simpleFrames: Math.min(361, Math.max(25, Number(localStorage.getItem('studio_simple_frames')) || 49)),
   simpleEnhance: true,
   simpleFramePath: '',
   simpleFrameUrl: '',
@@ -213,6 +216,7 @@ function updateSimpleRoutingSummary() {
   const kf = $('simple-keyframe-chip');
   kf.classList.toggle('hidden', !state.simpleFramePath);
   if (state.simpleFrameUrl) $('simple-keyframe-img').src = state.simpleFrameUrl;
+  $('simple-length-wrap')?.classList.toggle('hidden', state.simpleMedia === 'image');
 
   const selId = $('simple-model-select').value;
   const m = modelById(selId);
@@ -238,7 +242,10 @@ function updateSimpleRoutingSummary() {
     $('simple-audio-note').textContent = state.simpleDraft ? '512×512 Fast Draft' : '1024×1024 Full HD';
   } else {
     const res = state.simpleDraft ? '512×288 Draft' : '1280×704 HQ';
-    $('simple-audio-note').textContent = m.supports_audio ? `${res} · 48kHz Sync Audio` : `${res} · Silent Video`;
+    const secs = Math.max(1, Math.round((state.simpleFrames - 1) / 24));
+    $('simple-audio-note').textContent = m.supports_audio
+      ? `${res} · ~${secs}s (${state.simpleFrames}f) · 48kHz Sync Audio`
+      : `${res} · ~${secs}s (${state.simpleFrames}f) · Silent Video`;
   }
 }
 
@@ -1057,10 +1064,12 @@ function initEvents() {
 
   // Simple view events
   document.querySelectorAll('#simple-media-group .chip-opt').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.media === state.simpleMedia);
     btn.addEventListener('click', () => {
       document.querySelectorAll('#simple-media-group .chip-opt').forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
       state.simpleMedia = btn.dataset.media;
+      localStorage.setItem('studio_simple_media', state.simpleMedia);
       populateSimpleModels();
       populateSimplePresets();
     });
@@ -1082,6 +1091,27 @@ function initEvents() {
       state.simpleDraft = btn.dataset.quality === 'draft';
       updateSimpleRoutingSummary();
     });
+  });
+
+  const syncSimpleLengthUI = () => {
+    const secs = Math.min(15, Math.max(1, Math.round((state.simpleFrames - 1) / 24)));
+    state.simpleFrames = secs * 24 + 1;
+    const slider = $('simple-length-slider');
+    if (slider) slider.value = String(secs);
+    const valEl = $('simple-length-val');
+    if (valEl) {
+      valEl.textContent = secs > 8
+        ? `${secs}s (${state.simpleFrames}f · heavy)`
+        : `${secs}s (${state.simpleFrames}f)`;
+    }
+  };
+  syncSimpleLengthUI();
+  $('simple-length-slider')?.addEventListener('input', (e) => {
+    const secs = Math.min(15, Math.max(1, Number(e.target.value) || 2));
+    state.simpleFrames = secs * 24 + 1;
+    localStorage.setItem('studio_simple_frames', String(state.simpleFrames));
+    syncSimpleLengthUI();
+    updateSimpleRoutingSummary();
   });
 
   $('simple-enhance-chip').addEventListener('click', () => {
@@ -1199,6 +1229,7 @@ function initEvents() {
           body: JSON.stringify({
             prompt,
             model: modelId,
+            frames: state.simpleFrames,
             sync_audio: !!m?.supports_audio,
             draft_preview: state.simpleDraft,
             image_path: state.simpleFramePath,
@@ -1458,9 +1489,25 @@ function initEvents() {
   });
 }
 
+function initTopbarSizing() {
+  const topbar = document.querySelector('.topbar');
+  if (!topbar) return;
+  const sync = () => {
+    const h = Math.ceil(topbar.getBoundingClientRect().height);
+    if (h > 0) document.documentElement.style.setProperty('--topbar-h', `${h}px`);
+  };
+  sync();
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(sync).observe(topbar);
+  }
+  window.addEventListener('resize', sync);
+}
+
 (async function boot() {
+  initTopbarSizing();
   setViewMode(state.viewMode);
   initEvents();
   await Promise.all([refreshStatus(), refreshModels(), refreshHistory(), refreshPresets()]);
   setInterval(refreshStatus, 4000);
 })();
+window.addEventListener('pagehide', () => { navigator.sendBeacon('/api/bye'); });

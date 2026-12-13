@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Media Studio · 100% Local MLX</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/styles.css?v=5" />
 </head>
 <body class="mode-simple">
   <header class="topbar">
@@ -76,39 +76,37 @@
 
     <div class="dock-container">
       <div class="composer-dock" id="simple-dock">
-        <div class="dock-controls">
+        <div class="dock-section">
+          <div class="dock-section-head">
+            <span class="dock-section-label">Media Mode</span>
+          </div>
           <div class="pill-group" id="simple-media-group">
             <button class="chip-opt active" data-media="image">🖼 Image</button>
             <button class="chip-opt" data-media="video">🎬 Video + Audio</button>
-            <button class="chip-opt" data-media="i2v">🎞 Animate Image</button>
+            <button class="chip-opt" data-media="i2v">🎞 Animate</button>
           </div>
-
-          <div class="pill-group" id="simple-style-group">
-            <button class="chip-opt active" data-style="standard">Standard</button>
-            <button class="chip-opt" data-style="unfiltered">Unfiltered</button>
-          </div>
-
-          <div class="pill-group" id="simple-quality-group">
-            <button class="chip-opt active" data-quality="draft">⚡ Fast Draft</button>
-            <button class="chip-opt" data-quality="hq">✦ Full HD</button>
-          </div>
-
-          <button class="toggle-chip on" id="simple-enhance-chip">✨ Qwen 4 Enhance: ON</button>
-          <button class="toggle-chip" id="simple-attach-btn">+ Frame</button>
-          <input id="simple-frame-file" type="file" accept="image/*" class="hidden" />
         </div>
 
-        <div class="simple-model-bar">
-          <div class="simple-bar-group">
-            <span class="mono" style="font-size:11px;color:var(--muted);white-space:nowrap;">Downloaded Model:</span>
-            <select id="simple-model-select"></select>
-            <button id="simple-download-rec-btn" class="btn btn-sm btn-cobalt hidden">Download Recommended</button>
+        <div class="dock-section">
+          <div class="dock-section-head">
+            <span class="dock-section-label">Prompt</span>
+            <div class="dock-inline-actions">
+              <button class="toggle-chip" id="simple-attach-btn" title="Attach start frame for Animate / Image-to-Video">+ Frame</button>
+              <input id="simple-frame-file" type="file" accept="image/*" class="hidden" />
+              <button id="simple-rewrite-btn" class="btn btn-sm btn-olive" title="Rewrite your description into an advanced prompt using local Qwen 4">✨ Rewrite</button>
+              <button id="simple-undo-btn" class="btn btn-sm hidden" title="Restore original prompt">↩ Undo</button>
+            </div>
           </div>
-          <div class="simple-bar-group">
-            <span class="mono" style="font-size:11px;color:var(--muted);white-space:nowrap;">Prompt Style:</span>
-            <select id="simple-preset-select"></select>
-            <button id="simple-rewrite-btn" class="btn btn-sm btn-olive" title="Rewrite your description into an advanced prompt using local Qwen 4">✨ Rewrite</button>
-            <button id="simple-undo-btn" class="btn btn-sm hidden" title="Restore original prompt">↩ Undo</button>
+
+          <div id="simple-keyframe-chip" class="keyframe-mini hidden">
+            <img id="simple-keyframe-img" src="" alt="Start frame" />
+            <span>Start Frame</span>
+            <button id="simple-clear-frame-btn" style="border:none;background:none;cursor:pointer;color:var(--cobalt);font-weight:700;margin-left:auto;">×</button>
+          </div>
+
+          <div class="prompt-row">
+            <textarea id="simple-prompt" class="simple-prompt-input" rows="3" placeholder="Describe what you want to create, or drop an image to animate…"></textarea>
+            <button id="simple-create-btn" class="create-btn">Create</button>
           </div>
         </div>
 
@@ -118,14 +116,51 @@
           <button id="simple-stop-btn" class="btn btn-sm btn-danger">Stop</button>
         </div>
 
-        <div class="prompt-row">
-          <div id="simple-keyframe-chip" class="keyframe-mini hidden">
-            <img id="simple-keyframe-img" src="" alt="Start frame" />
-            <span>Start Frame</span>
-            <button id="simple-clear-frame-btn" style="border:none;background:none;cursor:pointer;color:var(--cobalt);font-weight:700;">×</button>
+        <div class="dock-section">
+          <div class="dock-section-head">
+            <span class="dock-section-label">Quality &amp; Safety</span>
           </div>
-          <textarea id="simple-prompt" class="simple-prompt-input" rows="1" placeholder="Describe what you want to create, or drop an image to animate…"></textarea>
-          <button id="simple-create-btn" class="create-btn">Create</button>
+          <div class="dock-controls">
+            <div class="pill-group" id="simple-quality-group">
+              <button class="chip-opt active" data-quality="draft">⚡ Fast Draft</button>
+              <button class="chip-opt" data-quality="hq">✦ Full HD</button>
+            </div>
+            <div id="simple-length-wrap" class="simple-bar-group hidden">
+              <div class="length-slider-head">
+                <label for="simple-length-slider" class="mono dock-field-label">Video Length</label>
+                <span id="simple-length-val" class="mono length-slider-val">2s (49f)</span>
+              </div>
+              <input id="simple-length-slider" class="length-slider" type="range" min="1" max="15" step="1" value="2" />
+              <div class="length-slider-ticks mono">
+                <span>1s</span>
+                <span>5s</span>
+                <span>10s</span>
+                <span>15s</span>
+              </div>
+            </div>
+            <div class="pill-group" id="simple-style-group">
+              <button class="chip-opt active" data-style="standard">Standard</button>
+              <button class="chip-opt" data-style="unfiltered">Unfiltered</button>
+            </div>
+            <button class="toggle-chip on" id="simple-enhance-chip">✨ Qwen 4 Enhance: ON</button>
+          </div>
+        </div>
+
+        <div class="dock-section">
+          <div class="dock-section-head">
+            <span class="dock-section-label">Model &amp; Style</span>
+          </div>
+          <div class="simple-model-bar">
+            <div class="simple-bar-group">
+              <label for="simple-model-select" class="mono dock-field-label">Downloaded Model</label>
+              <select id="simple-model-select"></select>
+              <button id="simple-download-rec-btn" class="btn btn-sm btn-cobalt hidden">Download Recommended</button>
+            </div>
+            <div class="simple-bar-group">
+              <label for="simple-preset-select" class="mono dock-field-label">Prompt Style</label>
+              <select id="simple-preset-select"></select>
+            </div>
+          </div>
         </div>
 
         <div class="dock-footer">
@@ -450,6 +485,6 @@
     </div>
   </div>
 
-  <script src="/app.js"></script>
+  <script src="/app.js?v=5"></script>
 </body>
 </html>
