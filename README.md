@@ -1,6 +1,6 @@
-# AI Media Studio · 100% Local Apple Silicon MLX
+# AI Media Studio 2 · 100% Local Apple Silicon MLX
 
-> **Status: Beta (`studio-ui` branch)** — Active UI & workflow upgrades are landing on `studio-ui` ahead of merging to `main`. See the [Beta Changelog](#beta-changelog-studio-ui) and [CHANGELOG.md](CHANGELOG.md).
+> **Status: Beta** — Active v2 UI & workflow updates live on [`dgooding/ai-media-studio-2`](https://github.com/dgooding/ai-media-studio-2). See the [Beta Changelog](#beta-changelog) and [CHANGELOG.md](CHANGELOG.md).
 
 A fast, offline-capable **Apple Silicon AI Image & Video Studio** combining native MLX image/video generation (`mlx-gen` + `dgrauet/ltx-2-mlx`), a **Warm Architectural Daylight** web UI (`Simple` + `Advanced` views), **local oMLX Qwen 4 VLM** intelligence (prompt director, vision-guided I2V motion, draft QA, and automatic RAM offloading), and an on-demand **`stdio` MCP server** for Google Antigravity.
 
@@ -23,14 +23,20 @@ A fast, offline-capable **Apple Silicon AI Image & Video Studio** combining nati
 
 ---
 
-## Interface Walkthrough
+## Core 6 Feature Walkthrough
 
-### 1. Simple View — 4-Edge Docked Left Rail & Live Stage
-A distraction-free studio workspace with the grounded control dock snapped to the left, **Downloaded-Only Model Selector**, **22 Prompt Styles**, one-click actions (`Upgrade to HD`, `Edit This`, `Animate This`, `Qwen 4 QA`), and the uncropped `RECENT` filmstrip displaying subtle `X.XX MB` sizes.
+### 1. Simple View — 4-Edge Docked Left Rail & Playing HQ Sample Video
+A distraction-free studio workspace with the grounded control dock snapped to the left, **Downloaded-Only Model Selector**, **22 Prompt Styles**, one-click actions, and the uncropped `RECENT` filmstrip displaying subtle `X.XX MB` sizes.
 
 ![Simple View Left Dock](docs/screenshots/01-simple-view-left.png)
 
-> **Sample Render (shown above):** [▶ Watch / Download HQ I2V Video — `1280×704 · LTX-2.3 MLX int8 · 48kHz Audio · 0.62 MB`](docs/screenshots/demo-ltx-2.3-i2v.mp4)
+**Sample Video Playing on Stage (included in repo):** [▶ Watch / Download HQ I2V Video — `1280×704 · 0.62 MB · seed 1543700807`](docs/screenshots/demo-ltx-2.3-i2v.mp4)
+
+| Spec | Value |
+| --- | --- |
+| **Model** | `LTX-2.3 MLX (int8 · Audio+Video Sync) (dgrauet/ltx-2.3-mlx-q8) · 49f · 48kHz Audio` |
+| **Render Time** | `Not recorded` *(all new renders record duration in minutes automatically)* |
+| **Machine** | `Apple M1 Max · 64 GB Unified RAM · macOS 27.2.1 (MacBookPro18,2) (this Mac)` |
 
 ---
 
@@ -41,7 +47,7 @@ Snap the control rail to **Bottom** (or **Top** / **Right**) at any time. Select
 
 ---
 
-### 3. Full-Prompt Pop-Out Modal (Model, Render Time & Machine Specs)
+### 3. Clickable Prompt Text → Full-Prompt Pop-Out Modal
 Clicking any truncated prompt in Simple View or Gallery opens a centered pop-out dialog showing the **Model**, **Render Time (in minutes)**, **Machine** hardware specs, the full copyable prompt (`Copy Prompt` / `Use in Prompt Box`), and a corner `×` close button.
 
 ![Full Prompt Pop-Out Modal with Specs](docs/screenshots/03-prompt-specs-modal.png)
@@ -62,15 +68,47 @@ Zero-network cache scanning labels local checkpoints **`Already Downloaded`** (w
 
 ---
 
-## Beta Changelog (`studio-ui`)
+### 6. Advanced Image Studio (Base, Unfiltered, LoRA Stack & I2I)
+Full control over **Base** and **Unfiltered / Abliterated** checkpoints, family-filtered **LoRA** scales, model-aware **Edit This (I2I)** reference images, Draft (`512×512`) → HQ (`1024×1024` + optional SeedVR2 `2x` upscale), and Qwen 4 prompt rewriting.
 
-Recent upgrades on the **Beta** (`studio-ui`) branch since `main` (`07a77d5`) — full history in [CHANGELOG.md](CHANGELOG.md):
+![Advanced Image Studio](docs/screenshots/06-advanced-image-studio.png)
+
+---
+
+## More Screenshots & UI Details
+
+| Simple View Hover Delete & Scale Pill | Scalable Daylight Lightbox (`Fit` ↔ `100%`) |
+| --- | --- |
+| ![Simple View Hover Delete](docs/screenshots/07-simple-hover-delete.png) | ![Scalable Daylight Lightbox](docs/screenshots/08-scalable-daylight-lightbox.png) |
+| Hover over any hero render or Recent filmstrip thumbnail in Simple View to reveal the circular `×` delete button and `⤢ Click to Scale` hint. | Full-viewport `Fit` ↔ `100%` zoom, `+`/`−` controls, `0.36 MB` physical size telemetry, `Upgrade to HD`, and `Animate This`. |
+
+### Advanced Video & I2V Studio (`LTX-2.3 / 2.5` + 48kHz Audio & `Wan 2.2`)
+Full Text-to-Video and Image-to-Video controls with 48kHz synchronized audio, `--low-ram` streaming, I2V keyframe conditioning, and Qwen 4 Vision Auto-Motion.
+
+![Advanced Video and I2V Studio](docs/screenshots/09-advanced-video-i2v-studio.png)
+
+<!-- ADD MORE SCREENSHOTS BELOW AS FEATURES LAND -->
+
+---
+
+## What's Next (Beta Roadmap)
+
+Room reserved here for ongoing AI Media Studio 2 updates:
+- [ ] Live render progress bar & real-time ETA capture screenshot on an active render
+- [ ] Per-model render speed benchmarks (`Apple M1 Max 64 GB` vs. quantizations)
+- [ ] Batch gallery cleanup & export tools
+
+---
+
+## Beta Changelog
+
+Recent upgrades leading up to **AI Media Studio 2** — full history in [CHANGELOG.md](CHANGELOG.md):
 
 - **4-Edge Dockable Simple View & Live ETA Progress (`ead4657`, `ec3cbab`):** Snap the grounded control rail to `Left`, `Right`, `Top`, or `Bottom` via snap buttons or the `⋮⋮ Dock Controls` drag handle, adjust video length with a `1s–15s` slider, and track renders/downloads via a single-strip live progress bar (`%`, phase, `s/step` or `MB/s` rate, elapsed time, ETA, `Stop`).
 - **Hover Circle-`×` Instant Delete (`6cbe6a3`):** Hover over any image or video in Gallery, Simple View Hero, or the Recent filmstrip to reveal a circular `×` button that deletes both the `outputs/history.json` record and the media file from `outputs/`.
 - **Full-Prompt Pop-Out Modal with Specs (`6cbe6a3`, `66332d9`):** Click any truncated prompt summary to open a copyable pop-out modal showing **Model**, **Render Time** (in minutes), and **Machine** hardware telemetry (`chip`, unified RAM, macOS version, model ID) plus a corner `×` close button.
 - **Physical File Size Telemetry (`844df09`):** Records `file_size_bytes` and `file_size_mb` for every stored render and subtly displays `X.XX MB` across Simple View, Gallery, Lightbox, and the Prompt Modal.
-- **Hardening, Offload & Media Updates (`4ec2062`, `f7cde34`, `2fbfd9d`):** Safe `launchd` oMLX auto-offload/restore, 25 MB upload cap, model-aware I2I `--image-strength` routing, updated screenshots, and uploaded `1280×704` LTX-2.3 HQ sample video ([demo-ltx-2.3-i2v.mp4](docs/screenshots/demo-ltx-2.3-i2v.mp4)).
+- **Hardening, Offload & Visual Showcase (`4ec2062`, `f7cde34`, `7f8e24f`):** Safe `launchd` oMLX auto-offload/restore, 25 MB upload cap, model-aware I2I `--image-strength` routing, 9 fresh screenshots (`01`–`09`), and uploaded `1280×704` LTX-2.3 HQ sample video ([demo-ltx-2.3-i2v.mp4](docs/screenshots/demo-ltx-2.3-i2v.mp4)).
 
 ---
 
@@ -103,8 +141,8 @@ When a heavy video or full-precision render requires more unified memory than is
 
 ### Install & Launch
 ```bash
-git clone https://github.com/dgooding/ai-media-studio.git
-cd ai-media-studio
+git clone https://github.com/dgooding/ai-media-studio-2.git
+cd ai-media-studio-2
 ./setup.sh
 ./start_studio.sh
 ```
@@ -123,8 +161,8 @@ Register `mcp_server.py` in `~/.gemini/config/mcp_config.json` using the studio'
 {
   "mcpServers": {
     "local-media-studio": {
-      "command": "/path/to/ai-media-studio/.venv/bin/python",
-      "args": ["/path/to/ai-media-studio/mcp_server.py"],
+      "command": "/path/to/ai-media-studio-2/.venv/bin/python",
+      "args": ["/path/to/ai-media-studio-2/mcp_server.py"],
       "env": {
         "OMLX_BASE_URL": "http://127.0.0.1:8000/v1"
       }

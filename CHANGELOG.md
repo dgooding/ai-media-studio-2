@@ -21,7 +21,7 @@ All notable changes to **AI Media Studio** on the active **Beta** development br
 ### Hardening, Offload & Media Updates (`4ec2062`, `f7cde34`, `2fbfd9d`)
 - **Safe `launchd` Auto-Offload & Hardened Uploads:** Fixed oMLX offload/restore paths (`launchd` service management while refusing to unload when `active_requests > 0`), capped uploads at `25 MB` (keeping the newest 50 keyframes), and added `AGENTS.md` workflow rules.
 - **Model-Aware I2I & UI Polish:** Added `image_strength` support for latent I2I models (skipping edit-reference models), added `preload="metadata"` on `<video>` thumbnails, fixed hero model name resolution on initial boot, and removed stale bytecode/dead beacon code.
-- **Updated README Media:** Replaced outdated screenshots with 5 fresh UI screenshots (`01-simple-view-left.png`–`05-model-manager-hf-scanner.png`) and uploaded [demo-ltx-2.3-i2v.mp4](docs/screenshots/demo-ltx-2.3-i2v.mp4) (`1280×704 · LTX-2.3 MLX int8 · 48kHz Audio · 0.62 MB`).
+- **Updated README Media:** Replaced outdated screenshots with 9 fresh `1280×860` UI screenshots (`01-simple-view-left.png`–`09-advanced-video-i2v-studio.png`) and uploaded [demo-ltx-2.3-i2v.mp4](docs/screenshots/demo-ltx-2.3-i2v.mp4) (`1280×704 · LTX-2.3 MLX int8 · 48kHz Audio · 0.62 MB`).
 
 ---
 
