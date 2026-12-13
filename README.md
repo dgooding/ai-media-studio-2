@@ -8,51 +8,57 @@ A fast, offline-capable **Apple Silicon AI Image & Video Studio** combining nati
 
 ---
 
-## Visual Feature Walkthrough
+## Current Key Features
 
-### 1. Simple View — 4-Edge Dockable Studio & Downloaded-Only Selector
-A calm, studio-first canvas with a grounded **4-edge dockable control rail** (`Left` / `Right` / `Top` / `Bottom` snap buttons and drag-to-snap handle), full-height uncropped preview stage, clickable `RECENT` filmstrip with subtle physical `MB` sizes, hover circle-`×` delete, **clickable full-prompt pop-out modal** (with Model, Render Time in minutes, and Machine telemetry), **Downloaded-Only Model Dropdown** (`#simple-model-select`), **22-Preset Prompt Style Rewriter**, single-strip live ETA progress bar, and live **Auto-Offload Qwen 4** memory telemetry in the top bar.
+- **4-Edge Dockable Simple View:** Grounded control rail snaps cleanly to **Left**, **Right**, **Top**, or **Bottom** via snap buttons or the `⋮⋮ Dock Controls` pointer drag-to-snap overlay, persisting your preferred layout in `localStorage`. Top and Bottom docks automatically reflow into a two-column horizontal layout.
+- **1s–15s Video Length & Synchronized 48kHz Audio:** Simple View includes a live `1s–15s` (`25f–361f`) duration slider alongside `Draft` (`512×288`) → `HD` (`1280×704`) rendering and synchronized 48kHz stereo audio on `LTX-2.3 / LTX-2.5`.
+- **Single-Strip Live Render Progress & ETA Bar:** Parses `mlxgen --json-events`, `ltx-2-mlx` phase headers and two-stage `tqdm` step bars, and Hugging Face download progress into real-time `%`, phase label, `s/step` or `MB/s` rate, elapsed time, ETA, and 1-click **Stop**.
+- **Hover Circle-`×` Instant Delete (`DELETE /api/history/{id}`):** Hovering over any image or video in Gallery, Simple View Hero, or the Recent filmstrip reveals a circular `×` button that removes both the `outputs/history.json` entry and the `.png`/`.mp4` file from disk.
+- **Full-Prompt Pop-Out Modal with Telemetry:** Clicking any truncated summary prompt opens a copyable pop-out modal (`Copy Prompt`, `Use in Prompt Box`, and corner `×` close) showing **Model** details, **Render Time** (in minutes), and **Machine** hardware telemetry (`Apple Silicon chip`, unified RAM, macOS version, model ID).
+- **Physical File Size Telemetry:** Automatically records `file_size_bytes` / `file_size_mb` on every generated file and subtly displays `X.XX MB` across Simple View, Gallery, Lightbox, and the Prompt Modal.
+- **100% Local & Air-Gap Locked (`HF_HUB_OFFLINE`):** Render subprocesses run completely offline by default; only explicit **Download Now** and **Scan HF Hub** actions access Hugging Face.
+- **Local oMLX Qwen 4 VLM Director & RAM Auto-Offload:** 22 image/video prompt presets, vision-guided **I2V Auto-Motion**, **Qwen 4 QA** draft inspection, and automatic RAM-aware Qwen 4 offload/restore (never unloading while `active_requests > 0`).
+- **Draft → HQ Promotion, Image Editing (I2I) & Scalable Lightbox:** Lock exact seeds for `1024×1024` (+ optional SeedVR2 `2x` upscale) or `1280×704` HQ promotion, run model-aware I2I (`Edit This`), or inspect images in the full-viewport `Fit` ↔ `100%` Daylight Lightbox.
+- **Hardware-Aware Model Registry & `stdio` MCP Server:** Zero-network Hugging Face cache scanner with 64 GB hardware-fit badges, custom/unfiltered HF repo discovery, and an Antigravity `stdio` MCP server (`mcp_server.py`).
 
-![Simple View](docs/screenshots/01-simple-view.png)
+---
+
+## Interface Walkthrough
+
+### 1. Simple View — 4-Edge Docked Left Rail & Live Stage
+A distraction-free studio workspace with the grounded control dock snapped to the left, **Downloaded-Only Model Selector**, **22 Prompt Styles**, one-click actions (`Upgrade to HD`, `Edit This`, `Animate This`, `Qwen 4 QA`), and the uncropped `RECENT` filmstrip displaying subtle `X.XX MB` sizes.
+
+![Simple View Left Dock](docs/screenshots/01-simple-view-left.png)
 
 > **Sample Render (shown above):** [▶ Watch / Download HQ I2V Video — `1280×704 · LTX-2.3 MLX int8 · 48kHz Audio · 0.62 MB`](docs/screenshots/demo-ltx-2.3-i2v.mp4)
 
 ---
 
-### 2. Uncropped Fluid Scaling & Click-to-Expand Daylight Lightbox
-Every preview box across Simple View, Advanced Stage, and Gallery uses `object-fit: contain` responsive sizing so 100% of square (`1:1`), portrait, and landscape renders stay uncropped and rescale dynamically as you resize your browser window. Clicking any image opens the full-viewport **Daylight Lightbox** (`Fit` ↔ `100%` native pixel zoom, `+`/`−` step zoom, `←`/`→` history browsing, and 1-click `Upgrade to HD` / `Animate This`).
+### 2. Bottom-Docked Video Mode (`1s–15s` Length Slider & 2-Column Rail)
+Snap the control rail to **Bottom** (or **Top** / **Right**) at any time. Selecting **Video** or **I2V** reveals the `1s–15s` (`25f–361f`) length slider and live RAM offloading guidance inside a balanced horizontal two-column layout.
 
-![Scalable Daylight Lightbox](docs/screenshots/02-scalable-lightbox.png)
-
----
-
-### 3. Advanced Image Studio & Local Qwen 4 Vision QA
-Full control over **Base Models** (`Z-Image Turbo`, `FLUX.2/3 Klein`, `Qwen Image`), **Unfiltered / Abliterated Checkpoints**, **Family-Filtered LoRA Stacks** (`0.0–1.5`), seeds, steps, and **Draft (`512×512`) → HQ (`1024×1024` + optional SeedVR2 `2x` upscale)** promotion. Local **Qwen 4 VLM** (`Qwen4-35B-A3B-oQ6e-mtp`) visually inspects drafts (`score/10`, strengths, notes) and offers a 1-click **Apply Refined Prompt** button.
-
-![Advanced Image Studio with Qwen 4 Vision QA](docs/screenshots/03-advanced-image-studio.png)
+![Simple View Bottom Dock Video Mode](docs/screenshots/02-simple-view-bottom-video.png)
 
 ---
 
-### 4. Advanced Video & I2V Studio (`LTX-2.3 / 2.5` + 48kHz Sync Audio & `Wan 2.2`)
-Supports both Text-to-Video and Image-to-Video (`Send to I2V` or drag-and-drop keyframe) with **Base** and **Unfiltered Audio+Video** checkpoints (`MLXBits/ltx-2.3-10eros-*`, `dgrauet/ltx-2.3-mlx-q8/q4`, `mlx-community/ltx-2.5-mlx-q8`, `Wan 2.2`, `Bernini-R`, `MiniMax H3`), **Synchronized 48kHz Stereo Audio** toggle, **Qwen 4 Vision Auto-Motion**, and **11 Video Choreography Presets**.
+### 3. Full-Prompt Pop-Out Modal (Model, Render Time & Machine Specs)
+Clicking any truncated prompt in Simple View or Gallery opens a centered pop-out dialog showing the **Model**, **Render Time (in minutes)**, **Machine** hardware specs, the full copyable prompt (`Copy Prompt` / `Use in Prompt Box`), and a corner `×` close button.
 
-![Advanced Video and I2V Studio](docs/screenshots/04-advanced-video-i2v.png)
+![Full Prompt Pop-Out Modal with Specs](docs/screenshots/03-prompt-specs-modal.png)
 
 ---
 
-### 5. Hardware-Aware Model Registry & Live Hugging Face MLX Scanner
-- **Zero-Network Cache Scanner (`scan_hf_cache()`):** Inspects `~/.cache/huggingface/hub` and `./models` completely offline, labeling each model **`Already Downloaded`** (with exact symlink-resolved disk size) or **`Download Now`**, plus gating status (`HF_TOKEN`). Also auto-discovers newly cached MLX media models while ignoring pure text LLMs.
-- **64 GB Hardware-Fit Badges:** Scores every checkpoint against your Mac's unified RAM alongside active oMLX Qwen 4 (`★ Recommended · 64GB`, `Fits · 64GB (--low-ram)`, or `Heavy · Pause oMLX`).
-- **On-Demand Live HF Scanner:** Search Hugging Face Hub on demand (filtering out incompatible GGUF/FP8 repos) and import new MLX models or LoRAs into `models.json` with one click.
+### 4. Gallery with Hover Circle-`×` Instant Delete & `MB` Telemetry
+Advanced → **Gallery** displays every stored local image and video with subtle `X.XX MB` file sizes, clickable prompt summaries, **Promote to HQ** / **Send to I2V** / **Qwen 4 Inspect** actions, and a top-right circular hover `×` button to delete unwanted renders directly from disk.
+
+![Gallery with Hover Circle-X Delete](docs/screenshots/04-gallery-hover-delete.png)
+
+---
+
+### 5. Hardware-Aware Model & LoRA Registry + Live HF Scanner
+Zero-network cache scanning labels local checkpoints **`Already Downloaded`** (with exact symlink-resolved disk usage) or **`Not Cached`** alongside 64 GB fit badges (`★ Recommended · 64GB`, `Fits · 64GB (--low-ram)`), plus on-demand Hugging Face Hub discovery for new MLX checkpoints and LoRAs.
 
 ![Model Manager and Live Hugging Face Scanner](docs/screenshots/05-model-manager-hf-scanner.png)
-
----
-
-### 6. Uncropped Gallery with Draft → HQ Promotion & I2V Chaining
-Every local render is saved to `outputs/history.json` with seed, prompt, model, and lineage metadata so you can inspect any image with Qwen 4 Vision, **Promote to HQ** using the exact locked seed, or **Send to I2V** in one click.
-
-![Uncropped Gallery](docs/screenshots/06-gallery-uncropped.png)
 
 ---
 
@@ -64,7 +70,7 @@ Recent upgrades on the **Beta** (`studio-ui`) branch since `main` (`07a77d5`) �
 - **Hover Circle-`×` Instant Delete (`6cbe6a3`):** Hover over any image or video in Gallery, Simple View Hero, or the Recent filmstrip to reveal a circular `×` button that deletes both the `outputs/history.json` record and the media file from `outputs/`.
 - **Full-Prompt Pop-Out Modal with Specs (`6cbe6a3`, `66332d9`):** Click any truncated prompt summary to open a copyable pop-out modal showing **Model**, **Render Time** (in minutes), and **Machine** hardware telemetry (`chip`, unified RAM, macOS version, model ID) plus a corner `×` close button.
 - **Physical File Size Telemetry (`844df09`):** Records `file_size_bytes` and `file_size_mb` for every stored render and subtly displays `X.XX MB` across Simple View, Gallery, Lightbox, and the Prompt Modal.
-- **Hardening, Offload & Media Updates (`4ec2062`, `f7cde34`, `2fbfd9d`):** Safe `launchd` oMLX auto-offload/restore, 25 MB upload cap, model-aware I2I `--image-strength` routing, updated Simple View screenshot, and uploaded `1280×704` LTX-2.3 HQ sample video ([demo-ltx-2.3-i2v.mp4](docs/screenshots/demo-ltx-2.3-i2v.mp4)).
+- **Hardening, Offload & Media Updates (`4ec2062`, `f7cde34`, `2fbfd9d`):** Safe `launchd` oMLX auto-offload/restore, 25 MB upload cap, model-aware I2I `--image-strength` routing, updated screenshots, and uploaded `1280×704` LTX-2.3 HQ sample video ([demo-ltx-2.3-i2v.mp4](docs/screenshots/demo-ltx-2.3-i2v.mp4)).
 
 ---
 
@@ -79,8 +85,8 @@ To avoid dependency conflicts between inference packages and guarantee **0 GB id
 ### Automatic RAM-Aware oMLX Qwen 4 Offloading
 When a heavy video or full-precision render requires more unified memory than is currently free:
 1. If **Qwen 4 Enhance** is enabled, Qwen 4 rewrites your prompt *before* memory is freed.
-2. `offload_omlx_if_needed()` checks live `psutil` available RAM and `/api/status` on oMLX (`model_memory_used`, `active_requests`).
-3. If headroom is tight (or the model is marked `Heavy` / HQ Video), it unloads Qwen 4 via the oMLX admin API (when a token is set) or `omlx stop --timeout 15`, runs the render, and automatically restores oMLX (`omlx start --no-wait`) in a `finally:` block once the child process exits.
+2. `offload_omlx_if_needed()` checks live `psutil` available RAM and `/api/status` on oMLX (`model_memory_used`, `active_requests`), refusing to unload whenever `active_requests > 0`.
+3. If headroom is tight (or the model is marked `Heavy` / HQ Video), it unloads Qwen 4 via the oMLX admin API or `launchctl`, runs the isolated render, and automatically restores oMLX in a `finally:` block once the child process exits.
 
 ### 22 Cinematography & Audiovisual Prompt Presets (`studio_core/presets.py`)
 - **11 Image Presets:** `Auto Director`, `Editorial Portrait (85mm f/1.4)`, `Cinematic Film Still (35mm Anamorphic)`, `Macro Studio Product (100mm Macro)`, `Architectural Daylight (24mm Tilt-Shift)`, `Moody Neo-Noir / Rainy Night`, `Golden Hour Documentary (50mm f/1.8)`, `Fashion / Glamour Studio`, `Fine Art Painterly`, `Modern Anime / Cel Keyframe`, `Clean Typography & Editorial Poster`.
@@ -157,10 +163,8 @@ Plist: `~/Library/LaunchAgents/com.user.ai-media-studio.plist` (`RunAtLoad`, `Ke
 
 - Ports: studio `127.0.0.1:7860`, local Qwen 4 via oMLX `127.0.0.1:8000` (separate LaunchAgent, shared with other apps).
 - Only one render runs at a time; a second request returns HTTP 409.
-- Auto-offload unloads the oMLX LaunchAgent (frees ~30 GB) only when a render needs the RAM and no request is in
-  flight, then bootstraps it again. With `KeepAlive: true`, `omlx stop` alone cannot free memory.
-- `offline_lock` applies to render subprocesses (`HF_HUB_OFFLINE=1`). The explicit "Scan HF Hub" action is the only
-  intended network call.
+- Auto-offload unloads the oMLX LaunchAgent (frees ~30 GB) only when a render needs the RAM and no request is in flight, then bootstraps it again. With `KeepAlive: true`, `omlx stop` alone cannot free memory.
+- `offline_lock` applies to render subprocesses (`HF_HUB_OFFLINE=1`). The explicit "Scan HF Hub" action is the only intended network call.
 - Uploads are capped at 25 MB; the newest 50 keyframes are kept.
 - `127.0.0.1:8787` is not part of this app.
 
