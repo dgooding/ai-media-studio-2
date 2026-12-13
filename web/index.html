@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Media Studio · 100% Local MLX</title>
-  <link rel="stylesheet" href="/styles.css?v=11" />
+  <link rel="stylesheet" href="/styles.css?v=13" />
 </head>
 <body class="mode-simple">
   <header class="topbar">
@@ -19,6 +19,7 @@
     <div class="view-switch" role="tablist" aria-label="Studio Mode">
       <button class="view-btn active" id="view-mode-simple">Simple</button>
       <button class="view-btn" id="view-mode-advanced">Advanced</button>
+      <button class="view-btn" id="view-mode-enhance">✦ Enhance</button>
     </div>
 
     <div class="topbar-controls">
@@ -141,6 +142,7 @@
 
           <div id="simple-hero-actions" class="hero-actions hidden">
             <button type="button" id="simple-upgrade-btn" class="btn btn-sm btn-primary">⬆ Upgrade to HD</button>
+            <button type="button" id="simple-enhance-photo-btn" class="btn btn-sm btn-primary">✦ Enhance</button>
             <button type="button" id="simple-edit-btn" class="btn btn-sm">✏ Edit This</button>
             <button type="button" id="simple-animate-btn" class="btn btn-sm btn-cobalt">▶ Animate This</button>
             <button type="button" id="simple-qa-btn" class="btn btn-sm btn-olive">✨ Qwen 4 QA</button>
@@ -196,6 +198,162 @@
       <div class="drop-zone-box dz-top" data-zone="top">Snap Top</div>
       <div class="drop-zone-box dz-bottom" data-zone="bottom">Snap Bottom</div>
     </div>
+  </section>
+
+  <!-- PHOTO ENHANCE 10,000X WORKSPACE -->
+  <section id="enhance-workspace" class="enhance-only enhance-workspace">
+    <aside class="enhance-controls">
+      <div class="enhance-lab-head">
+        <span class="badge badge-rec">PHOTO ENHANCE LAB · 10,000×</span>
+        <span class="mono" style="font-size:11px;color:var(--muted);">Local MLX Neural + Optical Mastering</span>
+      </div>
+
+      <div id="enhance-dropzone" class="dropzone enhance-dropzone" tabindex="0" role="button" aria-label="Upload photo to enhance">
+        Drop any photo here, click to upload, or pick from Recent Photos →
+      </div>
+      <input id="enhance-file-input" type="file" accept="image/*" class="hidden" />
+
+      <div id="enhance-source-card" class="enhance-source-card hidden">
+        <img id="enhance-source-thumb" src="" alt="Source photo" />
+        <div class="enhance-source-info">
+          <strong id="enhance-source-name">photo.png</strong>
+          <span id="enhance-source-meta" class="mono">--</span>
+          <div class="enhance-source-btns">
+            <button type="button" id="enhance-diagnose-btn" class="btn btn-sm btn-olive">✨ Qwen 4 Diagnose</button>
+            <button type="button" id="enhance-source-clear" class="btn btn-sm">Clear</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="enhance-diagnosis-box" class="qwen-box hidden"></div>
+
+      <div class="simple-bar-group">
+        <div class="field-lbl">
+          <label>Enhance Engine</label>
+          <span id="enhance-engine-note" class="mono" style="font-size:10.5px;color:var(--muted);">Vision + MLX + LAB</span>
+        </div>
+        <div class="pill-group" id="enhance-mode-group">
+          <button type="button" class="chip-opt active" data-enh-mode="ultra" title="Qwen 4 Vision + Best Cached MLX Neural Model + Optical Pro Mastering">🔥 10,000× Ultra</button>
+          <button type="button" class="chip-opt" data-enh-mode="neural" title="Qwen 4 Vision + Z-Image Turbo MLX Re-Detail + CIE-LAB Identity Lock">✨ Neural Re-Detail</button>
+          <button type="button" class="chip-opt" data-enh-mode="seedvr2" title="Dedicated SeedVR2 3B Diffusion Super-Resolution">🚀 SeedVR2</button>
+          <button type="button" class="chip-opt" data-enh-mode="optical" title="Instant 1–3s Computational Photography Mastering (OpenCV LAB)">⚡ Optical Pro</button>
+        </div>
+      </div>
+
+      <div id="enhance-seedvr2-banner" class="enhance-seedvr2-banner hidden"></div>
+
+      <div class="enhance-two-col">
+        <div class="simple-bar-group">
+          <div class="field-lbl">
+            <label>Output Scale</label>
+          </div>
+          <div class="pill-group" id="enhance-scale-group">
+            <button type="button" class="chip-opt" data-enh-scale="1">1×</button>
+            <button type="button" class="chip-opt active" data-enh-scale="2">2×</button>
+            <button type="button" class="chip-opt" data-enh-scale="4">4×</button>
+          </div>
+        </div>
+
+        <div class="simple-bar-group">
+          <div class="field-lbl">
+            <label for="enhance-preset-select">Mastering Preset</label>
+          </div>
+          <select id="enhance-preset-select">
+            <option value="ultra_10000x">10,000× Master (Balanced Wow)</option>
+            <option value="portrait_studio">Crisp Studio Portrait</option>
+            <option value="cinematic_hdr">Cinematic HDR Pop</option>
+            <option value="restore_old">Old Photo Restoration</option>
+            <option value="landscape_crisp">Architectural &amp; Landscape Crisp</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="enhance-sliders">
+        <div class="slider-row">
+          <div class="slider-head">
+            <label for="enh-detail">Detail &amp; Clarity</label>
+            <span id="enh-detail-val" class="mono">75%</span>
+          </div>
+          <input id="enh-detail" type="range" min="0" max="100" step="1" value="75" />
+        </div>
+        <div class="slider-row">
+          <div class="slider-head">
+            <label for="enh-denoise">Denoise &amp; Clean</label>
+            <span id="enh-denoise-val" class="mono">35%</span>
+          </div>
+          <input id="enh-denoise" type="range" min="0" max="100" step="1" value="35" />
+        </div>
+        <div class="slider-row">
+          <div class="slider-head">
+            <label for="enh-color">Color &amp; Dynamic Range</label>
+            <span id="enh-color-val" class="mono">65%</span>
+          </div>
+          <input id="enh-color" type="range" min="0" max="100" step="1" value="65" />
+        </div>
+        <div id="enh-ai-wrap" class="slider-row">
+          <div class="slider-head">
+            <label for="enh-ai-strength">AI Re-Detail Strength</label>
+            <span id="enh-ai-strength-val" class="mono">28%</span>
+          </div>
+          <input id="enh-ai-strength" type="range" min="10" max="55" step="1" value="28" />
+        </div>
+      </div>
+
+      <div class="simple-bar-group">
+        <div class="field-lbl">
+          <label for="enhance-prompt">Guidance Prompt (Optional)</label>
+          <button type="button" class="toggle-chip on" id="enhance-vision-chip">✨ Qwen 4 Vision Auto-Prompt: ON</button>
+        </div>
+        <textarea id="enhance-prompt" rows="2" placeholder="Leave blank so Qwen 4 Vision inspects the photo automatically, or enter fine-detail notes…"></textarea>
+      </div>
+
+      <button type="button" id="enhance-run-btn" class="btn btn-primary enhance-run-btn">✦ Enhance Photo 10,000×</button>
+
+      <div id="enhance-progress-strip" class="compact-progress hidden">
+        <div class="cp-top">
+          <span class="cp-phase" id="enhance-progress-phase">Working…</span>
+          <span class="cp-pct" id="enhance-progress-pct">0%</span>
+        </div>
+        <div class="cp-track"><div id="enhance-progress-bar" class="cp-fill"></div></div>
+        <div class="cp-meta">
+          <span id="enhance-progress-time">0:00 elapsed</span>
+          <span id="enhance-progress-rate">--</span>
+          <button type="button" id="enhance-stop-btn" class="btn-stop">Stop</button>
+        </div>
+      </div>
+    </aside>
+
+    <section class="enhance-stage-col">
+      <div class="enhance-stage-head">
+        <div class="pill-group" id="enhance-view-group">
+          <button type="button" class="chip-opt active" data-compare="split">◧ Split Slider</button>
+          <button type="button" class="chip-opt" data-compare="before">Before</button>
+          <button type="button" class="chip-opt" data-compare="after">After</button>
+          <button type="button" class="chip-opt" data-compare="side">◫ Side-by-Side</button>
+        </div>
+        <div class="enhance-stage-tools">
+          <button type="button" id="enhance-fullscreen-btn" class="btn btn-sm hidden">🔍 Fullscreen</button>
+          <a id="enhance-download-btn" class="btn btn-sm btn-cobalt hidden" download style="text-decoration:none;">⬇ Download PNG</a>
+        </div>
+      </div>
+
+      <div id="enhance-stage-frame" class="enhance-stage-frame">
+        <div class="stage-placeholder">
+          Drop any photo on the left or click a <strong>Recent Photo</strong> below to enhance it <strong>10,000×</strong> with live Before / After comparison.
+        </div>
+      </div>
+
+      <div id="enhance-metrics-bar" class="enhance-metrics-bar hidden">
+        <div id="enhance-metrics-text" class="enhance-metrics-text mono"></div>
+        <div class="enhance-metrics-actions">
+          <button type="button" id="enhance-again-btn" class="btn btn-sm btn-primary">↻ Enhance Again</button>
+          <button type="button" id="enhance-animate-btn" class="btn btn-sm btn-cobalt">▶ Animate Enhanced</button>
+          <button type="button" id="enhance-specs-btn" class="btn btn-sm">ℹ Specs &amp; Prompt</button>
+        </div>
+      </div>
+
+      <div id="enhance-filmstrip" class="filmstrip-wrap hidden"></div>
+    </section>
   </section>
 
   <nav class="nav-tabs advanced-only">
@@ -498,6 +656,7 @@
           <span id="lb-zoom-readout" class="mono" style="font-size:11.5px;min-width:44px;text-align:center;">Fit</span>
           <button id="lb-zoom-in" class="btn btn-sm">+</button>
           <button id="lb-upgrade" class="btn btn-sm btn-primary">⬆ Upgrade to HD</button>
+          <button id="lb-enhance" class="btn btn-sm btn-olive">✦ Enhance</button>
           <button id="lb-animate" class="btn btn-sm btn-cobalt">▶ Animate This</button>
           <a id="lb-open-raw" class="btn btn-sm" target="_blank" rel="noopener" style="text-decoration:none;">Open Raw ↗</a>
           <button id="lb-close" class="btn btn-sm btn-danger" title="Close (Esc)">✕ Close</button>
@@ -530,6 +689,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=12"></script>
+  <script src="/app.js?v=14"></script>
 </body>
 </html>

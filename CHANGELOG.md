@@ -6,6 +6,16 @@ All notable changes to **AI Media Studio** on the active **Beta** development br
 
 ## Beta (`studio-ui` branch)
 
+### ✦ Enhance — Photo Enhance Lab · 10,000× & Production Fixes
+- **3-Way Topbar Mode Switch (`Simple` | `Advanced` | `✦ Enhance`):** Added a dedicated **Photo Enhance Lab · 10,000×** workspace ([10-enhance-lab-4x-split.png](docs/screenshots/10-enhance-lab-4x-split.png)) plus 1-click **✦ Enhance** hand-off buttons from Simple View Hero and the Scalable Lightbox.
+- **4 Subprocess-Isolated Local Enhance Engines (`POST /api/enhance/photo`):**
+  - **🔥 10,000× Ultra:** Chains **Qwen 4 Vision** photo diagnosis (`POST /api/qwen/diagnose-photo`) → **SeedVR2 3B** (or cached **Z-Image Turbo MLX**) neural super-resolution → CIE-LAB frequency-separation fusion & optical mastering (`studio_core/photo_enhance.py`).
+  - **✨ Neural Re-Detail:** Qwen 4 Vision + Z-Image Turbo MLX micro-detail reconstruction with >=75% original chroma and low-frequency structure lock.
+  - **🚀 SeedVR2 Super-Res:** Dedicated `mlxgen upscale --model AbstractFramework/seedvr2-3b-8bit` with wavelet color correction, `--vae-tiling`, `--low-ram`, and an inline one-click Download banner when uncached.
+  - **⚡ Optical Pro Master:** Deterministic `<2s` OpenCV + NumPy + Pillow computational photography pass (`1×`/`2×`/`4×` progressive Lanczos up to `4096px`, edge-preserving denoise, highlight-safe white balance, CIE-LAB CLAHE, multi-scale clarity + edge-gated sharpening, adaptive filmic vibrance).
+- **Interactive Before/After Split Comparator & Telemetry:** Drag-enabled `◧ Split Slider`, `Before`, `After`, and `◫ Side-by-Side` views, live sharpness gain %, physical MB delta, render duration, **↻ Enhance Again** chaining, and **▶ Animate Enhanced** I2V hand-off.
+- **Production Reliability Fixes (`studio_core/runner.py`):** Kept `JOB_MANAGER._active_job_id` locked through `post_hook()` execution (preventing premature `IDLE` / SSE reconnect loops during SeedVR2 HQ promotion), preserved source aspect ratios in `start_promote_hq_job` instead of forcing `1024×1024`, and enabled `--low-ram` on `mlxgen upscale` for `4×` (`3072×4096`) renders.
+
 ### 4-Edge Dockable Simple View & Live ETA Progress (`ead4657`, `ec3cbab`)
 - **4-Edge Snappable Control Dock:** Grounded `#control-dock` snaps cleanly to **Left**, **Right**, **Top**, or **Bottom** via header snap buttons or the `⋮⋮ Dock Controls` pointer drag-to-snap overlay, persisting across reloads in `localStorage`.
 - **Fluid Responsive Layout & `1s–15s` Video Slider:** Top/Bottom docks switch to a balanced two-column grid; added a `1s–15s` (`25f–361f`) video length slider in Simple View.

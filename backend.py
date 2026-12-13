@@ -31,6 +31,7 @@ from studio_core.config import (
     save_config,
 )
 from studio_core.omlx import (
+    diagnose_photo_local,
     enhance_prompt_local,
     get_omlx_status,
     inspect_output_local,
@@ -45,6 +46,7 @@ from studio_core.runner import (
     delete_history_item,
     load_history,
     start_download_job,
+    start_enhance_job,
     start_image_job,
     start_promote_hq_job,
     start_video_job,
@@ -141,6 +143,25 @@ class VideoGenReq(BaseModel):
 class PromoteHQReq(BaseModel):
     history_id: str
     use_seedvr2: bool = True
+
+
+class QwenDiagnosePhotoReq(BaseModel):
+    image_path: str
+    preset: str = "ultra_10000x"
+
+
+class EnhancePhotoReq(BaseModel):
+    input_image: str
+    mode: str = "ultra"
+    scale: int = Field(default=2, ge=1, le=4)
+    preset: str = "ultra_10000x"
+    detail_boost: float = Field(default=0.75, ge=0.0, le=1.0)
+    denoise_strength: float = Field(default=0.35, ge=0.0, le=1.0)
+    color_boost: float = Field(default=0.65, ge=0.0, le=1.0)
+    ai_strength: float = Field(default=0.28, ge=0.10, le=0.55)
+    prompt: str = ""
+    use_qwen_vision: bool = True
+    seed: int = -1
 
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
@@ -304,6 +325,36 @@ def api_qwen_inspect(req: QwenInspectReq) -> dict[str, Any]:
 @app.post("/api/qwen/recommend")
 def api_qwen_recommend(req: QwenRecommendReq) -> dict[str, Any]:
     return recommend_settings_local(req.idea, scan_hf_cache())
+
+
+@app.post("/api/qwen/diagnose-photo")
+def api_qwen_diagnose_photo(req: QwenDiagnosePhotoReq) -> dict[str, Any]:
+    resolved = _resolve_studio_media_path(req.image_path)
+    return diagnose_photo_local(resolved, req.preset)
+
+
+@app.post("/api/enhance/photo")
+def api_enhance_photo(req: EnhancePhotoReq) -> dict[str, Any]:
+    try:
+        resolved = _resolve_studio_media_path(req.input_image)
+        job_id = start_enhance_job(
+            input_image=str(resolved),
+            mode=req.mode,
+            scale=req.scale,
+            preset=req.preset,
+            detail_boost=req.detail_boost,
+            denoise_strength=req.denoise_strength,
+            color_boost=req.color_boost,
+            ai_strength=req.ai_strength,
+            prompt=req.prompt,
+            use_qwen_vision=req.use_qwen_vision,
+            seed=req.seed,
+        )
+        return {"job_id": job_id}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.post("/api/upload")

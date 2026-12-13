@@ -21,13 +21,15 @@ from .config import (
     HISTORY_PATH,
     LTX_BIN,
     MLXGEN_BIN,
+    MLXGEN_PYTHON,
     OUTPUTS_DIR,
+    STUDIO_HOME,
     STUDIO_PYTHON,
     get_machine_info,
     get_memory_telemetry,
     load_config,
 )
-from .omlx import offload_omlx_if_needed, restore_omlx_after_offload
+from .omlx import diagnose_photo_local, offload_omlx_if_needed, restore_omlx_after_offload
 
 
 def _snap_div32(val: int, minimum: int = 256) -> int:
@@ -249,6 +251,17 @@ class _ProgressTracker:
                 data = None
             if isinstance(data, dict) and data.get("type") == "runtime":
                 return self._parse_mlxgen_json(data, ts)
+            if isinstance(data, dict) and data.get("type") == "enhance_progress":
+                pct = max(0, min(100, int(data.get("pct") or 0)))
+                phase = str(data.get("phase") or "Enhancing…")
+                return {
+                    "progress": pct,
+                    "phase": phase,
+                    "rate": "",
+                    "eta_sec": None,
+                    "step": None,
+                    "total_steps": None,
+                }
 
         # 2. ltx-2-mlx tqdm step bar
         m_step = self._RE_TQDM_STEP.search(segment)
@@ -501,7 +514,7 @@ class JobManager:
             if not self._active_job_id:
                 return None
             j = self._jobs.get(self._active_job_id)
-            if not j:
+            if not j or j.get("status") != "running":
                 return None
             return {
                 "id": j["id"],
@@ -622,9 +635,8 @@ class JobManager:
 
         rc = proc.wait()
         with self._lock:
-            if emit_done and self._active_job_id == job_id:
+            if self._active_proc is proc:
                 self._active_proc = None
-                self._active_job_id = None
 
         job = self._jobs.get(job_id)
         if job and job.get("status") == "killed":
@@ -633,7 +645,15 @@ class JobManager:
             tail = "\n".join((job or {}).get("logs", [])[-15:])
             raise RuntimeError(f"Subprocess exited with code {rc}.\n{tail}")
 
-        result = post_hook() if post_hook else {"ok": True}
+        try:
+            result = post_hook() if post_hook else {"ok": True}
+        finally:
+            if emit_done:
+                with self._lock:
+                    if self._active_job_id == job_id:
+                        self._active_proc = None
+                        self._active_job_id = None
+
         if emit_done:
             self._emit(
                 job_id,
@@ -689,6 +709,11 @@ class JobManager:
                 job = self._jobs.get(job_id)
                 if job and job.get("status") != "killed":
                     self._emit(job_id, "error", {"error": str(exc)})
+            finally:
+                with self._lock:
+                    if self._active_job_id == job_id:
+                        self._active_proc = None
+                        self._active_job_id = None
 
         t = threading.Thread(target=_worker, daemon=True, name=f"studio-job-{job_id}")
         t.start()
@@ -1097,14 +1122,19 @@ def start_promote_hq_job(history_id: str, use_seedvr2: bool = True) -> str:
         raise ValueError(f"History item not found: {history_id}")
 
     if item["media_type"] == "image":
+        orig_w = int(item.get("width") or 512)
+        orig_h = int(item.get("height") or 512)
+        scale_up = max(1.0, 1024.0 / float(max(orig_w, orig_h, 1)))
+        hq_w = _snap_div32(int(round(orig_w * scale_up)), minimum=512)
+        hq_h = _snap_div32(int(round(orig_h * scale_up)), minimum=512)
         return start_image_job(
             prompt=item["prompt"],
             model=item["model"],
             lora=item.get("lora") or "",
             lora_scale=float(item.get("lora_scale") or 0.8),
             draft_preview=False,
-            width=1024,
-            height=1024,
+            width=hq_w,
+            height=hq_h,
             seed=int(item["seed"]),
             input_image=item.get("input_image") or "",
             image_strength=float(item.get("image_strength") or 0.75),
@@ -1159,3 +1189,306 @@ def start_download_job(repo_id: str) -> str:
         JOB_MANAGER._run_subprocess(job_id, cmd, allow_network=True, post_hook=_after)
 
     return JOB_MANAGER.start_job("download", f"Download {actual_repo}", _run)
+
+
+def _aspect_preserved_neural_size(src_w: int, src_h: int, scale: int) -> tuple[int, int]:
+    """Compute a /32-aligned canvas up to 1536px long edge for fast, OOM-safe neural detail."""
+    mult = min(max(1, int(scale)), 2)
+    tw = max(512, src_w * mult)
+    th = max(512, src_h * mult)
+    long_edge = max(tw, th)
+    if long_edge > 1536:
+        ratio = 1536.0 / float(long_edge)
+        tw = int(round(tw * ratio))
+        th = int(round(th * ratio))
+    return _snap_div32(tw, minimum=512), _snap_div32(th, minimum=512)
+
+
+def start_enhance_job(
+    *,
+    input_image: str,
+    mode: str = "ultra",
+    scale: int = 2,
+    preset: str = "ultra_10000x",
+    detail_boost: float = 0.75,
+    denoise_strength: float = 0.35,
+    color_boost: float = 0.65,
+    ai_strength: float = 0.28,
+    prompt: str = "",
+    use_qwen_vision: bool = True,
+    seed: int = -1,
+) -> str:
+    """Enhance a photo using multi-stage AI + optical mastering in isolated subprocesses."""
+    src_path = Path(input_image).expanduser().resolve()
+    if not src_path.is_file():
+        raise ValueError(f"Source image not found: {src_path}")
+
+    mode_clean = (mode or "ultra").strip().lower()
+    if mode_clean not in {"ultra", "neural", "seedvr2", "optical"}:
+        raise ValueError(f"Unsupported enhance mode: {mode}")
+
+    scale_int = int(scale)
+    if scale_int not in {1, 2, 4}:
+        raise ValueError("Enhance scale must be 1, 2, or 4")
+
+    seedvr2_entry = get_model_entry("AbstractFramework/seedvr2-3b-8bit")
+    seedvr2_cached = bool(seedvr2_entry and seedvr2_entry.get("downloaded"))
+    zimage_entry = get_model_entry("AbstractFramework/z-image-turbo-8bit")
+    zimage_cached = bool(zimage_entry and zimage_entry.get("downloaded"))
+
+    if mode_clean == "seedvr2" and not seedvr2_cached:
+        raise ValueError(
+            "SeedVR2 3B is not downloaded yet. Click Download SeedVR2 3B or choose 10,000× Ultra / Neural Re-Detail."
+        )
+    if mode_clean == "neural" and not zimage_cached:
+        raise ValueError("Z-Image Turbo (8-bit) is not cached locally for Neural Re-Detail.")
+
+    outputs_root = OUTPUTS_DIR.resolve()
+    source_url: str | None = None
+    try:
+        rel_src = src_path.relative_to(outputs_root)
+        source_url = f"/outputs/{rel_src.as_posix()}"
+    except ValueError:
+        source_url = None
+
+    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    item_id = uuid.uuid4().hex[:10]
+    resolved_seed = _resolve_seed(seed)
+    out_path = OUTPUTS_DIR / f"enh_{mode_clean}_{scale_int}x_{item_id}_s{resolved_seed}.png"
+    tmp_neural = OUTPUTS_DIR / f".tmp_neural_{item_id}.png"
+    tmp_metrics = OUTPUTS_DIR / f".tmp_metrics_{item_id}.json"
+
+    if mode_clean == "seedvr2" or (mode_clean == "ultra" and seedvr2_cached):
+        neural_engine = "seedvr2"
+    elif mode_clean in {"ultra", "neural"} and zimage_cached:
+        neural_engine = "zimage"
+    else:
+        neural_engine = "none"
+
+    def _run(job_id: str) -> None:
+        render_started = time.monotonic()
+        offload_res: dict[str, Any] = {"offloaded": False}
+        vision_prompt = (prompt or "").strip()
+        diagnosis_text = ""
+
+        try:
+            # Stage 1: Qwen 4 Vision photo diagnosis (while oMLX is still online)
+            if neural_engine == "zimage" and use_qwen_vision and not vision_prompt:
+                JOB_MANAGER._emit(
+                    job_id,
+                    "progress",
+                    {"progress": 6, "phase": "Stage 1/3 · Qwen 4 Vision inspecting photo…", "rate": "--"},
+                )
+                diag = diagnose_photo_local(src_path, preset)
+                vision_prompt = str(diag.get("enhancement_prompt") or "").strip()
+                diagnosis_text = str(diag.get("diagnosis") or "").strip()
+                if diagnosis_text:
+                    JOB_MANAGER._emit(job_id, "log", {"line": f"[QWEN-VISION] {diagnosis_text}"})
+
+            if not vision_prompt and neural_engine == "zimage":
+                vision_prompt = (
+                    "Ultra-sharp high-resolution photograph faithfully preserving the exact subject, "
+                    "composition, lighting, and natural colors, with crisp fine surface textures, "
+                    "clean edges, and natural photographic depth."
+                )
+
+            cfg = load_config()
+            cache_gb = int(cfg.get("mlx_cache_limit_gb", 4))
+
+            # Stage 2: Neural Super-Resolution or Re-Detail MLX subprocess
+            if neural_engine != "none":
+                est_ram = 10 if neural_engine == "seedvr2" else 12
+                if cfg.get("auto_offload_omlx", True):
+                    offload_res = offload_omlx_if_needed(required_gb=float(est_ram + 6), force=False)
+                    JOB_MANAGER._emit(
+                        job_id,
+                        "log",
+                        {"line": f"[AUTO-RAM] {offload_res['reason']} (free: {offload_res.get('available_gb', '--')} GB)"},
+                    )
+                    if offload_res.get("offloaded"):
+                        JOB_MANAGER._emit(job_id, "progress", {"progress": 10, "phase": "Auto-Offload Qwen 4…", "rate": "--"})
+
+                if neural_engine == "seedvr2":
+                    JOB_MANAGER._emit(
+                        job_id,
+                        "progress",
+                        {"progress": 15, "phase": "Stage 2/3 · SeedVR2 3B neural super-resolution…", "rate": "--"},
+                    )
+                    seed_cmd = [
+                        str(MLXGEN_BIN),
+                        "upscale",
+                        "--model",
+                        "AbstractFramework/seedvr2-3b-8bit",
+                        "--image-path",
+                        str(src_path),
+                        "--resolution",
+                        f"{scale_int}x",
+                        "--color-correction",
+                        "wavelet",
+                        "--vae-tiling",
+                        "--output",
+                        str(tmp_neural),
+                        "--json-events",
+                    ]
+                    if cfg.get("mlx_low_ram", True):
+                        seed_cmd.append("--low-ram")
+                    if cache_gb > 0:
+                        seed_cmd.extend(["--mlx-cache-limit-gb", str(cache_gb)])
+                    JOB_MANAGER._run_subprocess(job_id, seed_cmd, allow_network=False, emit_done=False)
+                else:
+                    from PIL import Image, ImageOps
+
+                    with Image.open(src_path) as im:
+                        im_rgb = ImageOps.exif_transpose(im)
+                        sw, sh = im_rgb.size
+                    nw, nh = _aspect_preserved_neural_size(sw, sh, scale_int)
+                    strength_clamped = round(max(0.10, min(0.55, float(ai_strength))), 3)
+                    z_arg, _ = _resolve_model_arg("AbstractFramework/z-image-turbo-8bit")
+                    JOB_MANAGER._emit(
+                        job_id,
+                        "progress",
+                        {"progress": 15, "phase": f"Stage 2/3 · Z-Image Turbo neural re-detail ({nw}×{nh})…", "rate": "--"},
+                    )
+                    z_cmd = [
+                        str(MLXGEN_BIN),
+                        "generate",
+                        "--model",
+                        z_arg,
+                        "--prompt",
+                        vision_prompt,
+                        "--width",
+                        str(nw),
+                        "--height",
+                        str(nh),
+                        "--steps",
+                        "9",
+                        "--seed",
+                        str(resolved_seed),
+                        "--image",
+                        str(src_path),
+                        "--image-strength",
+                        str(strength_clamped),
+                        "--output",
+                        str(tmp_neural),
+                        "--json-events",
+                    ]
+                    if cfg.get("mlx_low_ram", True):
+                        z_cmd.append("--low-ram")
+                    if cache_gb > 0:
+                        z_cmd.extend(["--mlx-cache-limit-gb", str(cache_gb)])
+                    JOB_MANAGER._run_subprocess(job_id, z_cmd, allow_network=False, emit_done=False)
+
+            # Stage 3: Optical Pro Mastering & Neural Identity/Color Fusion
+            JOB_MANAGER._emit(
+                job_id,
+                "progress",
+                {"progress": 60 if neural_engine != "none" else 15, "phase": "Stage 3/3 · Pro optical mastering & fusion…", "rate": "--"},
+            )
+            opt_cmd = [
+                str(MLXGEN_PYTHON),
+                str(STUDIO_HOME / "studio_core" / "photo_enhance.py"),
+                "--input",
+                str(src_path),
+                "--output",
+                str(out_path),
+                "--scale",
+                str(scale_int),
+                "--preset",
+                preset,
+                "--detail",
+                str(round(float(detail_boost), 3)),
+                "--denoise",
+                str(round(float(denoise_strength), 3)),
+                "--color",
+                str(round(float(color_boost), 3)),
+                "--metrics-json",
+                str(tmp_metrics),
+            ]
+            if tmp_neural.exists():
+                neural_blend = 0.88 if neural_engine == "seedvr2" else round(0.45 + 0.55 * min(1.0, float(ai_strength) / 0.45), 3)
+                opt_cmd.extend([
+                    "--neural-image",
+                    str(tmp_neural),
+                    "--neural-mode",
+                    neural_engine,
+                    "--neural-blend",
+                    str(neural_blend),
+                ])
+            def _finalize_enhance() -> dict[str, Any]:
+                if not out_path.exists():
+                    raise RuntimeError(f"Expected enhanced photo not created: {out_path}")
+
+                metrics: dict[str, Any] = {}
+                if tmp_metrics.exists():
+                    try:
+                        metrics = json.loads(tmp_metrics.read_text(encoding="utf-8"))
+                    except Exception:
+                        metrics = {}
+
+                if not metrics:
+                    from PIL import Image
+
+                    with Image.open(src_path) as sim, Image.open(out_path) as oim:
+                        metrics = {
+                            "src_w": sim.width,
+                            "src_h": sim.height,
+                            "out_w": oim.width,
+                            "out_h": oim.height,
+                        }
+
+                if neural_engine == "seedvr2":
+                    model_label = "10,000× Ultra (SeedVR2 3B + Optical Master)" if mode_clean == "ultra" else "SeedVR2 3B Super-Res + Optical"
+                elif neural_engine == "zimage":
+                    model_label = "10,000× Ultra (Z-Image Turbo MLX + Optical Master)" if mode_clean == "ultra" else "Neural Re-Detail (Z-Image Turbo MLX)"
+                else:
+                    model_label = "Optical Pro Master (OpenCV LAB)"
+
+                elapsed_sec = round(max(0.0, time.monotonic() - render_started), 2)
+                meta = {
+                    "id": item_id,
+                    "media_type": "image",
+                    "mode": "enhance",
+                    "enhance_mode": mode_clean,
+                    "enhance_preset": preset,
+                    "enhance_scale": scale_int,
+                    "neural_engine": neural_engine,
+                    "prompt": vision_prompt or f"Photo Enhance ({mode_clean}, {scale_int}×, {preset})",
+                    "diagnosis": diagnosis_text or None,
+                    "model": model_label,
+                    "draft_preview": False,
+                    "source_image": str(src_path),
+                    "source_url": source_url,
+                    "source_width": int(metrics.get("src_w") or 0),
+                    "source_height": int(metrics.get("src_h") or 0),
+                    "width": int(metrics.get("out_w") or 0),
+                    "height": int(metrics.get("out_h") or 0),
+                    "sharpness_before": metrics.get("sharpness_before"),
+                    "sharpness_after": metrics.get("sharpness_after"),
+                    "sharpness_gain_pct": metrics.get("sharpness_gain_pct"),
+                    "seed": resolved_seed,
+                    "output_path": str(out_path),
+                    "output_url": f"/outputs/{out_path.name}",
+                    "render_time_sec": elapsed_sec,
+                    "render_time_min": round(elapsed_sec / 60.0, 2),
+                    "machine": get_machine_info(),
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                }
+                save_history_item(meta)
+                return meta
+
+            JOB_MANAGER._run_subprocess(
+                job_id,
+                opt_cmd,
+                allow_network=False,
+                post_hook=_finalize_enhance,
+                emit_done=True,
+            )
+        finally:
+            tmp_neural.unlink(missing_ok=True)
+            tmp_metrics.unlink(missing_ok=True)
+            if offload_res.get("offloaded"):
+                JOB_MANAGER._emit(job_id, "log", {"line": "[AUTO-RAM] Restoring local oMLX Qwen 4 in background…"})
+                restore_omlx_after_offload(offload_res.get("method"))
+
+    summary = f"Enhance {scale_int}× ({mode_clean})"
+    return JOB_MANAGER.start_job("enhance", summary, _run)

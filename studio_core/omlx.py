@@ -574,3 +574,86 @@ def recommend_settings_local(idea: str, available_models: list[dict[str, Any]]) 
     except Exception as exc:
         return {"fallback": True, "reason": str(exc)}
     return {"fallback": True, "reason": "Could not parse recommendation JSON"}
+
+
+_VALID_ENHANCE_PRESETS = {
+    "ultra_10000x",
+    "portrait_studio",
+    "cinematic_hdr",
+    "restore_old",
+    "landscape_crisp",
+}
+
+
+def diagnose_photo_local(image_path: str | Path, preset: str = "ultra_10000x") -> dict[str, Any]:
+    """Use local oMLX Qwen 4 VLM to diagnose photo quality and build a faithful restoration prompt."""
+    path = Path(image_path).expanduser().resolve()
+    fallback_prompt = (
+        "Ultra-sharp high-resolution photograph faithfully preserving the exact subject, "
+        "composition, lighting, and natural colors, with crisp fine surface textures, "
+        "clean edges, and natural photographic depth."
+    )
+    safe_preset = preset if preset in _VALID_ENHANCE_PRESETS else "ultra_10000x"
+    if not path.is_file():
+        return {
+            "diagnosis": "Source file not found; using balanced optical + detail restoration defaults.",
+            "enhancement_prompt": fallback_prompt,
+            "recommended_preset": safe_preset,
+            "fallback": True,
+            "model_id": None,
+        }
+
+    try:
+        data_url = _image_to_data_url(path, max_dim=1024)
+        prompt_text = (
+            "Inspect this photograph as a master digital imaging & restoration technician. "
+            "Return ONLY valid JSON with exact keys: "
+            '"diagnosis" (1 to 2 concise sentences pinpointing optical flaws such as soft focus, '
+            'noise, flat dynamic range, low resolution, or muted color), '
+            '"enhancement_prompt" (ONE faithful photographic paragraph describing the exact subject, '
+            'textures, lighting, materials, and fine details to restore and sharpen WITHOUT altering '
+            'identity, pose, colors, or inventing new objects), and '
+            '"recommended_preset" (exactly one of: "ultra_10000x", "portrait_studio", '
+            '"cinematic_hdr", "restore_old", "landscape_crisp").'
+        )
+        raw, model_id = _chat_completion(
+            [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt_text},
+                        {"type": "image_url", "image_url": {"url": data_url}},
+                    ],
+                }
+            ],
+            max_tokens=700,
+            temperature=0.3,
+        )
+        parsed = _extract_json_block(raw)
+        if parsed:
+            rec_preset = str(parsed.get("recommended_preset") or safe_preset).strip()
+            if rec_preset not in _VALID_ENHANCE_PRESETS:
+                rec_preset = safe_preset
+            return {
+                "diagnosis": str(parsed.get("diagnosis") or "Optical detail and dynamic range restoration ready.").strip(),
+                "enhancement_prompt": str(parsed.get("enhancement_prompt") or fallback_prompt).strip(),
+                "recommended_preset": rec_preset,
+                "fallback": False,
+                "model_id": model_id,
+            }
+        cleaned = (raw or "").strip()
+        return {
+            "diagnosis": cleaned[:260] if cleaned else "Photo analyzed for crisp local detail enhancement.",
+            "enhancement_prompt": fallback_prompt,
+            "recommended_preset": safe_preset,
+            "fallback": True,
+            "model_id": model_id,
+        }
+    except Exception as exc:
+        return {
+            "diagnosis": f"Local Qwen 4 Vision offline ({exc}); applying balanced restoration guidance.",
+            "enhancement_prompt": fallback_prompt,
+            "recommended_preset": safe_preset,
+            "fallback": True,
+            "model_id": None,
+        }

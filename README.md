@@ -87,6 +87,11 @@ Full Text-to-Video and Image-to-Video controls with 48kHz synchronized audio, `-
 
 ![Advanced Video and I2V Studio](docs/screenshots/09-advanced-video-i2v-studio.png)
 
+### Photo Enhance Lab · 10,000× (`Simple` | `Advanced` | `✦ Enhance`)
+Dedicated multi-stage local photo restoration & super-resolution workspace (`POST /api/enhance/photo`, `POST /api/qwen/diagnose-photo`) with 4 local engines (**`10,000× Ultra`**, **`Neural Re-Detail`**, **`SeedVR2 3B Super-Res`**, **`Optical Pro Master`**), `1×`/`2×`/`4×` scaling up to `4096px`, Qwen 4 Vision optical diagnosis, CIE-LAB frequency-separation identity/color lock (`studio_core/photo_enhance.py`), and an interactive Before/After draggable split slider.
+
+![Photo Enhance Lab 10,000x Before and After Split Slider](docs/screenshots/10-enhance-lab-4x-split.png)
+
 <!-- ADD MORE SCREENSHOTS BELOW AS FEATURES LAND -->
 
 ---
@@ -104,6 +109,7 @@ Room reserved here for ongoing AI Media Studio 2 updates:
 
 Recent upgrades leading up to **AI Media Studio 2** — full history in [CHANGELOG.md](CHANGELOG.md):
 
+- **✦ Photo Enhance Lab · 10,000× & Production Reliability Fixes:** Added topbar `✦ Enhance` mode with 4 local engines (`10,000× Ultra`, `Neural Re-Detail`, `SeedVR2 3B`, `Optical Pro`), Qwen 4 Vision photo diagnosis (`/api/qwen/diagnose-photo`), OpenCV CIE-LAB optical mastering & frequency-separation identity/color lock (`studio_core/photo_enhance.py`), interactive Before/After draggable split slider, aspect-preserving `Promote to HQ`, and post-hook job-lock safety (`studio_core/runner.py`).
 - **4-Edge Dockable Simple View & Live ETA Progress (`ead4657`, `ec3cbab`):** Snap the grounded control rail to `Left`, `Right`, `Top`, or `Bottom` via snap buttons or the `⋮⋮ Dock Controls` drag handle, adjust video length with a `1s–15s` slider, and track renders/downloads via a single-strip live progress bar (`%`, phase, `s/step` or `MB/s` rate, elapsed time, ETA, `Stop`).
 - **Hover Circle-`×` Instant Delete (`6cbe6a3`):** Hover over any image or video in Gallery, Simple View Hero, or the Recent filmstrip to reveal a circular `×` button that deletes both the `outputs/history.json` record and the media file from `outputs/`.
 - **Full-Prompt Pop-Out Modal with Specs (`6cbe6a3`, `66332d9`):** Click any truncated prompt summary to open a copyable pop-out modal showing **Model**, **Render Time** (in minutes), and **Machine** hardware telemetry (`chip`, unified RAM, macOS version, model ID) plus a corner `×` close button.

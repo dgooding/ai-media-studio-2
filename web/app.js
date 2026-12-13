@@ -1,5 +1,7 @@
 const state = {
-  viewMode: localStorage.getItem('studio_view_mode') || 'simple',
+  viewMode: ['simple', 'advanced', 'enhance'].includes(localStorage.getItem('studio_view_mode'))
+    ? localStorage.getItem('studio_view_mode')
+    : 'simple',
   status: null,
   models: [],
   history: [],
@@ -43,6 +45,18 @@ const state = {
   lbZoomMode: 'fit',
   lbScale: 1.0,
   promptModalItem: null,
+  // Photo Enhance 10,000x view state
+  enhanceSourcePath: '',
+  enhanceSourceUrl: '',
+  enhanceSourceName: '',
+  enhanceSourceMeta: '',
+  enhanceMode: 'ultra',
+  enhanceScale: 2,
+  enhancePreset: 'ultra_10000x',
+  enhanceVision: true,
+  enhanceCompareView: 'split',
+  enhanceSplitPct: 50,
+  enhanceResultItem: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -86,12 +100,15 @@ function setDockPos(pos) {
 }
 
 function setViewMode(mode) {
-  state.viewMode = mode === 'advanced' ? 'advanced' : 'simple';
-  localStorage.setItem('studio_view_mode', state.viewMode);
-  document.body.classList.toggle('mode-simple', state.viewMode === 'simple');
-  document.body.classList.toggle('mode-advanced', state.viewMode === 'advanced');
-  $('view-mode-simple').classList.toggle('active', state.viewMode === 'simple');
-  $('view-mode-advanced').classList.toggle('active', state.viewMode === 'advanced');
+  const valid = ['simple', 'advanced', 'enhance'].includes(mode) ? mode : 'simple';
+  state.viewMode = valid;
+  localStorage.setItem('studio_view_mode', valid);
+  document.body.classList.toggle('mode-simple', valid === 'simple');
+  document.body.classList.toggle('mode-advanced', valid === 'advanced');
+  document.body.classList.toggle('mode-enhance', valid === 'enhance');
+  $('view-mode-simple')?.classList.toggle('active', valid === 'simple');
+  $('view-mode-advanced')?.classList.toggle('active', valid === 'advanced');
+  $('view-mode-enhance')?.classList.toggle('active', valid === 'enhance');
 }
 
 function formatOptionLabel(m) {
@@ -179,6 +196,7 @@ function populateSelectors() {
   refreshImageSelectionMeta();
   refreshVideoSelectionMeta();
   populateSimpleModels();
+  if (typeof renderEnhanceSeedvr2Banner === 'function') renderEnhanceSeedvr2Banner();
 }
 
 /* ---------- SIMPLE VIEW LOGIC ---------- */
@@ -329,6 +347,7 @@ function renderSimpleHero(item) {
 
   actionsEl.classList.remove('hidden');
   $('simple-upgrade-btn').classList.toggle('hidden', !item.draft_preview);
+  $('simple-enhance-photo-btn')?.classList.toggle('hidden', item.media_type !== 'image');
   $('simple-edit-btn')?.classList.toggle('hidden', item.media_type !== 'image');
   $('simple-animate-btn').classList.toggle('hidden', item.media_type !== 'image');
   renderSimpleFilmstrip();
@@ -388,27 +407,31 @@ function _formatDuration(sec) {
 
 function _renderProgressTime() {
   const timeEl = $('simple-progress-time');
-  if (!timeEl) return;
+  const enhTimeEl = $('enhance-progress-time');
   const nowSec = Date.now() / 1000;
   const elapsed = state.progressStartedAt ? Math.max(0, nowSec - state.progressStartedAt) : 0;
+  let txt = '';
   if (state.progressPct >= 100) {
-    timeEl.textContent = `${_formatDuration(elapsed)} elapsed · Done`;
-    return;
+    txt = `${_formatDuration(elapsed)} elapsed · Done`;
+  } else {
+    let etaTxt = '';
+    if (typeof state.progressEtaSec === 'number' && state.progressEtaSec >= 0) {
+      const drift = state.progressEtaUpdatedAt ? Math.max(0, nowSec - state.progressEtaUpdatedAt) : 0;
+      const rem = Math.max(0, state.progressEtaSec - drift);
+      etaTxt = ` · ~${_formatDuration(rem)} left`;
+    }
+    txt = `${_formatDuration(elapsed)} elapsed${etaTxt}`;
   }
-  let etaTxt = '';
-  if (typeof state.progressEtaSec === 'number' && state.progressEtaSec >= 0) {
-    const drift = state.progressEtaUpdatedAt ? Math.max(0, nowSec - state.progressEtaUpdatedAt) : 0;
-    const rem = Math.max(0, state.progressEtaSec - drift);
-    etaTxt = ` · ~${_formatDuration(rem)} left`;
-  }
-  timeEl.textContent = `${_formatDuration(elapsed)} elapsed${etaTxt}`;
+  if (timeEl) timeEl.textContent = txt;
+  if (enhTimeEl) enhTimeEl.textContent = txt;
 }
 
 function setSimpleProgress(visible, optsOrLabel = '', pctArg = 0) {
   const strip = $('simple-progress-strip');
-  if (!strip) return;
+  const enhStrip = $('enhance-progress-strip');
   if (!visible) {
-    strip.classList.add('hidden');
+    if (strip) strip.classList.add('hidden');
+    if (enhStrip) enhStrip.classList.add('hidden');
     if (state.progressTimer) {
       clearInterval(state.progressTimer);
       state.progressTimer = null;
@@ -419,6 +442,8 @@ function setSimpleProgress(visible, optsOrLabel = '', pctArg = 0) {
     state.progressPct = 0;
     const bar = $('simple-progress-bar');
     if (bar) bar.style.width = '0%';
+    const eBar = $('enhance-progress-bar');
+    if (eBar) eBar.style.width = '0%';
     return;
   }
 
@@ -443,11 +468,20 @@ function setSimpleProgress(visible, optsOrLabel = '', pctArg = 0) {
     state.progressEtaUpdatedAt = Date.now() / 1000;
   }
 
-  strip.classList.remove('hidden');
-  $('simple-progress-phase').textContent = phase;
-  $('simple-progress-pct').textContent = `${Math.round(pct)}%`;
-  $('simple-progress-bar').style.width = `${pct}%`;
-  $('simple-progress-rate').textContent = rate;
+  if (strip) {
+    strip.classList.remove('hidden');
+    $('simple-progress-phase').textContent = phase;
+    $('simple-progress-pct').textContent = `${Math.round(pct)}%`;
+    $('simple-progress-bar').style.width = `${pct}%`;
+    $('simple-progress-rate').textContent = rate;
+  }
+  if (enhStrip) {
+    enhStrip.classList.remove('hidden');
+    $('enhance-progress-phase').textContent = phase;
+    $('enhance-progress-pct').textContent = `${Math.round(pct)}%`;
+    $('enhance-progress-bar').style.width = `${pct}%`;
+    $('enhance-progress-rate').textContent = rate;
+  }
   _renderProgressTime();
 
   if (!state.progressTimer && pct < 100) {
@@ -766,6 +800,7 @@ async function refreshHistory() {
   } else {
     renderSimpleFilmstrip();
   }
+  if (typeof renderEnhanceFilmstrip === 'function') renderEnhanceFilmstrip();
 }
 
 async function refreshStatus() {
@@ -805,7 +840,7 @@ async function refreshStatus() {
     }
 
     const badge = $('job-status-badge');
-    if (data.active_job) {
+    if (data.active_job && data.active_job.status === 'running') {
       badge.className = 'badge badge-warn';
       badge.textContent = `RUNNING · ${data.active_job.summary}`;
       if (!state.activeSource && data.active_job.id) {
@@ -866,6 +901,9 @@ function attachJobStream(jobId, onDone) {
       await refreshModels();
       await refreshHistory();
       if (msg.result && msg.result.output_url) {
+        if (msg.result.mode === 'enhance' && typeof renderEnhanceResult === 'function') {
+          renderEnhanceResult(msg.result);
+        }
         renderSimpleHero(msg.result);
       }
       if (onDone) onDone(msg.result);
@@ -963,6 +1001,7 @@ window.openLightbox = (item) => {
   $('lb-caption').textContent = item.prompt || '';
   $('lb-open-raw').href = item.output_url;
   $('lb-upgrade').classList.toggle('hidden', !item.draft_preview);
+  $('lb-enhance')?.classList.toggle('hidden', item.media_type !== 'image');
   $('lb-animate').classList.toggle('hidden', item.media_type !== 'image');
 
   $('media-lightbox').classList.remove('hidden');
@@ -1078,12 +1117,20 @@ window.deleteHistoryItem = async (id, ev) => {
     }
     if (state.lastImgItem?.id === id) state.lastImgItem = null;
     if (state.lastVidItem?.id === id) state.lastVidItem = null;
+    if (state.enhanceResultItem?.id === id) {
+      state.enhanceResultItem = null;
+      if (typeof renderEnhanceStage === 'function') renderEnhanceStage();
+    }
+    if (deletedPath && state.enhanceSourcePath === deletedPath) {
+      if (typeof clearEnhanceSource === 'function') clearEnhanceSource();
+    }
 
     renderGallery();
     if (state.simpleHeroItem?.id === id) {
       renderSimpleHero(state.history[0] || null);
     }
     renderSimpleFilmstrip();
+    if (typeof renderEnhanceFilmstrip === 'function') renderEnhanceFilmstrip();
     appendLog(`Deleted render ${id}${res.deleted_file ? ` (${res.deleted_file})` : ''}`);
   } catch (err) {
     alert(err.message);
@@ -1262,9 +1309,283 @@ function switchTab(name) {
   document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${name}`));
 }
 
+/* ---------- PHOTO ENHANCE 10,000X WORKSPACE ---------- */
+function renderEnhanceSeedvr2Banner() {
+  const banner = $('enhance-seedvr2-banner');
+  if (!banner) return;
+  const seedvr2 = modelById('AbstractFramework/seedvr2-3b-8bit');
+  const cached = !!seedvr2?.downloaded;
+  if (cached) {
+    banner.className = 'enhance-seedvr2-banner ready';
+    banner.innerHTML = `
+      <span>🚀 <strong>SeedVR2 3B</strong> cached (${_escHtml(seedvr2.disk_size_human || 'ready')}) · Active inside 10,000× Ultra &amp; SeedVR2</span>
+    `;
+    return;
+  }
+  if (state.enhanceMode === 'seedvr2' || state.enhanceMode === 'ultra') {
+    banner.className = 'enhance-seedvr2-banner';
+    const note = state.enhanceMode === 'seedvr2'
+      ? 'SeedVR2 3B (~9 GB) required for standalone SeedVR2 mode.'
+      : 'Using cached Z-Image Turbo MLX now. Optional SeedVR2 3B (~9 GB):';
+    banner.innerHTML = `
+      <span>${note}</span>
+      <button type="button" class="btn btn-sm btn-cobalt" onclick="triggerDownload('AbstractFramework/seedvr2-3b-8bit')">Download SeedVR2 3B</button>
+    `;
+  } else {
+    banner.className = 'enhance-seedvr2-banner hidden';
+    banner.innerHTML = '';
+  }
+}
+
+function syncEnhanceModeUI() {
+  const engineNotes = {
+    ultra: 'Qwen 4 Vision + MLX + LAB',
+    neural: 'Vision + Z-Image Turbo',
+    seedvr2: 'SeedVR2 3B Super-Res',
+    optical: 'Instant OpenCV LAB (1–3s)',
+  };
+  if ($('enhance-engine-note')) {
+    $('enhance-engine-note').textContent = engineNotes[state.enhanceMode] || 'Local MLX';
+  }
+  $('enh-ai-wrap')?.classList.toggle('hidden', state.enhanceMode === 'optical' || state.enhanceMode === 'seedvr2');
+  renderEnhanceSeedvr2Banner();
+}
+
+function setEnhanceSource(path, url, name = 'photo.png', meta = '') {
+  state.enhanceSourcePath = path || '';
+  state.enhanceSourceUrl = url || '';
+  state.enhanceSourceName = name || (path ? path.split('/').pop() : 'photo.png');
+  state.enhanceSourceMeta = meta || '';
+  state.enhanceResultItem = null;
+
+  const card = $('enhance-source-card');
+  const drop = $('enhance-dropzone');
+  const diagBox = $('enhance-diagnosis-box');
+  if (diagBox) {
+    diagBox.classList.add('hidden');
+    diagBox.innerHTML = '';
+  }
+
+  if (state.enhanceSourceUrl) {
+    card?.classList.remove('hidden');
+    drop?.classList.add('hidden');
+    if ($('enhance-source-thumb')) $('enhance-source-thumb').src = state.enhanceSourceUrl;
+    if ($('enhance-source-name')) $('enhance-source-name').textContent = state.enhanceSourceName;
+    if ($('enhance-source-meta')) $('enhance-source-meta').textContent = state.enhanceSourceMeta || 'Loaded from studio';
+  } else {
+    card?.classList.add('hidden');
+    drop?.classList.remove('hidden');
+  }
+  renderEnhanceStage();
+}
+
+function clearEnhanceSource() {
+  state.enhanceSourcePath = '';
+  state.enhanceSourceUrl = '';
+  state.enhanceSourceName = '';
+  state.enhanceSourceMeta = '';
+  state.enhanceResultItem = null;
+  $('enhance-source-card')?.classList.add('hidden');
+  $('enhance-dropzone')?.classList.remove('hidden');
+  $('enhance-diagnosis-box')?.classList.add('hidden');
+  renderEnhanceStage();
+}
+
+function attachCompareSliderDrag(wrapEl) {
+  if (!wrapEl) return;
+  let dragging = false;
+  const setFromEvent = (e) => {
+    const r = wrapEl.getBoundingClientRect();
+    if (!r.width) return;
+    const pct = Math.max(2, Math.min(98, ((e.clientX - r.left) / r.width) * 100));
+    state.enhanceSplitPct = Math.round(pct * 10) / 10;
+    wrapEl.style.setProperty('--split', `${state.enhanceSplitPct}%`);
+  };
+  wrapEl.addEventListener('pointerdown', (e) => {
+    dragging = true;
+    wrapEl.setPointerCapture?.(e.pointerId);
+    setFromEvent(e);
+  });
+  wrapEl.addEventListener('pointermove', (e) => {
+    if (dragging) setFromEvent(e);
+  });
+  const stop = (e) => {
+    if (!dragging) return;
+    dragging = false;
+    wrapEl.releasePointerCapture?.(e.pointerId);
+  };
+  wrapEl.addEventListener('pointerup', stop);
+  wrapEl.addEventListener('pointercancel', stop);
+}
+
+function renderEnhanceResult(item) {
+  if (!item) return;
+  state.enhanceResultItem = item;
+  if (item.source_image) state.enhanceSourcePath = item.source_image;
+  if (item.source_url) {
+    state.enhanceSourceUrl = item.source_url;
+    state.enhanceSourceName = (item.source_image || '').split('/').pop() || 'Source photo';
+    state.enhanceSourceMeta = item.source_width && item.source_height
+      ? `${item.source_width}×${item.source_height}`
+      : 'Source photo';
+    $('enhance-source-card')?.classList.remove('hidden');
+    $('enhance-dropzone')?.classList.add('hidden');
+    if ($('enhance-source-thumb')) $('enhance-source-thumb').src = state.enhanceSourceUrl;
+    if ($('enhance-source-name')) $('enhance-source-name').textContent = state.enhanceSourceName;
+    if ($('enhance-source-meta')) $('enhance-source-meta').textContent = state.enhanceSourceMeta;
+  }
+  renderEnhanceStage();
+  renderEnhanceFilmstrip();
+}
+
+function renderEnhanceStage() {
+  const frame = $('enhance-stage-frame');
+  const metricsBar = $('enhance-metrics-bar');
+  const metricsText = $('enhance-metrics-text');
+  const fullBtn = $('enhance-fullscreen-btn');
+  const dlBtn = $('enhance-download-btn');
+  if (!frame) return;
+
+  const item = state.enhanceResultItem;
+  const beforeUrl = item?.source_url || state.enhanceSourceUrl;
+  const afterUrl = item?.output_url || '';
+
+  if (dlBtn) {
+    if (item?.output_url) {
+      dlBtn.href = item.output_url;
+      dlBtn.setAttribute('download', (item.output_path || 'enhanced.png').split('/').pop());
+      dlBtn.classList.remove('hidden');
+    } else {
+      dlBtn.classList.add('hidden');
+    }
+  }
+  fullBtn?.classList.toggle('hidden', !item?.output_url);
+
+  if (!beforeUrl && !afterUrl) {
+    metricsBar?.classList.add('hidden');
+    frame.innerHTML = `<div class="stage-placeholder">Drop any photo on the left or click a <strong>Recent Photo</strong> below to enhance it <strong>10,000×</strong> with live Before / After comparison.</div>`;
+    return;
+  }
+
+  if (!item || !afterUrl) {
+    metricsBar?.classList.add('hidden');
+    frame.innerHTML = `<img class="enhance-stage-single" src="${beforeUrl}" alt="Source photo ready to enhance" />`;
+    return;
+  }
+
+  const view = beforeUrl ? state.enhanceCompareView : 'after';
+  if (view === 'before') {
+    frame.innerHTML = `<img class="enhance-stage-single" src="${beforeUrl}" alt="Before photo" />`;
+  } else if (view === 'after') {
+    frame.innerHTML = `<img class="enhance-stage-single" src="${afterUrl}" alt="Enhanced photo" />`;
+  } else if (view === 'side') {
+    frame.innerHTML = `
+      <div class="compare-side-by-side">
+        <div class="compare-pane">
+          <span class="compare-badge left">BEFORE · ${item.source_width || '?'}×${item.source_height || '?'}</span>
+          <img src="${beforeUrl}" alt="Before photo" />
+        </div>
+        <div class="compare-pane">
+          <span class="compare-badge right">AFTER · ${item.width}×${item.height}</span>
+          <img src="${afterUrl}" alt="Enhanced photo" />
+        </div>
+      </div>
+    `;
+  } else {
+    frame.innerHTML = `
+      <div class="compare-wrap" id="enhance-compare-wrap" style="--split:${state.enhanceSplitPct}%">
+        <img class="compare-after-img" src="${afterUrl}" alt="After enhancement" />
+        <div class="compare-before-layer">
+          <img src="${beforeUrl}" alt="Before enhancement" />
+        </div>
+        <div class="compare-divider"></div>
+        <div class="compare-handle" aria-label="Drag to compare before and after">◀ ▶</div>
+        <span class="compare-badge left">BEFORE</span>
+        <span class="compare-badge right">AFTER · 10,000×</span>
+      </div>
+    `;
+    attachCompareSliderDrag($('enhance-compare-wrap'));
+  }
+
+  if (metricsBar && metricsText) {
+    const srcDims = item.source_width && item.source_height ? `${item.source_width}×${item.source_height}` : 'Original';
+    const outDims = `${item.width}×${item.height}`;
+    const sz = formatSizeMb(item);
+    const gain = typeof item.sharpness_gain_pct === 'number'
+      ? ` · Sharpness ${item.sharpness_gain_pct >= 0 ? '+' : ''}${item.sharpness_gain_pct}%`
+      : '';
+    const rTime = item.render_time_sec ? ` · ${item.render_time_sec.toFixed(1)}s` : '';
+    metricsText.textContent = `${srcDims} → ${outDims}${sz ? ` (${sz})` : ''}${gain}${rTime} · ${item.model}`;
+    metricsBar.classList.remove('hidden');
+  }
+}
+
+function renderEnhanceFilmstrip() {
+  const strip = $('enhance-filmstrip');
+  if (!strip) return;
+  const photos = state.history.filter((x) => x.media_type === 'image').slice(0, 14);
+  if (!photos.length) {
+    strip.classList.add('hidden');
+    strip.innerHTML = '';
+    return;
+  }
+  strip.classList.remove('hidden');
+  strip.innerHTML = `<span class="filmstrip-label">Recent Photos</span>` + photos.map((item) => {
+    const isActive = state.enhanceResultItem?.id === item.id || (!state.enhanceResultItem && state.enhanceSourcePath === item.output_path);
+    const shortTitle = (item.prompt || 'Photo').replace(/^["']/, '').slice(0, 18);
+    const sz = formatSizeMb(item);
+    const tag = item.mode === 'enhance' ? '✦ ' : '';
+    return `
+      <div class="thumb-btn ${isActive ? 'active' : ''}" role="button" tabindex="0" onclick="selectEnhanceHistory('${item.id}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();selectEnhanceHistory('${item.id}');}">
+        <img src="${item.output_url}" alt="Photo" />
+        <div class="thumb-meta">
+          <strong>${tag}${_escHtml(shortTitle)}…</strong>
+          <span>${item.width}×${item.height}${sz ? ` · ${sz}` : ''}</span>
+        </div>
+        <button type="button" class="thumb-delete-btn" title="Delete from disk" aria-label="Delete photo" onclick="deleteHistoryItem('${item.id}', event)">×</button>
+      </div>
+    `;
+  }).join('');
+}
+
+window.selectEnhanceHistory = (id) => {
+  const item = state.history.find((x) => x.id === id);
+  if (!item || item.media_type !== 'image') return;
+  if (item.mode === 'enhance' && item.source_url) {
+    renderEnhanceResult(item);
+    return;
+  }
+  const sz = formatSizeMb(item);
+  setEnhanceSource(
+    item.output_path,
+    item.output_url,
+    (item.output_path || '').split('/').pop() || 'studio_photo.png',
+    `${item.width}×${item.height}${sz ? ` · ${sz}` : ''}`,
+  );
+  renderEnhanceFilmstrip();
+};
+
+function sendImageToEnhance(item) {
+  if (!item || item.media_type !== 'image') return;
+  setViewMode('enhance');
+  if (item.mode === 'enhance' && item.source_url) {
+    renderEnhanceResult(item);
+    return;
+  }
+  const sz = formatSizeMb(item);
+  setEnhanceSource(
+    item.output_path,
+    item.output_url,
+    (item.output_path || '').split('/').pop() || 'studio_photo.png',
+    `${item.width}×${item.height}${sz ? ` · ${sz}` : ''}`,
+  );
+  renderEnhanceFilmstrip();
+}
+
 function initEvents() {
   $('view-mode-simple').addEventListener('click', () => setViewMode('simple'));
   $('view-mode-advanced').addEventListener('click', () => setViewMode('advanced'));
+  $('view-mode-enhance')?.addEventListener('click', () => setViewMode('enhance'));
 
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
@@ -1446,6 +1767,10 @@ function initEvents() {
 
   $('simple-upgrade-btn').addEventListener('click', () => {
     if (state.simpleHeroItem) window.promoteItem(state.simpleHeroItem.id);
+  });
+
+  $('simple-enhance-photo-btn')?.addEventListener('click', () => {
+    if (state.simpleHeroItem) sendImageToEnhance(state.simpleHeroItem);
   });
 
   $('simple-edit-btn')?.addEventListener('click', () => {
@@ -1791,6 +2116,11 @@ function initEvents() {
     closeLightbox();
     if (id) window.promoteItem(id);
   });
+  $('lb-enhance')?.addEventListener('click', () => {
+    const item = state.lbItem;
+    closeLightbox();
+    if (item) sendImageToEnhance(item);
+  });
   $('lb-animate').addEventListener('click', () => {
     const item = state.lbItem;
     closeLightbox();
@@ -1854,6 +2184,164 @@ function initEvents() {
       $('img-prompt').focus();
     }
   });
+
+  // Photo Enhance 10,000x controls
+  setupDropzone($('enhance-dropzone'), $('enhance-file-input'), (res) => {
+    setEnhanceSource(res.path, res.url, res.filename, 'Uploaded photo');
+  });
+
+  $('enhance-source-clear')?.addEventListener('click', clearEnhanceSource);
+
+  $('enhance-diagnose-btn')?.addEventListener('click', async () => {
+    if (!state.enhanceSourcePath) return alert('Upload or select a photo first.');
+    const btn = $('enhance-diagnose-btn');
+    const box = $('enhance-diagnosis-box');
+    btn.disabled = true;
+    box.classList.remove('hidden');
+    box.innerHTML = 'Inspecting photo with Local Qwen 4 Vision…';
+    try {
+      const res = await api('/api/qwen/diagnose-photo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          image_path: state.enhanceSourcePath,
+          preset: $('enhance-preset-select')?.value || 'ultra_10000x',
+        }),
+      });
+      box.innerHTML = `
+        <div><strong>Local Qwen 4 Vision Diagnosis</strong>${res.model_id ? ` <span class="mono" style="font-size:11px;color:var(--muted);">(${_escHtml(res.model_id)})</span>` : ''}</div>
+        <div style="margin-top:4px;">${_escHtml(res.diagnosis || '')}</div>
+        ${res.recommended_preset ? `<div style="margin-top:4px;font-size:11.5px;color:var(--muted);">Recommended preset: <strong class="mono">${_escHtml(res.recommended_preset)}</strong></div>` : ''}
+      `;
+      if (res.enhancement_prompt && !$('enhance-prompt').value.trim()) {
+        $('enhance-prompt').value = res.enhancement_prompt;
+      }
+      if (res.recommended_preset && $('enhance-preset-select')) {
+        $('enhance-preset-select').value = res.recommended_preset;
+        state.enhancePreset = res.recommended_preset;
+      }
+    } catch (err) {
+      box.innerHTML = `Diagnosis failed: ${_escHtml(err.message)}`;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.querySelectorAll('#enhance-mode-group .chip-opt').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.enhanceMode = btn.dataset.enhMode;
+      document.querySelectorAll('#enhance-mode-group .chip-opt').forEach((b) =>
+        b.classList.toggle('active', b === btn)
+      );
+      syncEnhanceModeUI();
+    });
+  });
+
+  document.querySelectorAll('#enhance-scale-group .chip-opt').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.enhanceScale = Number(btn.dataset.enhScale) || 2;
+      document.querySelectorAll('#enhance-scale-group .chip-opt').forEach((b) =>
+        b.classList.toggle('active', b === btn)
+      );
+    });
+  });
+
+  $('enhance-preset-select')?.addEventListener('change', (e) => {
+    state.enhancePreset = e.target.value;
+  });
+
+  [
+    ['enh-detail', 'enh-detail-val'],
+    ['enh-denoise', 'enh-denoise-val'],
+    ['enh-color', 'enh-color-val'],
+    ['enh-ai-strength', 'enh-ai-strength-val'],
+  ].forEach(([inId, lblId]) => {
+    $(inId)?.addEventListener('input', (e) => {
+      if ($(lblId)) $(lblId).textContent = `${e.target.value}%`;
+    });
+  });
+
+  $('enhance-vision-chip')?.addEventListener('click', () => {
+    state.enhanceVision = !state.enhanceVision;
+    $('enhance-vision-chip').classList.toggle('on', state.enhanceVision);
+    $('enhance-vision-chip').textContent = `✨ Qwen 4 Vision Auto-Prompt: ${state.enhanceVision ? 'ON' : 'OFF'}`;
+  });
+
+  document.querySelectorAll('#enhance-view-group .chip-opt').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.enhanceCompareView = btn.dataset.compare || 'split';
+      document.querySelectorAll('#enhance-view-group .chip-opt').forEach((b) =>
+        b.classList.toggle('active', b === btn)
+      );
+      renderEnhanceStage();
+    });
+  });
+
+  $('enhance-stop-btn')?.addEventListener('click', async () => {
+    await api('/api/jobs/kill', { method: 'POST' });
+    setSimpleProgress(false);
+    await refreshStatus();
+  });
+
+  $('enhance-fullscreen-btn')?.addEventListener('click', () => {
+    if (state.enhanceResultItem) openLightbox(state.enhanceResultItem);
+  });
+
+  $('enhance-specs-btn')?.addEventListener('click', () => {
+    if (state.enhanceResultItem) openPromptModal(state.enhanceResultItem);
+  });
+
+  $('enhance-again-btn')?.addEventListener('click', () => {
+    const item = state.enhanceResultItem;
+    if (!item) return;
+    const sz = formatSizeMb(item);
+    setEnhanceSource(
+      item.output_path,
+      item.output_url,
+      (item.output_path || '').split('/').pop() || 'enhanced.png',
+      `${item.width}×${item.height}${sz ? ` · ${sz}` : ''}`,
+    );
+  });
+
+  $('enhance-animate-btn')?.addEventListener('click', () => {
+    const item = state.enhanceResultItem;
+    if (!item) return;
+    setViewMode('simple');
+    renderSimpleHero(item);
+    $('simple-animate-btn')?.click();
+  });
+
+  $('enhance-run-btn')?.addEventListener('click', async () => {
+    if (!state.enhanceSourcePath) return alert('Drop or select a photo to enhance first.');
+    const btn = $('enhance-run-btn');
+    btn.disabled = true;
+    try {
+      const { job_id } = await api('/api/enhance/photo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          input_image: state.enhanceSourcePath,
+          mode: state.enhanceMode,
+          scale: state.enhanceScale,
+          preset: $('enhance-preset-select')?.value || 'ultra_10000x',
+          detail_boost: (Number($('enh-detail')?.value ?? 75)) / 100,
+          denoise_strength: (Number($('enh-denoise')?.value ?? 35)) / 100,
+          color_boost: (Number($('enh-color')?.value ?? 65)) / 100,
+          ai_strength: (Number($('enh-ai-strength')?.value ?? 28)) / 100,
+          prompt: $('enhance-prompt')?.value.trim() || '',
+          use_qwen_vision: state.enhanceVision,
+        }),
+      });
+      attachJobStream(job_id, renderEnhanceResult);
+    } catch (err) {
+      setSimpleProgress(false);
+      alert(err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  syncEnhanceModeUI();
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && state.promptModalItem) {
