@@ -203,6 +203,23 @@ def _resolve_studio_media_path(path_or_url: str) -> Path:
 
 _NO_CACHE_HEADERS = {"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"}
 
+_FAVICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+    '<rect width="32" height="32" rx="7" fill="#1C1C1A"/>'
+    '<text x="16" y="21" text-anchor="middle" font-family="ui-monospace,Menlo,monospace" '
+    'font-size="11.5" font-weight="700" fill="#F4F3EF">MLX</text>'
+    "</svg>"
+)
+
+
+@app.get("/favicon.ico")
+def serve_favicon() -> Response:
+    return Response(
+        content=_FAVICON_SVG,
+        media_type="image/svg+xml",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
 
 @app.get("/")
 def serve_index() -> FileResponse:

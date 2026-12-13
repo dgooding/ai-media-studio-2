@@ -232,7 +232,11 @@ class _ProgressTracker:
         r"(?:\s*\[([^<\]]+)<([^,\]]+)(?:,\s*([^\]]+))?\])?"
     )
     _RE_TQDM_BYTES = re.compile(
-        r"(\d+)%\|[^|]*\|\s*([\d.]+\s*[kMGT]?i?B?)\s*/\s*([\d.]+\s*[kMGT]?i?B?)"
+        r"(\d+)%\|[^|]*\|\s*([\d.]+\s*(?:[kMGT]?i?B))\s*/\s*([\d.]+\s*(?:[kMGT]?i?B))"
+        r"(?:\s*\[([^<\]]+)<([^,\]]+)(?:,\s*([^\]]+))?\])?"
+    )
+    _RE_TQDM_COUNT = re.compile(
+        r"(?:([^:\r\n]{2,40}):\s*)?(\d+)%\|[^|]*\|\s*(\d+)\s*/\s*(\d+)"
         r"(?:\s*\[([^<\]]+)<([^,\]]+)(?:,\s*([^\]]+))?\])?"
     )
     _RE_TQDM_FILES = re.compile(
@@ -241,20 +245,43 @@ class _ProgressTracker:
     )
     _RE_TQDM_GENERIC = re.compile(r"^(?:([^:\r\n]{2,40}):\s*)?(\d+)%\|[^|]*\|")
 
-    def __init__(self, *, kind: str = "image", two_stage: bool = False, started_at: float | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        kind: str = "image",
+        two_stage: bool = False,
+        started_at: float | None = None,
+        progress_range: tuple[int, int] | None = None,
+    ) -> None:
         self.kind = kind
         self.two_stage = two_stage
         self.started_at = started_at or time.time()
+        self.progress_range = progress_range
         self.denoise_start_ts: float | None = None
         self.stage = 1
         self.last_emit_ts = 0.0
         self.last_key: tuple[Any, ...] | None = None
 
+    def _scale_pct(self, pct: int | float) -> int:
+        clamped = max(0, min(100, int(round(pct))))
+        if not self.progress_range:
+            return clamped
+        lo, hi = self.progress_range
+        return max(lo, min(hi, round(lo + (hi - lo) * (clamped / 100.0))))
+
     def is_noisy_bar_line(self, line: str) -> bool:
         segment = line.rsplit("\r", 1)[-1].strip()
         if segment.startswith("{"):
             return False
-        return bool("%|" in segment and (self._RE_TQDM_BYTES.search(segment) or self._RE_TQDM_STEP.search(segment) or self._RE_TQDM_GENERIC.search(segment)))
+        return bool(
+            "%|" in segment
+            and (
+                self._RE_TQDM_BYTES.search(segment)
+                or self._RE_TQDM_COUNT.search(segment)
+                or self._RE_TQDM_STEP.search(segment)
+                or self._RE_TQDM_GENERIC.search(segment)
+            )
+        )
 
     def parse_line(self, line: str, *, now: float | None = None) -> dict[str, Any] | None:
         ts = now if now is not None else time.time()
@@ -271,7 +298,7 @@ class _ProgressTracker:
             if isinstance(data, dict) and data.get("type") == "runtime":
                 return self._parse_mlxgen_json(data, ts)
             if isinstance(data, dict) and data.get("type") == "enhance_progress":
-                pct = max(0, min(100, int(data.get("pct") or 0)))
+                pct = self._scale_pct(int(data.get("pct") or 0))
                 phase = str(data.get("phase") or "Enhancing…")
                 return {
                     "progress": pct,
@@ -335,6 +362,42 @@ class _ProgressTracker:
                 force=(pct == 100),
             )
 
+        # 3b. Non-byte tqdm item/step counter (e.g. SeedVR2 1/1 [04:42<00:00, 282.23s/it])
+        m_count = self._RE_TQDM_COUNT.search(segment)
+        if m_count:
+            desc_opt, pct_s, curr_s, tot_s, _el_s, eta_s, rate_s = m_count.groups()
+            curr = int(curr_s)
+            total = max(1, int(tot_s))
+            raw_pct = max(0, min(100, int(pct_s)))
+            pct = self._scale_pct(raw_pct) if self.progress_range else min(90, raw_pct)
+            rate = _format_step_rate(rate_s) or (rate_s or "--").strip()
+            eta_sec = _parse_eta_seconds(eta_s)
+            desc_clean = (desc_opt or "").strip()
+            if self.kind == "enhance":
+                if desc_clean:
+                    phase = f"{desc_clean} · Step {curr} / {total}" if curr < total else f"{desc_clean} · Decoding VAE…"
+                else:
+                    phase = (
+                        "SeedVR2 Super-Resolution · Decoding VAE…"
+                        if curr >= total
+                        else f"SeedVR2 Super-Resolution · Step {curr} / {total}"
+                    )
+            else:
+                label = desc_clean or "Working"
+                phase = f"{label} · {curr} / {total}"
+            return self._dedup(
+                {
+                    "progress": pct,
+                    "phase": phase,
+                    "rate": rate,
+                    "eta_sec": eta_sec,
+                    "step": curr,
+                    "total_steps": total,
+                },
+                ts,
+                force=(curr >= total),
+            )
+
         # 3b. Hugging Face Fetching X files bar
         m_files = self._RE_TQDM_FILES.search(segment)
         if m_files:
@@ -376,7 +439,7 @@ class _ProgressTracker:
         m_gen = self._RE_TQDM_GENERIC.search(segment)
         if m_gen:
             desc, pct_s = m_gen.groups()
-            pct = max(0, min(100, int(pct_s)))
+            pct = self._scale_pct(int(pct_s))
             label = (desc or "").strip() or ("Downloading…" if self.kind == "download" else "Working…")
             return self._dedup({"progress": pct, "phase": label, "rate": "--", "eta_sec": None, "step": None, "total_steps": None}, ts)
 
@@ -406,7 +469,7 @@ class _ProgressTracker:
             else:
                 eta_sec = None
                 rate = "--"
-            pct = round(15 + 77 * min(1.0, step_i / total_i))
+            pct = self._scale_pct(round(15 + 77 * min(1.0, step_i / total_i)))
             return self._dedup(
                 {
                     "progress": pct,
@@ -421,17 +484,19 @@ class _ProgressTracker:
             )
 
         if "load" in p_low or "prepare" in p_low:
-            return self._dedup({"progress": 10, "phase": "Loading model weights", "rate": "--", "eta_sec": None, "step": None, "total_steps": None}, ts, force=True)
+            return self._dedup({"progress": self._scale_pct(10), "phase": "Loading model weights", "rate": "--", "eta_sec": None, "step": None, "total_steps": None}, ts, force=True)
         if "encod" in p_low or "prompt" in p_low:
             self.denoise_start_ts = ts
-            return self._dedup({"progress": 15, "phase": "Encoding prompt", "rate": "--", "eta_sec": None, "step": None, "total_steps": None}, ts, force=True)
+            return self._dedup({"progress": self._scale_pct(15), "phase": "Encoding prompt", "rate": "--", "eta_sec": None, "step": None, "total_steps": None}, ts, force=True)
         if "decod" in p_low or "vae" in p_low or "sav" in p_low:
-            return self._dedup({"progress": 95, "phase": "Decoding VAE & saving", "rate": "--", "eta_sec": 2.0, "step": None, "total_steps": None}, ts, force=True)
+            return self._dedup({"progress": self._scale_pct(95), "phase": "Decoding VAE & saving", "rate": "--", "eta_sec": 2.0, "step": None, "total_steps": None}, ts, force=True)
         if "complet" in p_low or "done" in p_low:
+            if self.progress_range:
+                return self._dedup({"progress": self._scale_pct(100), "phase": "Neural pass complete · preparing master…", "rate": "", "eta_sec": None, "step": None, "total_steps": None}, ts, force=True)
             return self._dedup({"progress": 100, "phase": "Complete · 0 GB idle RAM", "rate": "", "eta_sec": 0.0, "step": None, "total_steps": None}, ts, force=True)
 
         if raw_prog is not None:
-            pct = round(max(5, min(98, float(raw_prog) * 100)))
+            pct = self._scale_pct(round(max(5, min(98, float(raw_prog) * 100))))
             return self._dedup({"progress": pct, "phase": phase or "Working…", "rate": "--", "eta_sec": None, "step": None, "total_steps": None}, ts)
         return None
 
@@ -616,6 +681,7 @@ class JobManager:
         post_hook: Any = None,
         emit_done: bool = True,
         two_stage: bool = False,
+        progress_range: tuple[int, int] | None = None,
     ) -> dict[str, Any]:
         env = self._subprocess_env(allow_network=allow_network)
         self._emit(job_id, "log", {"line": f"$ {' '.join(cmd)}"})
@@ -625,6 +691,7 @@ class JobManager:
             kind=str(job_rec.get("kind") or "image"),
             two_stage=two_stage,
             started_at=job_rec.get("started_at"),
+            progress_range=progress_range,
         )
 
         proc = subprocess.Popen(
@@ -1223,6 +1290,35 @@ def _aspect_preserved_neural_size(src_w: int, src_h: int, scale: int) -> tuple[i
     return _snap_div32(tw, minimum=512), _snap_div32(th, minimum=512)
 
 
+def _compute_seedvr2_plan(
+    src_w: int,
+    src_h: int,
+    scale: int,
+    max_neural_long_edge: int = 2560,
+    max_final_long_edge: int = 4096,
+) -> tuple[str, int, int, int, int]:
+    """Plan OOM-safe SeedVR2 neural pass dims and final optical master dims."""
+    fin_w = max(32, src_w * scale)
+    fin_h = max(32, src_h * scale)
+    fin_long = max(fin_w, fin_h)
+    if fin_long > max_final_long_edge:
+        ratio = max_final_long_edge / float(fin_long)
+        fin_w = max(32, int(round(fin_w * ratio)))
+        fin_h = max(32, int(round(fin_h * ratio)))
+
+    seed_w = max(32, src_w * scale)
+    seed_h = max(32, src_h * scale)
+    seed_long = max(seed_w, seed_h)
+    if seed_long <= max_neural_long_edge:
+        return f"{scale}x", seed_w, seed_h, fin_w, fin_h
+
+    ratio = max_neural_long_edge / float(seed_long)
+    seed_w = max(256, int(round(seed_w * ratio)))
+    seed_h = max(256, int(round(seed_h * ratio)))
+    seed_short = max(256, (min(seed_w, seed_h) // 16) * 16)
+    return str(seed_short), seed_w, seed_h, fin_w, fin_h
+
+
 def start_enhance_job(
     *,
     input_image: str,
@@ -1328,10 +1424,26 @@ def start_enhance_job(
                         JOB_MANAGER._emit(job_id, "progress", {"progress": 10, "phase": "Auto-Offload Qwen 4…", "rate": "--"})
 
                 if neural_engine == "seedvr2":
+                    from PIL import Image, ImageOps
+
+                    with Image.open(src_path) as im:
+                        im_rgb = ImageOps.exif_transpose(im)
+                        sw, sh = im_rgb.size
+                    res_arg, seed_w, seed_h, final_w, final_h = _compute_seedvr2_plan(sw, sh, scale_int)
+                    JOB_MANAGER._emit(
+                        job_id,
+                        "log",
+                        {
+                            "line": (
+                                f"[SEEDVR2] Source {sw}×{sh} → SeedVR2 pass {seed_w}×{seed_h} "
+                                f"(--resolution {res_arg}) → Master {final_w}×{final_h}"
+                            )
+                        },
+                    )
                     JOB_MANAGER._emit(
                         job_id,
                         "progress",
-                        {"progress": 15, "phase": "Stage 2/3 · SeedVR2 3B neural super-resolution…", "rate": "--"},
+                        {"progress": 15, "phase": f"Stage 2/3 · SeedVR2 3B neural pass ({seed_w}×{seed_h})…", "rate": "--"},
                     )
                     seed_cmd = [
                         str(MLXGEN_BIN),
@@ -1341,7 +1453,7 @@ def start_enhance_job(
                         "--image-path",
                         str(src_path),
                         "--resolution",
-                        f"{scale_int}x",
+                        res_arg,
                         "--color-correction",
                         "wavelet",
                         "--vae-tiling",
@@ -1353,7 +1465,13 @@ def start_enhance_job(
                         seed_cmd.append("--low-ram")
                     if cache_gb > 0:
                         seed_cmd.extend(["--mlx-cache-limit-gb", str(cache_gb)])
-                    JOB_MANAGER._run_subprocess(job_id, seed_cmd, allow_network=False, emit_done=False)
+                    JOB_MANAGER._run_subprocess(
+                        job_id,
+                        seed_cmd,
+                        allow_network=False,
+                        emit_done=False,
+                        progress_range=(15, 75),
+                    )
                 else:
                     from PIL import Image, ImageOps
 
@@ -1395,13 +1513,19 @@ def start_enhance_job(
                         z_cmd.append("--low-ram")
                     if cache_gb > 0:
                         z_cmd.extend(["--mlx-cache-limit-gb", str(cache_gb)])
-                    JOB_MANAGER._run_subprocess(job_id, z_cmd, allow_network=False, emit_done=False)
+                    JOB_MANAGER._run_subprocess(
+                        job_id,
+                        z_cmd,
+                        allow_network=False,
+                        emit_done=False,
+                        progress_range=(15, 75),
+                    )
 
             # Stage 3: Optical Pro Mastering & Neural Identity/Color Fusion
             JOB_MANAGER._emit(
                 job_id,
                 "progress",
-                {"progress": 60 if neural_engine != "none" else 15, "phase": "Stage 3/3 · Pro optical mastering & fusion…", "rate": "--"},
+                {"progress": 76 if neural_engine != "none" else 10, "phase": "Stage 3/3 · Pro optical mastering & fusion…", "rate": "--"},
             )
             opt_cmd = [
                 str(MLXGEN_PYTHON),
@@ -1501,6 +1625,7 @@ def start_enhance_job(
                 allow_network=False,
                 post_hook=_finalize_enhance,
                 emit_done=True,
+                progress_range=(76, 99) if neural_engine != "none" else (10, 99),
             )
         finally:
             tmp_neural.unlink(missing_ok=True)
