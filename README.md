@@ -1,5 +1,7 @@
 # AI Media Studio · 100% Local Apple Silicon MLX
 
+> **Status: Beta (`studio-ui` branch)** — Active UI & workflow upgrades are landing on `studio-ui` ahead of merging to `main`. See the [Beta Changelog](#beta-changelog-studio-ui) and [CHANGELOG.md](CHANGELOG.md).
+
 A fast, offline-capable **Apple Silicon AI Image & Video Studio** combining native MLX image/video generation (`mlx-gen` + `dgrauet/ltx-2-mlx`), a **Warm Architectural Daylight** web UI (`Simple` + `Advanced` views), **local oMLX Qwen 4 VLM** intelligence (prompt director, vision-guided I2V motion, draft QA, and automatic RAM offloading), and an on-demand **`stdio` MCP server** for Google Antigravity.
 
 > **Zero Idle Memory Footprint:** Every render runs in an isolated child subprocess (`start_new_session=True`) and terminates cleanly upon completion—leaving **0 GB** of diffusion weights resident in unified memory.
@@ -51,6 +53,18 @@ Supports both Text-to-Video and Image-to-Video (`Send to I2V` or drag-and-drop k
 Every local render is saved to `outputs/history.json` with seed, prompt, model, and lineage metadata so you can inspect any image with Qwen 4 Vision, **Promote to HQ** using the exact locked seed, or **Send to I2V** in one click.
 
 ![Uncropped Gallery](docs/screenshots/06-gallery-uncropped.png)
+
+---
+
+## Beta Changelog (`studio-ui`)
+
+Recent upgrades on the **Beta** (`studio-ui`) branch since `main` (`07a77d5`) — full history in [CHANGELOG.md](CHANGELOG.md):
+
+- **4-Edge Dockable Simple View & Live ETA Progress (`ead4657`, `ec3cbab`):** Snap the grounded control rail to `Left`, `Right`, `Top`, or `Bottom` via snap buttons or the `⋮⋮ Dock Controls` drag handle, adjust video length with a `1s–15s` slider, and track renders/downloads via a single-strip live progress bar (`%`, phase, `s/step` or `MB/s` rate, elapsed time, ETA, `Stop`).
+- **Hover Circle-`×` Instant Delete (`6cbe6a3`):** Hover over any image or video in Gallery, Simple View Hero, or the Recent filmstrip to reveal a circular `×` button that deletes both the `outputs/history.json` record and the media file from `outputs/`.
+- **Full-Prompt Pop-Out Modal with Specs (`6cbe6a3`, `66332d9`):** Click any truncated prompt summary to open a copyable pop-out modal showing **Model**, **Render Time** (in minutes), and **Machine** hardware telemetry (`chip`, unified RAM, macOS version, model ID) plus a corner `×` close button.
+- **Physical File Size Telemetry (`844df09`):** Records `file_size_bytes` and `file_size_mb` for every stored render and subtly displays `X.XX MB` across Simple View, Gallery, Lightbox, and the Prompt Modal.
+- **Hardening, Offload & Media Updates (`4ec2062`, `f7cde34`, `2fbfd9d`):** Safe `launchd` oMLX auto-offload/restore, 25 MB upload cap, model-aware I2I `--image-strength` routing, updated Simple View screenshot, and uploaded `1280×704` LTX-2.3 HQ sample video ([demo-ltx-2.3-i2v.mp4](docs/screenshots/demo-ltx-2.3-i2v.mp4)).
 
 ---
 

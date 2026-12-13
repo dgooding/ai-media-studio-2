@@ -1,0 +1,29 @@
+# Changelog
+
+All notable changes to **AI Media Studio** on the active **Beta** development branch (`studio-ui`) since the initial release (`main`).
+
+---
+
+## Beta (`studio-ui` branch)
+
+### 4-Edge Dockable Simple View & Live ETA Progress (`ead4657`, `ec3cbab`)
+- **4-Edge Snappable Control Dock:** Grounded `#control-dock` snaps cleanly to **Left**, **Right**, **Top**, or **Bottom** via header snap buttons or the `⋮⋮ Dock Controls` pointer drag-to-snap overlay, persisting across reloads in `localStorage`.
+- **Fluid Responsive Layout & `1s–15s` Video Slider:** Top/Bottom docks switch to a balanced two-column grid; added a `1s–15s` (`25f–361f`) video length slider in Simple View.
+- **Single-Strip Live Render Progress & ETA Bar:** Parses `mlxgen --json-events`, `ltx-2-mlx` phase headers and Stage 1 / Stage 2 `tqdm` step bars, and Hugging Face download `tqdm` byte/file bars into structured SSE events showing phase, `%`, elapsed time, ticking ETA, `s/step` or `MB/s` rate, and `Stop`.
+
+### Hover Circle-`×` Delete & Full-Prompt Pop-Out Modal (`6cbe6a3`, `66332d9`)
+- **Hover Circle-`×` Instant Delete:** Hovering over any image or video in **Gallery**, **Simple View Hero**, or the **Recent** filmstrip reveals a top-right circular `×` button that deletes both the `outputs/history.json` entry and the `.png`/`.mp4` file from `outputs/` via `DELETE /api/history/{history_id}`.
+- **Full-Prompt Pop-Out Modal:** Clicking any truncated summary prompt in Simple View or Gallery opens a copyable modal (`Copy Prompt`, `Use in Prompt Box`, and corner `×` close) displaying **Model** details, **Render Time** (in minutes + clock time), and **Machine** hardware telemetry (`chip`, `ram_gb`, `macOS`, `hw_model`).
+
+### Physical File Size Telemetry (`844df09`)
+- Persists `file_size_bytes` and `file_size_mb` (`bytes / 1024²`) on every render in `outputs/history.json` (with automatic backfill for existing renders) and displays subtle `X.XX MB` readouts across Simple View, Gallery, Lightbox, and the Prompt Modal.
+
+### Hardening, Offload & Media Updates (`4ec2062`, `f7cde34`, `2fbfd9d`)
+- **Safe `launchd` Auto-Offload & Hardened Uploads:** Fixed oMLX offload/restore paths (`launchd` service management while refusing to unload when `active_requests > 0`), capped uploads at `25 MB` (keeping the newest 50 keyframes), and added `AGENTS.md` workflow rules.
+- **Model-Aware I2I & UI Polish:** Added `image_strength` support for latent I2I models (skipping edit-reference models), added `preload="metadata"` on `<video>` thumbnails, fixed hero model name resolution on initial boot, and removed stale bytecode/dead beacon code.
+- **Updated README Media:** Replaced [01-simple-view.png](docs/screenshots/01-simple-view.png) with the 4-edge dockable Simple View screenshot and uploaded [demo-ltx-2.3-i2v.mp4](docs/screenshots/demo-ltx-2.3-i2v.mp4) (`1280×704 · LTX-2.3 MLX int8 · 48kHz Audio · 0.62 MB`).
+
+---
+
+## Initial Release (`main` · `07a77d5`)
+- 100% local Apple Silicon AI Image & Video Studio combining isolated `mlx-gen` and `ltx-2-mlx` subprocess execution (0 GB idle RAM), Warm Architectural Daylight UI (`Simple` + `Advanced` views + Scalable Lightbox), local oMLX Qwen 4 VLM integration (22 prompt presets, vision QA, I2V motion, RAM-aware auto-offload), zero-network HF cache scanner + live HF Hub discovery, and `stdio` MCP server (`mcp_server.py`).
