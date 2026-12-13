@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Media Studio · 100% Local MLX</title>
-  <link rel="stylesheet" href="/styles.css?v=15" />
+  <link rel="stylesheet" href="/styles.css?v=16" />
 </head>
 <body class="mode-simple">
   <header class="topbar">
@@ -209,7 +209,7 @@
       </div>
 
       <div id="enhance-dropzone" class="dropzone enhance-dropzone" tabindex="0" role="button" aria-label="Upload photo to enhance">
-        Drop any photo, click to upload, or press ⌘V to paste
+        📁 Upload / Drop a Photo Here · Click to Browse or ⌘V Paste
       </div>
       <input id="enhance-file-input" type="file" accept="image/*" class="hidden" />
 
@@ -336,6 +336,7 @@
           <button type="button" class="chip-opt" data-compare="side">◫ Side-by-Side</button>
         </div>
         <div class="enhance-stage-tools">
+          <button type="button" id="enhance-upload-top-btn" class="btn btn-sm btn-primary" title="Upload or replace photo from your Mac">📁 Upload Photo</button>
           <button type="button" id="enhance-fullscreen-btn" class="btn btn-sm hidden">🔍 Fullscreen</button>
           <a id="enhance-download-btn" class="btn btn-sm btn-cobalt hidden" download style="text-decoration:none;">⬇ Download PNG</a>
         </div>
@@ -693,6 +694,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=16"></script>
+  <script src="/app.js?v=17"></script>
 </body>
 </html>

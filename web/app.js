@@ -1408,14 +1408,13 @@ function setEnhanceSource(path, url, name = 'photo.png', meta = '') {
 
   if (state.enhanceSourceUrl) {
     card?.classList.remove('hidden');
-    drop?.classList.add('hidden');
     if ($('enhance-source-thumb')) $('enhance-source-thumb').src = thumbUrl(state.enhanceSourceUrl, 240);
     if ($('enhance-source-name')) $('enhance-source-name').textContent = state.enhanceSourceName;
     if ($('enhance-source-meta')) $('enhance-source-meta').textContent = state.enhanceSourceMeta || 'Loaded from studio';
   } else {
     card?.classList.add('hidden');
-    drop?.classList.remove('hidden');
   }
+  drop?.classList.remove('hidden');
   renderEnhanceStage();
 }
 
@@ -1469,7 +1468,7 @@ function renderEnhanceResult(item) {
       ? `${item.source_width}×${item.source_height}`
       : 'Source photo';
     $('enhance-source-card')?.classList.remove('hidden');
-    $('enhance-dropzone')?.classList.add('hidden');
+    $('enhance-dropzone')?.classList.remove('hidden');
     if ($('enhance-source-thumb')) $('enhance-source-thumb').src = thumbUrl(state.enhanceSourceUrl, 240);
     if ($('enhance-source-name')) $('enhance-source-name').textContent = state.enhanceSourceName;
     if ($('enhance-source-meta')) $('enhance-source-meta').textContent = state.enhanceSourceMeta;
@@ -2250,6 +2249,7 @@ function initEvents() {
   };
   setupDropzone($('enhance-dropzone'), $('enhance-file-input'), applyUploadedEnhancePhoto);
 
+  $('enhance-upload-top-btn')?.addEventListener('click', () => $('enhance-file-input')?.click());
   $('enhance-source-change')?.addEventListener('click', () => $('enhance-file-input')?.click());
   $('enhance-thumb-btn')?.addEventListener('click', () => $('enhance-file-input')?.click());
 

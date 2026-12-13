@@ -1656,9 +1656,25 @@ body.mode-enhance {
 }
 
 .enhance-dropzone {
-  padding: 12px;
-  font-size: 12.5px;
-  min-height: 58px;
+  padding: 9px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  min-height: 44px;
+  border: 1.5px dashed var(--cobalt);
+  background: var(--cobalt-bg);
+  color: var(--cobalt);
+  flex-shrink: 0;
+}
+
+.enhance-dropzone:hover {
+  border-color: var(--signal);
+  color: var(--ink);
+}
+
+#enhance-diagnosis-box {
+  max-height: 105px;
+  overflow-y: auto;
+  flex-shrink: 0;
 }
 
 .enhance-source-card {

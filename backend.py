@@ -201,19 +201,22 @@ def _resolve_studio_media_path(path_or_url: str) -> Path:
     return p
 
 
+_NO_CACHE_HEADERS = {"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"}
+
+
 @app.get("/")
 def serve_index() -> FileResponse:
-    return FileResponse(WEB_DIR / "index.html")
+    return FileResponse(WEB_DIR / "index.html", headers=_NO_CACHE_HEADERS)
 
 
 @app.get("/styles.css")
 def serve_css() -> FileResponse:
-    return FileResponse(WEB_DIR / "styles.css", media_type="text/css")
+    return FileResponse(WEB_DIR / "styles.css", media_type="text/css", headers=_NO_CACHE_HEADERS)
 
 
 @app.get("/app.js")
 def serve_js() -> FileResponse:
-    return FileResponse(WEB_DIR / "app.js", media_type="application/javascript")
+    return FileResponse(WEB_DIR / "app.js", media_type="application/javascript", headers=_NO_CACHE_HEADERS)
 
 
 @app.get("/api/thumb/{rel_path:path}")
