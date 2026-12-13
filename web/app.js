@@ -14,6 +14,16 @@ const state = {
   lastVidItem: null,
   activeSource: null,
   // Simple view state
+  dockPos: ['left', 'right', 'top', 'bottom'].includes(localStorage.getItem('studio_dock_pos'))
+    ? localStorage.getItem('studio_dock_pos')
+    : 'left',
+  progressStartedAt: null,
+  progressPct: 0,
+  progressPhase: '',
+  progressRate: '--',
+  progressEtaSec: null,
+  progressEtaUpdatedAt: null,
+  progressTimer: null,
   simpleMedia: ['image', 'video', 'i2v'].includes(localStorage.getItem('studio_simple_media'))
     ? localStorage.getItem('studio_simple_media')
     : 'image',
@@ -54,6 +64,17 @@ async function api(url, opts = {}) {
 
 function modelById(id) {
   return state.models.find((m) => m.id === id || m.repo_id === id);
+}
+
+function setDockPos(pos) {
+  const valid = ['left', 'right', 'top', 'bottom'].includes(pos) ? pos : 'left';
+  state.dockPos = valid;
+  localStorage.setItem('studio_dock_pos', valid);
+  const ws = $('simple-workspace');
+  if (ws) ws.className = `simple-only workspace dock-${valid}`;
+  document.querySelectorAll('#dock-snap-group .snap-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.pos === valid);
+  });
 }
 
 function setViewMode(mode) {
@@ -224,10 +245,15 @@ function updateSimpleRoutingSummary() {
   const omlxMem = state.status?.omlx?.model_memory_gb || 0;
 
   if (!m) {
+    if ($('simple-model-meta')) $('simple-model-meta').textContent = '--';
     $('simple-routing-summary').innerHTML =
       `<span style="color:var(--warn);">No downloaded model selected — click <strong>Download Recommended</strong> or switch to <strong>Advanced → Model Manager</strong>.</span>`;
     $('simple-audio-note').textContent = state.simpleMedia === 'image' ? 'Image Mode' : 'Video Mode';
     return;
+  }
+
+  if ($('simple-model-meta')) {
+    $('simple-model-meta').textContent = `${m.disk_size_human} · ~${m.est_ram_gb || 12} GB`;
   }
 
   const willOffload = autoOffload && omlxMem > 1 && (m.hw_fit === 'heavy' || state.simpleMedia !== 'image' || !state.simpleDraft);
@@ -256,9 +282,9 @@ function renderSimpleHero(item) {
   $('simple-qa-card').classList.add('hidden');
 
   if (!item) {
-    mediaEl.innerHTML = `<div class="stage-placeholder">Pick a <strong>Downloaded Model</strong> below and describe what you want to create.</div>`;
+    mediaEl.innerHTML = `<div class="stage-placeholder">Pick a <strong>Downloaded Model</strong> and describe what you want to create.</div>`;
     $('simple-hero-caption').textContent = 'Ready to create locally on Apple Silicon MLX.';
-    $('simple-hero-seed').textContent = '';
+    $('simple-hero-meta').textContent = 'Ready';
     actionsEl.classList.add('hidden');
     return;
   }
@@ -282,7 +308,7 @@ function renderSimpleHero(item) {
     heroMedia.onclick = () => openLightbox(item);
   }
   $('simple-hero-caption').textContent = item.prompt || '';
-  $('simple-hero-seed').textContent = `seed ${item.seed}`;
+  $('simple-hero-meta').textContent = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height} · seed ${item.seed}`;
 
   actionsEl.classList.remove('hidden');
   $('simple-upgrade-btn').classList.toggle('hidden', !item.draft_preview);
@@ -334,14 +360,82 @@ function setSimpleKeyframe(path, url) {
   populateSimplePresets();
 }
 
-function setSimpleProgress(visible, label = '', pct = 0) {
+function _formatDuration(sec) {
+  const total = Math.max(0, Math.round(sec || 0));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function _renderProgressTime() {
+  const timeEl = $('simple-progress-time');
+  if (!timeEl) return;
+  const nowSec = Date.now() / 1000;
+  const elapsed = state.progressStartedAt ? Math.max(0, nowSec - state.progressStartedAt) : 0;
+  if (state.progressPct >= 100) {
+    timeEl.textContent = `${_formatDuration(elapsed)} elapsed · Done`;
+    return;
+  }
+  let etaTxt = '';
+  if (typeof state.progressEtaSec === 'number' && state.progressEtaSec >= 0) {
+    const drift = state.progressEtaUpdatedAt ? Math.max(0, nowSec - state.progressEtaUpdatedAt) : 0;
+    const rem = Math.max(0, state.progressEtaSec - drift);
+    etaTxt = ` · ~${_formatDuration(rem)} left`;
+  }
+  timeEl.textContent = `${_formatDuration(elapsed)} elapsed${etaTxt}`;
+}
+
+function setSimpleProgress(visible, optsOrLabel = '', pctArg = 0) {
   const strip = $('simple-progress-strip');
-  strip.classList.toggle('hidden', !visible);
-  if (visible) {
-    $('simple-progress-label').textContent = label;
-    $('simple-progress-bar').style.width = `${pct}%`;
-  } else {
-    $('simple-progress-bar').style.width = '0%';
+  if (!strip) return;
+  if (!visible) {
+    strip.classList.add('hidden');
+    if (state.progressTimer) {
+      clearInterval(state.progressTimer);
+      state.progressTimer = null;
+    }
+    state.progressStartedAt = null;
+    state.progressEtaSec = null;
+    state.progressEtaUpdatedAt = null;
+    state.progressPct = 0;
+    const bar = $('simple-progress-bar');
+    if (bar) bar.style.width = '0%';
+    return;
+  }
+
+  const opts = typeof optsOrLabel === 'object' && optsOrLabel !== null
+    ? optsOrLabel
+    : { phase: optsOrLabel, pct: pctArg };
+  const pct = Math.max(0, Math.min(100, Number(opts.pct ?? opts.progress ?? state.progressPct ?? 0)));
+  const phase = opts.phase || state.progressPhase || 'Working…';
+  const rate = opts.rate !== undefined ? (opts.rate || '--') : (state.progressRate || '--');
+
+  if (opts.startedAt) {
+    state.progressStartedAt = Number(opts.startedAt);
+  } else if (!state.progressStartedAt) {
+    state.progressStartedAt = Date.now() / 1000;
+  }
+  state.progressPct = pct;
+  state.progressPhase = phase;
+  state.progressRate = rate;
+
+  if (opts.etaSec !== undefined) {
+    state.progressEtaSec = opts.etaSec === null ? null : Number(opts.etaSec);
+    state.progressEtaUpdatedAt = Date.now() / 1000;
+  }
+
+  strip.classList.remove('hidden');
+  $('simple-progress-phase').textContent = phase;
+  $('simple-progress-pct').textContent = `${Math.round(pct)}%`;
+  $('simple-progress-bar').style.width = `${pct}%`;
+  $('simple-progress-rate').textContent = rate;
+  _renderProgressTime();
+
+  if (!state.progressTimer && pct < 100) {
+    state.progressTimer = setInterval(_renderProgressTime, 1000);
+  } else if (pct >= 100 && state.progressTimer) {
+    clearInterval(state.progressTimer);
+    state.progressTimer = null;
   }
 }
 
@@ -694,7 +788,13 @@ async function refreshStatus() {
       badge.className = 'badge badge-warn';
       badge.textContent = `RUNNING · ${data.active_job.summary}`;
       if (!state.activeSource && data.active_job.id) {
-        setSimpleProgress(true, data.active_job.summary || 'Rendering…', data.active_job.progress || 20);
+        setSimpleProgress(true, {
+          phase: data.active_job.phase || data.active_job.summary || 'Rendering…',
+          pct: data.active_job.progress ?? 12,
+          rate: data.active_job.rate || '--',
+          etaSec: data.active_job.eta_sec ?? null,
+          startedAt: data.active_job.started_at,
+        });
         attachJobStream(data.active_job.id);
       }
     } else {
@@ -714,27 +814,33 @@ function attachJobStream(jobId, onDone) {
   $('console-log').textContent = '';
   $('job-status-badge').className = 'badge badge-warn';
   $('job-status-badge').textContent = `RUNNING · ${jobId}`;
-  setSimpleProgress(true, 'Starting local MLX job…', 18);
+  setSimpleProgress(true, { phase: 'Starting local MLX job…', pct: 5, rate: '--' });
 
   const es = new EventSource(`/api/jobs/${jobId}/events`);
   state.activeSource = es;
 
   es.onmessage = async (ev) => {
     const msg = JSON.parse(ev.data);
-    if (msg.type === 'log') {
+    if (msg.type === 'progress') {
+      setSimpleProgress(true, {
+        phase: msg.phase || 'Working…',
+        pct: msg.progress ?? 0,
+        rate: msg.rate || '--',
+        etaSec: msg.eta_sec ?? null,
+        startedAt: msg.started_at,
+      });
+    } else if (msg.type === 'log') {
       appendLog(msg.line);
-      if (msg.line.includes('[AUTO-RAM]')) {
-        setSimpleProgress(true, msg.line.replace('[AUTO-RAM]', '').trim(), 38);
-      } else if (msg.line.includes('$ ')) {
-        setSimpleProgress(true, 'Rendering locally on Apple Silicon MLX…', 65);
+      if (msg.line.includes('[AUTO-RAM]') && state.progressPct < 10) {
+        setSimpleProgress(true, { phase: msg.line.replace('[AUTO-RAM]', '').trim(), pct: 8, rate: '--' });
       }
     } else if (msg.type === 'done') {
       es.close();
       state.activeSource = null;
       $('job-status-badge').className = 'badge badge-olive';
       $('job-status-badge').textContent = 'DONE';
-      setSimpleProgress(true, 'Complete!', 100);
-      setTimeout(() => setSimpleProgress(false), 700);
+      setSimpleProgress(true, { phase: 'Complete · 0 GB idle RAM', pct: 100, rate: state.progressRate || '--', etaSec: 0 });
+      setTimeout(() => setSimpleProgress(false), 1200);
       await refreshStatus();
       await refreshModels();
       await refreshHistory();
@@ -1067,7 +1173,57 @@ function initEvents() {
     await refreshStatus();
   });
 
-  // Simple view events
+  // Simple view events & 4-edge docking
+  document.querySelectorAll('#dock-snap-group .snap-btn').forEach((btn) => {
+    btn.addEventListener('click', () => setDockPos(btn.dataset.pos));
+  });
+
+  const dockHandle = $('dock-drag-handle');
+  const dropGuide = $('drop-guide');
+  const simpleWs = $('simple-workspace');
+  if (dockHandle && dropGuide && simpleWs) {
+    let draggingDock = false;
+    let hoveredZone = null;
+    const cancelDrag = () => {
+      if (!draggingDock) return;
+      draggingDock = false;
+      hoveredZone = null;
+      dropGuide.classList.remove('active');
+      dropGuide.querySelectorAll('.drop-zone-box').forEach((z) => z.classList.remove('hot'));
+    };
+    dockHandle.addEventListener('pointerdown', (e) => {
+      draggingDock = true;
+      hoveredZone = state.dockPos;
+      dropGuide.classList.add('active');
+      dropGuide.querySelectorAll('.drop-zone-box').forEach((z) => {
+        z.classList.toggle('hot', z.dataset.zone === hoveredZone);
+      });
+      e.preventDefault();
+    });
+    window.addEventListener('pointermove', (e) => {
+      if (!draggingDock) return;
+      const r = simpleWs.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      const nx = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+      const ny = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
+      const dists = { left: nx, right: 1 - nx, top: ny, bottom: 1 - ny };
+      hoveredZone = Object.entries(dists).sort((a, b) => a[1] - b[1])[0][0];
+      dropGuide.querySelectorAll('.drop-zone-box').forEach((z) => {
+        z.classList.toggle('hot', z.dataset.zone === hoveredZone);
+      });
+    });
+    window.addEventListener('pointerup', () => {
+      if (!draggingDock) return;
+      const targetZone = hoveredZone;
+      cancelDrag();
+      if (targetZone) setDockPos(targetZone);
+    });
+    window.addEventListener('pointercancel', cancelDrag);
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && draggingDock) cancelDrag();
+    });
+  }
+
   document.querySelectorAll('#simple-media-group .chip-opt').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.media === state.simpleMedia);
     btn.addEventListener('click', () => {
@@ -1538,6 +1694,7 @@ function initTopbarSizing() {
 
 (async function boot() {
   initTopbarSizing();
+  setDockPos(state.dockPos);
   setViewMode(state.viewMode);
   initEvents();
   await Promise.all([refreshStatus(), refreshModels(), refreshPresets()]);

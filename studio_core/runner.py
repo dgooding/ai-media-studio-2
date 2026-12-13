@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import random
+import re
 import signal
 import subprocess
 import threading
@@ -99,6 +100,249 @@ def _resolve_lora_arg(lora_id: str) -> tuple[str, dict[str, Any] | None]:
     return lora_id, None
 
 
+def _parse_eta_seconds(eta_str: str | None) -> float | None:
+    """Parse tqdm ETA strings like '01:23' or '1:02:05' into seconds."""
+    if not eta_str:
+        return None
+    val = eta_str.strip()
+    if not val or "?" in val or val == "--":
+        return None
+    parts = val.split(":")
+    try:
+        if len(parts) == 2:
+            return float(int(parts[0]) * 60 + int(parts[1]))
+        if len(parts) == 3:
+            return float(int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2]))
+    except ValueError:
+        return None
+    return None
+
+
+def _format_step_rate(rate_str: str | None) -> str:
+    """Normalize tqdm step rate strings (e.g. '6.50s/it' or '1.80it/s') to 'X.Xs/step'."""
+    if not rate_str:
+        return ""
+    s = rate_str.strip()
+    m_sit = re.search(r"([\d.]+)\s*s/it", s)
+    if m_sit:
+        return f"{float(m_sit.group(1)):.1f}s/step"
+    m_its = re.search(r"([\d.]+)\s*it/s", s)
+    if m_its:
+        its = float(m_its.group(1))
+        if its > 0:
+            return f"{1.0 / its:.1f}s/step"
+    return s
+
+
+class _ProgressTracker:
+    """Parse mlxgen --json-events, ltx-2-mlx phases/tqdm, and HF download progress."""
+
+    _RE_TQDM_STEP = re.compile(
+        r"(?:Denoising|Stage\s*[12][^:\r\n]*)(?:\s*\(([^)]+)\))?:\s*(\d+)%\|[^|]*\|\s*(\d+)/(\d+)"
+        r"(?:\s*\[([^<\]]+)<([^,\]]+)(?:,\s*([^\]]+))?\])?"
+    )
+    _RE_TQDM_BYTES = re.compile(
+        r"(\d+)%\|[^|]*\|\s*([\d.]+\s*[kMGT]?i?B?)\s*/\s*([\d.]+\s*[kMGT]?i?B?)"
+        r"(?:\s*\[([^<\]]+)<([^,\]]+)(?:,\s*([^\]]+))?\])?"
+    )
+    _RE_TQDM_FILES = re.compile(
+        r"Fetching\s+\d+\s+files:\s*(\d+)%\|[^|]*\|\s*(\d+)/(\d+)"
+        r"(?:\s*\[([^<\]]+)<([^,\]]+)(?:,\s*([^\]]+))?\])?"
+    )
+    _RE_TQDM_GENERIC = re.compile(r"^(?:([^:\r\n]{2,40}):\s*)?(\d+)%\|[^|]*\|")
+
+    def __init__(self, *, kind: str = "image", two_stage: bool = False, started_at: float | None = None) -> None:
+        self.kind = kind
+        self.two_stage = two_stage
+        self.started_at = started_at or time.time()
+        self.denoise_start_ts: float | None = None
+        self.stage = 1
+        self.last_emit_ts = 0.0
+        self.last_key: tuple[Any, ...] | None = None
+
+    def is_noisy_bar_line(self, line: str) -> bool:
+        segment = line.rsplit("\r", 1)[-1].strip()
+        if segment.startswith("{"):
+            return False
+        return bool("%|" in segment and (self._RE_TQDM_BYTES.search(segment) or self._RE_TQDM_STEP.search(segment) or self._RE_TQDM_GENERIC.search(segment)))
+
+    def parse_line(self, line: str, *, now: float | None = None) -> dict[str, Any] | None:
+        ts = now if now is not None else time.time()
+        segment = line.rsplit("\r", 1)[-1].strip()
+        if not segment:
+            return None
+
+        # 1. mlxgen --json-events JSONL
+        if segment.startswith("{"):
+            try:
+                data = json.loads(segment)
+            except Exception:
+                data = None
+            if isinstance(data, dict) and data.get("type") == "runtime":
+                return self._parse_mlxgen_json(data, ts)
+
+        # 2. ltx-2-mlx tqdm step bar
+        m_step = self._RE_TQDM_STEP.search(segment)
+        if m_step:
+            desc_opt, _pct_s, curr_s, total_s, _el_s, eta_s, rate_s = m_step.groups()
+            curr = int(curr_s)
+            total = max(1, int(total_s))
+            if self.denoise_start_ts is None:
+                self.denoise_start_ts = self.started_at if curr > 0 else ts
+            eta_sec = _parse_eta_seconds(eta_s)
+            rate = _format_step_rate(rate_s)
+            if not rate and curr > 0:
+                sec_per_step = max(0.05, (ts - self.denoise_start_ts) / curr)
+                rate = f"{sec_per_step:.1f}s/step"
+                if eta_sec is None:
+                    eta_sec = round(max(0.0, (total - curr) * sec_per_step), 1)
+
+            desc_low = (desc_opt or segment).lower()
+            is_stage2 = self.stage == 2 or "stage 2" in desc_low or "refine" in desc_low or "upscal" in desc_low
+            if is_stage2:
+                self.stage = 2
+                pct = round(70 + 20 * min(1.0, curr / total))
+                phase = f"Stage 2 Refine · Step {curr} / {total}"
+            else:
+                span = 50 if self.two_stage else 70
+                pct = round(20 + span * min(1.0, curr / total))
+                prefix = "Stage 1" if self.two_stage else "Denoising"
+                phase = f"{prefix} · Step {curr} / {total}"
+            return self._dedup(
+                {"progress": pct, "phase": phase, "rate": rate or "--", "eta_sec": eta_sec, "step": curr, "total_steps": total},
+                ts,
+                force=(curr == total),
+            )
+
+        # 3a. Hugging Face / mlxgen download byte bar
+        m_bytes = self._RE_TQDM_BYTES.search(segment)
+        if m_bytes:
+            pct_s, curr_sz, tot_sz, _el_s, eta_s, rate_s = m_bytes.groups()
+            pct = max(0, min(100, int(pct_s)))
+            eta_sec = _parse_eta_seconds(eta_s)
+            rate = (rate_s or "--").strip()
+            return self._dedup(
+                {
+                    "progress": pct,
+                    "phase": f"Downloading · {curr_sz.strip()} / {tot_sz.strip()}",
+                    "rate": rate,
+                    "eta_sec": eta_sec,
+                    "step": None,
+                    "total_steps": None,
+                },
+                ts,
+                force=(pct == 100),
+            )
+
+        # 3b. Hugging Face Fetching X files bar
+        m_files = self._RE_TQDM_FILES.search(segment)
+        if m_files:
+            pct_s, curr_f, tot_f, _el_s, eta_s, rate_s = m_files.groups()
+            pct = max(0, min(100, int(pct_s)))
+            return self._dedup(
+                {
+                    "progress": pct,
+                    "phase": f"Fetching files · {curr_f} / {tot_f}",
+                    "rate": (rate_s or "--").strip(),
+                    "eta_sec": _parse_eta_seconds(eta_s),
+                    "step": int(curr_f),
+                    "total_steps": int(tot_f),
+                },
+                ts,
+                force=(pct == 100),
+            )
+
+        # 2b. ltx-2-mlx phase headers
+        low = segment.lower()
+        if "loading text encoder" in low:
+            return self._dedup({"progress": 10, "phase": "Loading text encoder", "rate": "--", "eta_sec": None, "step": None, "total_steps": None}, ts, force=True)
+        if "encoding prompt" in low:
+            self.denoise_start_ts = ts
+            return self._dedup({"progress": 15, "phase": "Encoding prompt", "rate": "--", "eta_sec": None, "step": None, "total_steps": None}, ts, force=True)
+        if "loading transformer" in low:
+            return self._dedup({"progress": 20, "phase": "Loading transformer", "rate": "--", "eta_sec": None, "step": None, "total_steps": None}, ts, force=True)
+        if "stage 2" in low or "upscal" in low:
+            self.stage = 2
+            return self._dedup({"progress": 70, "phase": "Stage 2 Refine", "rate": "--", "eta_sec": None, "step": None, "total_steps": None}, ts, force=True)
+        if "loading decoders" in low or "decoding video" in low:
+            label = "Decoding 48kHz Audio + MP4" if "audio" in low else "Decoding video"
+            return self._dedup({"progress": 90, "phase": label, "rate": "--", "eta_sec": None, "step": None, "total_steps": None}, ts, force=True)
+        if "saving" in low or "muxing" in low:
+            label = "Decoding 48kHz Audio + MP4" if "audio" in low else "Saving output"
+            return self._dedup({"progress": 95, "phase": label, "rate": "--", "eta_sec": None, "step": None, "total_steps": None}, ts, force=True)
+
+        # 4. Generic fallback tqdm percentage
+        m_gen = self._RE_TQDM_GENERIC.search(segment)
+        if m_gen:
+            desc, pct_s = m_gen.groups()
+            pct = max(0, min(100, int(pct_s)))
+            label = (desc or "").strip() or ("Downloading…" if self.kind == "download" else "Working…")
+            return self._dedup({"progress": pct, "phase": label, "rate": "--", "eta_sec": None, "step": None, "total_steps": None}, ts)
+
+        return None
+
+    def _parse_mlxgen_json(self, data: dict[str, Any], ts: float) -> dict[str, Any] | None:
+        phase = str(data.get("phase") or "")
+        p_low = phase.lower()
+        if "fail" in p_low or "error" in p_low:
+            return None
+
+        cmd = str(data.get("command") or "").lower()
+        step = data.get("step")
+        total_steps = data.get("total_steps")
+        raw_prog = data.get("progress")
+
+        if step is not None and total_steps:
+            step_i = int(step)
+            total_i = max(1, int(total_steps))
+            if self.denoise_start_ts is None:
+                self.denoise_start_ts = ts if step_i == 0 else self.started_at
+            action = "Upscaling" if "upscale" in cmd else "Denoising"
+            if step_i > 0:
+                sec_per_step = max(0.05, (ts - self.denoise_start_ts) / step_i)
+                eta_sec: float | None = round(max(0.0, (total_i - step_i) * sec_per_step), 1)
+                rate = f"{sec_per_step:.1f}s/step"
+            else:
+                eta_sec = None
+                rate = "--"
+            pct = round(15 + 77 * min(1.0, step_i / total_i))
+            return self._dedup(
+                {
+                    "progress": pct,
+                    "phase": f"{action} · Step {step_i} / {total_i}",
+                    "rate": rate,
+                    "eta_sec": eta_sec,
+                    "step": step_i,
+                    "total_steps": total_i,
+                },
+                ts,
+                force=(step_i == total_i),
+            )
+
+        if "load" in p_low or "prepare" in p_low:
+            return self._dedup({"progress": 10, "phase": "Loading model weights", "rate": "--", "eta_sec": None, "step": None, "total_steps": None}, ts, force=True)
+        if "encod" in p_low or "prompt" in p_low:
+            self.denoise_start_ts = ts
+            return self._dedup({"progress": 15, "phase": "Encoding prompt", "rate": "--", "eta_sec": None, "step": None, "total_steps": None}, ts, force=True)
+        if "decod" in p_low or "vae" in p_low or "sav" in p_low:
+            return self._dedup({"progress": 95, "phase": "Decoding VAE & saving", "rate": "--", "eta_sec": 2.0, "step": None, "total_steps": None}, ts, force=True)
+        if "complet" in p_low or "done" in p_low:
+            return self._dedup({"progress": 100, "phase": "Complete · 0 GB idle RAM", "rate": "", "eta_sec": 0.0, "step": None, "total_steps": None}, ts, force=True)
+
+        if raw_prog is not None:
+            pct = round(max(5, min(98, float(raw_prog) * 100)))
+            return self._dedup({"progress": pct, "phase": phase or "Working…", "rate": "--", "eta_sec": None, "step": None, "total_steps": None}, ts)
+        return None
+
+    def _dedup(self, payload: dict[str, Any], ts: float, *, force: bool = False) -> dict[str, Any] | None:
+        key = (payload.get("progress"), payload.get("phase"), payload.get("rate"))
+        if not force and key == self.last_key and (ts - self.last_emit_ts) < 0.25:
+            return None
+        self.last_key = key
+        self.last_emit_ts = ts
+        return payload
+
+
 class JobManager:
     """Tracks the single active render/download subprocess with strict process-group cleanup."""
 
@@ -117,6 +361,19 @@ class JobManager:
                 job["logs"].append(payload["line"])
                 if len(job["logs"]) > 400:
                     job["logs"] = job["logs"][-400:]
+            elif event_type == "progress":
+                if "progress" in payload and payload["progress"] is not None:
+                    job["progress"] = max(0, min(100, int(payload["progress"])))
+                if "phase" in payload and payload["phase"] is not None:
+                    job["phase"] = str(payload["phase"])
+                if "rate" in payload and payload["rate"] is not None:
+                    job["rate"] = str(payload["rate"])
+                if "eta_sec" in payload:
+                    job["eta_sec"] = payload["eta_sec"]
+                if "step" in payload:
+                    job["step"] = payload["step"]
+                if "total_steps" in payload:
+                    job["total_steps"] = payload["total_steps"]
             elif event_type in ("done", "error", "killed"):
                 job["status"] = event_type
                 job["finished_at"] = time.time()
@@ -139,7 +396,21 @@ class JobManager:
             if job:
                 for line in job["logs"][-100:]:
                     q.put_nowait({"type": "log", "job_id": job_id, "line": line})
-                if job["status"] in ("done", "error", "killed"):
+                if job["status"] == "running":
+                    q.put_nowait(
+                        {
+                            "type": "progress",
+                            "job_id": job_id,
+                            "progress": job.get("progress", 0),
+                            "phase": job.get("phase") or job.get("summary") or "Working…",
+                            "rate": job.get("rate", ""),
+                            "eta_sec": job.get("eta_sec"),
+                            "step": job.get("step"),
+                            "total_steps": job.get("total_steps"),
+                            "started_at": job.get("started_at"),
+                        }
+                    )
+                elif job["status"] in ("done", "error", "killed"):
                     q.put_nowait(
                         {
                             "type": job["status"],
@@ -168,6 +439,11 @@ class JobManager:
                 "kind": j["kind"],
                 "status": j["status"],
                 "progress": j.get("progress", 0),
+                "phase": j.get("phase") or j.get("summary") or "",
+                "rate": j.get("rate", ""),
+                "eta_sec": j.get("eta_sec"),
+                "step": j.get("step"),
+                "total_steps": j.get("total_steps"),
                 "started_at": j["started_at"],
                 "summary": j.get("summary", ""),
             }
@@ -226,6 +502,7 @@ class JobManager:
             env.pop("TRANSFORMERS_OFFLINE", None)
             env["HF_XET_HIGH_PERFORMANCE"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
+        env["TQDM_MININTERVAL"] = "0.25"
         return env
 
     def _run_subprocess(
@@ -237,9 +514,17 @@ class JobManager:
         cwd: Path | None = None,
         post_hook: Any = None,
         emit_done: bool = True,
+        two_stage: bool = False,
     ) -> dict[str, Any]:
         env = self._subprocess_env(allow_network=allow_network)
         self._emit(job_id, "log", {"line": f"$ {' '.join(cmd)}"})
+
+        job_rec = self._jobs.get(job_id, {})
+        tracker = _ProgressTracker(
+            kind=str(job_rec.get("kind") or "image"),
+            two_stage=two_stage,
+            started_at=job_rec.get("started_at"),
+        )
 
         proc = subprocess.Popen(
             cmd,
@@ -257,7 +542,13 @@ class JobManager:
         assert proc.stdout is not None
         for raw_line in proc.stdout:
             line = raw_line.rstrip("\r\n")
-            if line:
+            if not line:
+                continue
+            prog_update = tracker.parse_line(line)
+            if prog_update is not None:
+                prog_update["started_at"] = tracker.started_at
+                self._emit(job_id, "progress", prog_update)
+            if not tracker.is_noisy_bar_line(line):
                 self._emit(job_id, "log", {"line": line})
 
         rc = proc.wait()
@@ -275,6 +566,11 @@ class JobManager:
 
         result = post_hook() if post_hook else {"ok": True}
         if emit_done:
+            self._emit(
+                job_id,
+                "progress",
+                {"progress": 100, "phase": "Complete · 0 GB idle RAM", "rate": "", "eta_sec": 0, "started_at": tracker.started_at},
+            )
             self._emit(job_id, "done", {"result": result})
         return result
 
@@ -300,6 +596,11 @@ class JobManager:
                 "summary": summary,
                 "status": "running",
                 "progress": 0,
+                "phase": "Starting local MLX job…",
+                "rate": "",
+                "eta_sec": None,
+                "step": None,
+                "total_steps": None,
                 "started_at": time.time(),
                 "finished_at": None,
                 "logs": [],
@@ -625,6 +926,8 @@ def start_image_job(**kwargs: Any) -> str:
         if load_config().get("auto_offload_omlx", True):
             offload_res = offload_omlx_if_needed(required_gb=required_gb, force=(hw_fit == "heavy"))
             JOB_MANAGER._emit(job_id, "log", {"line": f"[AUTO-RAM] {offload_res['reason']} (free: {offload_res.get('available_gb', '--')} GB)"})
+            if offload_res.get("offloaded"):
+                JOB_MANAGER._emit(job_id, "progress", {"progress": 8, "phase": "Auto-Offload Qwen 4…", "rate": "--"})
 
         def _after() -> dict[str, Any]:
             out_file = Path(meta["output_path"])
@@ -662,7 +965,8 @@ def start_image_job(**kwargs: Any) -> str:
             return meta
 
         try:
-            JOB_MANAGER._run_subprocess(job_id, cmd, allow_network=False, post_hook=_after)
+            two_stage = bool(not meta["draft_preview"] and meta.get("engine") == "ltx-2-mlx")
+            JOB_MANAGER._run_subprocess(job_id, cmd, allow_network=False, post_hook=_after, two_stage=two_stage)
         finally:
             if offload_res.get("offloaded"):
                 JOB_MANAGER._emit(job_id, "log", {"line": "[AUTO-RAM] Restoring local oMLX Qwen 4 in background…"})
@@ -684,6 +988,8 @@ def start_video_job(**kwargs: Any) -> str:
         if load_config().get("auto_offload_omlx", True):
             offload_res = offload_omlx_if_needed(required_gb=required_gb, force=(hw_fit == "heavy" or not meta["draft_preview"]))
             JOB_MANAGER._emit(job_id, "log", {"line": f"[AUTO-RAM] {offload_res['reason']} (free: {offload_res.get('available_gb', '--')} GB)"})
+            if offload_res.get("offloaded"):
+                JOB_MANAGER._emit(job_id, "progress", {"progress": 8, "phase": "Auto-Offload Qwen 4…", "rate": "--"})
 
         def _after() -> dict[str, Any]:
             out_file = Path(meta["output_path"])
@@ -694,7 +1000,8 @@ def start_video_job(**kwargs: Any) -> str:
             return meta
 
         try:
-            JOB_MANAGER._run_subprocess(job_id, cmd, allow_network=False, post_hook=_after)
+            two_stage = bool(not meta["draft_preview"] and meta.get("engine") == "ltx-2-mlx")
+            JOB_MANAGER._run_subprocess(job_id, cmd, allow_network=False, post_hook=_after, two_stage=two_stage)
         finally:
             if offload_res.get("offloaded"):
                 JOB_MANAGER._emit(job_id, "log", {"line": "[AUTO-RAM] Restoring local oMLX Qwen 4 in background…"})

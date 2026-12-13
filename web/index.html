@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Media Studio · 100% Local MLX</title>
-  <link rel="stylesheet" href="/styles.css?v=8" />
+  <link rel="stylesheet" href="/styles.css?v=9" />
 </head>
 <body class="mode-simple">
   <header class="topbar">
@@ -48,127 +48,153 @@
     </div>
   </header>
 
-  <!-- SIMPLE VIEW WORKSPACE -->
-  <section id="simple-workspace" class="simple-only">
-    <div class="simple-stage-shell">
-      <div class="hero-frame-card">
-        <div class="hero-media-wrap" id="simple-hero-media">
-          <div class="stage-placeholder">
-            Pick a <strong>Downloaded Model</strong> below and describe what you want to create.
-          </div>
+  <!-- SIMPLE VIEW WORKSPACE (4-EDGE DOCKABLE) -->
+  <section id="simple-workspace" class="simple-only workspace dock-left">
+    <aside id="control-dock" class="control-dock">
+      <div class="dock-header">
+        <div id="dock-drag-handle" class="drag-handle" title="Drag toward any edge (Left, Right, Top, Bottom) to snap">
+          ⋮⋮ Dock Controls
         </div>
-        <div class="hero-caption-row">
-          <div class="hero-prompt-text" id="simple-hero-caption">Ready to create locally on Apple Silicon MLX.</div>
-          <span class="mono" style="font-size:11px;color:var(--muted);" id="simple-hero-seed"></span>
+        <div class="snap-group" id="dock-snap-group" title="Snap controls to any edge">
+          <button type="button" class="snap-btn active" data-pos="left">Left</button>
+          <button type="button" class="snap-btn" data-pos="right">Right</button>
+          <button type="button" class="snap-btn" data-pos="top">Top</button>
+          <button type="button" class="snap-btn" data-pos="bottom">Bottom</button>
         </div>
       </div>
 
-      <div id="simple-hero-actions" class="hero-actions hidden">
-        <button id="simple-upgrade-btn" class="btn btn-pill btn-primary">⬆ Upgrade to HD</button>
-        <button id="simple-edit-btn" class="btn btn-pill">✏ Edit This</button>
-        <button id="simple-animate-btn" class="btn btn-pill btn-cobalt">▶ Animate This</button>
-        <button id="simple-qa-btn" class="btn btn-pill btn-olive">✨ Qwen 4 QA</button>
+      <div class="dock-body">
+        <div class="dock-col">
+          <div class="pill-bar">
+            <div class="pill-group" id="simple-media-group">
+              <button type="button" class="chip-opt active" data-media="image">🖼 Image</button>
+              <button type="button" class="chip-opt" data-media="video" title="Video + 48kHz Sync Audio">🎬 Video</button>
+              <button type="button" class="chip-opt" data-media="i2v">🎞 I2V</button>
+            </div>
+            <div class="pill-group" id="simple-style-group">
+              <button type="button" class="chip-opt active" data-style="standard">Standard</button>
+              <button type="button" class="chip-opt" data-style="unfiltered">Unfiltered</button>
+            </div>
+            <div class="pill-group" id="simple-quality-group">
+              <button type="button" class="chip-opt active" data-quality="draft">⚡ Draft</button>
+              <button type="button" class="chip-opt" data-quality="hq">✦ HD</button>
+            </div>
+          </div>
+
+          <div id="simple-length-wrap" class="simple-bar-group hidden">
+            <div class="length-slider-head">
+              <label for="simple-length-slider" class="mono dock-field-label">Video Length</label>
+              <span id="simple-length-val" class="mono length-slider-val">2s (49f)</span>
+            </div>
+            <input id="simple-length-slider" class="length-slider" type="range" min="1" max="15" step="1" value="2" />
+            <div class="length-slider-ticks mono">
+              <span>1s</span>
+              <span>5s</span>
+              <span>10s</span>
+              <span>15s</span>
+            </div>
+          </div>
+
+          <div class="simple-bar-group">
+            <div class="field-lbl">
+              <label for="simple-model-select">Downloaded Model</label>
+              <span class="mono" id="simple-model-meta">--</span>
+            </div>
+            <select id="simple-model-select"></select>
+            <button id="simple-download-rec-btn" class="btn btn-sm btn-cobalt hidden">Download Recommended</button>
+          </div>
+
+          <div class="simple-bar-group">
+            <div class="field-lbl">
+              <label for="simple-preset-select">Prompt Style</label>
+            </div>
+            <div class="field-row">
+              <select id="simple-preset-select"></select>
+              <button type="button" id="simple-rewrite-btn" class="btn btn-sm btn-olive" style="white-space:nowrap;" title="Rewrite your description into an advanced prompt using local Qwen 4">✨ Rewrite</button>
+              <button type="button" id="simple-undo-btn" class="btn btn-sm hidden" title="Restore original prompt">↩ Undo</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="dock-col">
+          <div class="simple-bar-group">
+            <div class="field-lbl">
+              <label for="simple-prompt">Prompt</label>
+              <div class="dock-inline-actions">
+                <button type="button" class="toggle-chip" id="simple-attach-btn" title="Attach start frame for Animate / Image-to-Video">+ Frame</button>
+                <input id="simple-frame-file" type="file" accept="image/*" class="hidden" />
+                <button type="button" class="toggle-chip on" id="simple-enhance-chip">✨ Qwen 4 Enhance: ON</button>
+              </div>
+            </div>
+
+            <div id="simple-keyframe-chip" class="keyframe-mini hidden">
+              <img id="simple-keyframe-img" src="" alt="Start frame" />
+              <span>Start Frame</span>
+              <button type="button" id="simple-clear-frame-btn" style="border:none;background:none;cursor:pointer;color:var(--cobalt);font-weight:700;margin-left:auto;">×</button>
+            </div>
+
+            <div class="field-row prompt-input-row" style="align-items:stretch;">
+              <textarea id="simple-prompt" class="simple-prompt-input" rows="3" placeholder="Describe what you want to create, or drop an image to animate…"></textarea>
+              <button type="button" id="simple-create-btn" class="btn btn-primary create-btn">Create</button>
+            </div>
+          </div>
+
+          <div id="simple-hero-actions" class="hero-actions hidden">
+            <button type="button" id="simple-upgrade-btn" class="btn btn-sm btn-primary">⬆ Upgrade to HD</button>
+            <button type="button" id="simple-edit-btn" class="btn btn-sm">✏ Edit This</button>
+            <button type="button" id="simple-animate-btn" class="btn btn-sm btn-cobalt">▶ Animate This</button>
+            <button type="button" id="simple-qa-btn" class="btn btn-sm btn-olive">✨ Qwen 4 QA</button>
+          </div>
+
+          <!-- COMPACT SINGLE-STRIP LIVE RENDER PROGRESS & ETA BAR -->
+          <div id="simple-progress-strip" class="compact-progress hidden">
+            <div class="cp-top">
+              <span class="cp-phase" id="simple-progress-phase">Working…</span>
+              <span class="cp-pct" id="simple-progress-pct">0%</span>
+            </div>
+            <div class="cp-track"><div id="simple-progress-bar" class="cp-fill"></div></div>
+            <div class="cp-meta">
+              <span id="simple-progress-time">0:00 elapsed</span>
+              <span id="simple-progress-rate">--</span>
+              <button type="button" id="simple-stop-btn" class="btn-stop">Stop</button>
+            </div>
+          </div>
+
+          <div class="dock-footer">
+            <span id="simple-routing-summary">Checking downloaded local models…</span>
+            <span class="mono" id="simple-audio-note">100% Offline · Zero Cloud</span>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- FULL-HEIGHT UNCROPPED PREVIEW STAGE + RECENT FILMSTRIP -->
+    <section class="stage-panel">
+      <div class="stage-head">
+        <div class="stage-title-row">
+          <strong class="stage-label">Preview Stage</strong>
+          <span class="mono stage-meta" id="simple-hero-meta">Ready</span>
+        </div>
+        <div class="hero-prompt-text" id="simple-hero-caption">Ready to create locally on Apple Silicon MLX.</div>
+      </div>
+
+      <div class="hero-box" id="simple-hero-media">
+        <div class="stage-placeholder">
+          Pick a <strong>Downloaded Model</strong> and describe what you want to create.
+        </div>
       </div>
 
       <div id="simple-qa-card" class="simple-qa-card hidden"></div>
 
       <div id="simple-filmstrip" class="filmstrip-wrap hidden"></div>
-    </div>
+    </section>
 
-    <div class="dock-container">
-      <div class="composer-dock" id="simple-dock">
-        <div class="dock-section">
-          <div class="dock-section-head">
-            <span class="dock-section-label">Media Mode</span>
-          </div>
-          <div class="pill-group" id="simple-media-group">
-            <button class="chip-opt active" data-media="image">🖼 Image</button>
-            <button class="chip-opt" data-media="video" title="Video + 48kHz Sync Audio">🎬 Video</button>
-            <button class="chip-opt" data-media="i2v">🎞 Animate</button>
-          </div>
-        </div>
-
-        <div class="dock-section">
-          <div class="dock-section-head">
-            <span class="dock-section-label">Prompt</span>
-            <div class="dock-inline-actions">
-              <button class="toggle-chip" id="simple-attach-btn" title="Attach start frame for Animate / Image-to-Video">+ Frame</button>
-              <input id="simple-frame-file" type="file" accept="image/*" class="hidden" />
-              <button id="simple-rewrite-btn" class="btn btn-sm btn-olive" title="Rewrite your description into an advanced prompt using local Qwen 4">✨ Rewrite</button>
-              <button id="simple-undo-btn" class="btn btn-sm hidden" title="Restore original prompt">↩ Undo</button>
-            </div>
-          </div>
-
-          <div id="simple-keyframe-chip" class="keyframe-mini hidden">
-            <img id="simple-keyframe-img" src="" alt="Start frame" />
-            <span>Start Frame</span>
-            <button id="simple-clear-frame-btn" style="border:none;background:none;cursor:pointer;color:var(--cobalt);font-weight:700;margin-left:auto;">×</button>
-          </div>
-
-          <div class="prompt-row">
-            <textarea id="simple-prompt" class="simple-prompt-input" rows="3" placeholder="Describe what you want to create, or drop an image to animate…"></textarea>
-            <button id="simple-create-btn" class="create-btn">Create</button>
-          </div>
-        </div>
-
-        <div id="simple-progress-strip" class="progress-strip hidden">
-          <span class="mono" id="simple-progress-label">Working…</span>
-          <div class="progress-track"><div id="simple-progress-bar" class="progress-bar"></div></div>
-          <button id="simple-stop-btn" class="btn btn-sm btn-danger">Stop</button>
-        </div>
-
-        <div class="dock-section">
-          <div class="dock-section-head">
-            <span class="dock-section-label">Quality &amp; Safety</span>
-          </div>
-          <div class="dock-controls">
-            <div class="pill-group" id="simple-quality-group">
-              <button class="chip-opt active" data-quality="draft">⚡ Fast Draft</button>
-              <button class="chip-opt" data-quality="hq">✦ Full HD</button>
-            </div>
-            <div id="simple-length-wrap" class="simple-bar-group hidden">
-              <div class="length-slider-head">
-                <label for="simple-length-slider" class="mono dock-field-label">Video Length</label>
-                <span id="simple-length-val" class="mono length-slider-val">2s (49f)</span>
-              </div>
-              <input id="simple-length-slider" class="length-slider" type="range" min="1" max="15" step="1" value="2" />
-              <div class="length-slider-ticks mono">
-                <span>1s</span>
-                <span>5s</span>
-                <span>10s</span>
-                <span>15s</span>
-              </div>
-            </div>
-            <div class="pill-group" id="simple-style-group">
-              <button class="chip-opt active" data-style="standard">Standard</button>
-              <button class="chip-opt" data-style="unfiltered">Unfiltered</button>
-            </div>
-            <button class="toggle-chip on" id="simple-enhance-chip">✨ Qwen 4 Enhance: ON</button>
-          </div>
-        </div>
-
-        <div class="dock-section">
-          <div class="dock-section-head">
-            <span class="dock-section-label">Model &amp; Style</span>
-          </div>
-          <div class="simple-model-bar">
-            <div class="simple-bar-group">
-              <label for="simple-model-select" class="mono dock-field-label">Downloaded Model</label>
-              <select id="simple-model-select"></select>
-              <button id="simple-download-rec-btn" class="btn btn-sm btn-cobalt hidden">Download Recommended</button>
-            </div>
-            <div class="simple-bar-group">
-              <label for="simple-preset-select" class="mono dock-field-label">Prompt Style</label>
-              <select id="simple-preset-select"></select>
-            </div>
-          </div>
-        </div>
-
-        <div class="dock-footer">
-          <span id="simple-routing-summary">Checking downloaded local models…</span>
-          <span class="mono" id="simple-audio-note">100% Offline · Zero Cloud</span>
-        </div>
-      </div>
+    <!-- DRAG-TO-SNAP EDGE GUIDE OVERLAY -->
+    <div id="drop-guide" class="drop-guide">
+      <div class="drop-zone-box dz-left" data-zone="left">Snap Left</div>
+      <div class="drop-zone-box dz-right" data-zone="right">Snap Right</div>
+      <div class="drop-zone-box dz-top" data-zone="top">Snap Top</div>
+      <div class="drop-zone-box dz-bottom" data-zone="bottom">Snap Bottom</div>
     </div>
   </section>
 
@@ -487,6 +513,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=8"></script>
+  <script src="/app.js?v=9"></script>
 </body>
 </html>
