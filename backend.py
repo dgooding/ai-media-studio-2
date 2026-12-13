@@ -116,6 +116,7 @@ class ImageGenReq(BaseModel):
     steps: int = 0
     seed: int = -1
     input_image: str = ""
+    image_strength: float = Field(default=0.75, ge=0.05, le=1.0)
     use_seedvr2_hq: bool = True
 
 
@@ -343,6 +344,7 @@ def api_generate_image(req: ImageGenReq) -> dict[str, Any]:
             steps=req.steps,
             seed=req.seed,
             input_image=input_img,
+            image_strength=req.image_strength,
             use_seedvr2_hq=req.use_seedvr2_hq,
         )
         return {"job_id": job_id}

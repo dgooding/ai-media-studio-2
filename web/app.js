@@ -286,6 +286,7 @@ function renderSimpleHero(item) {
 
   actionsEl.classList.remove('hidden');
   $('simple-upgrade-btn').classList.toggle('hidden', !item.draft_preview);
+  $('simple-edit-btn')?.classList.toggle('hidden', item.media_type !== 'image');
   $('simple-animate-btn').classList.toggle('hidden', item.media_type !== 'image');
   renderSimpleFilmstrip();
 }
@@ -302,7 +303,7 @@ function renderSimpleFilmstrip() {
   strip.innerHTML = `<span class="filmstrip-label">Recent</span>` + recent.map((item) => {
     const active = state.simpleHeroItem?.id === item.id ? 'active' : '';
     const thumb = item.media_type === 'video'
-      ? `<video src="${item.output_url}" muted></video>`
+      ? `<video src="${item.output_url}" muted preload="metadata"></video>`
       : `<img src="${item.output_url}" alt="Thumb" />`;
     const shortTitle = (item.prompt || 'Render').replace(/^["']/, '').slice(0, 18);
     return `
@@ -506,7 +507,7 @@ function renderModelsGrid() {
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
           <strong style="font-size:13px;">${m.name}</strong>
           <span class="badge ${m.downloaded ? 'badge-olive' : 'badge-cobalt'}">
-            ${m.downloaded ? `Already Downloaded · ${m.disk_size_human}` : 'Download Now'}
+            ${m.downloaded ? `Already Downloaded · ${m.disk_size_human}` : 'Not Cached'}
           </span>
         </div>
         <div class="mono" style="font-size:11px;color:var(--muted);margin:4px 0 6px;">${m.repo_id}</div>
@@ -606,7 +607,7 @@ function renderGallery() {
   }
   grid.innerHTML = state.history.map((item) => {
     const media = item.media_type === 'video'
-      ? `<video src="${item.output_url}" controls muted loop></video>`
+      ? `<video src="${item.output_url}" controls muted loop preload="metadata"></video>`
       : `<img src="${item.output_url}" alt="Render" />`;
     return `
       <div class="gallery-item">
@@ -692,6 +693,10 @@ async function refreshStatus() {
     if (data.active_job) {
       badge.className = 'badge badge-warn';
       badge.textContent = `RUNNING · ${data.active_job.summary}`;
+      if (!state.activeSource && data.active_job.id) {
+        setSimpleProgress(true, data.active_job.summary || 'Rendering…', data.active_job.progress || 20);
+        attachJobStream(data.active_job.id);
+      }
     } else {
       badge.className = 'badge badge-muted';
       badge.textContent = 'IDLE';
@@ -1152,6 +1157,22 @@ function initEvents() {
     if (state.simpleHeroItem) window.promoteItem(state.simpleHeroItem.id);
   });
 
+  $('simple-edit-btn')?.addEventListener('click', () => {
+    const item = state.simpleHeroItem;
+    if (!item || item.media_type !== 'image') return;
+    state.simpleMedia = 'image';
+    localStorage.setItem('studio_simple_media', 'image');
+    document.querySelectorAll('#simple-media-group .chip-opt').forEach((b) =>
+      b.classList.toggle('active', b.dataset.media === 'image')
+    );
+    state.simpleFramePath = item.output_path;
+    state.simpleFrameUrl = item.output_url;
+    populateSimpleModels();
+    populateSimplePresets();
+    if (item.prompt) $('simple-prompt').value = item.prompt;
+    $('simple-prompt').focus();
+  });
+
   $('simple-qa-btn').addEventListener('click', () => {
     if (state.simpleHeroItem) {
       runQwenInspection(state.simpleHeroItem.output_path, state.simpleHeroItem.prompt, $('simple-qa-card'), $('simple-prompt'));
@@ -1416,6 +1437,18 @@ function initEvents() {
   $('img-promote-btn').addEventListener('click', () => {
     if (state.lastImgItem) window.promoteItem(state.lastImgItem.id);
   });
+
+  $('img-edit-btn')?.addEventListener('click', () => {
+    const item = state.lastImgItem;
+    if (!item) return;
+    state.imgI2IPath = item.output_path;
+    const fname = (item.output_path || '').split('/').pop() || 'Reference image';
+    $('img-i2i-drop').classList.add('has-image');
+    $('img-i2i-drop').innerHTML = `<img src="${item.output_url}" alt="Reference" /><div class="mono" style="font-size:11px;">${fname}</div>`;
+    $('img-i2i-clear').classList.remove('hidden');
+    if (item.prompt) $('img-prompt').value = item.prompt;
+    $('img-prompt').focus();
+  });
   $('vid-promote-btn').addEventListener('click', () => {
     if (state.lastVidItem) window.promoteItem(state.lastVidItem.id);
   });
@@ -1507,7 +1540,7 @@ function initTopbarSizing() {
   initTopbarSizing();
   setViewMode(state.viewMode);
   initEvents();
-  await Promise.all([refreshStatus(), refreshModels(), refreshHistory(), refreshPresets()]);
+  await Promise.all([refreshStatus(), refreshModels(), refreshPresets()]);
+  await refreshHistory();
   setInterval(refreshStatus, 4000);
 })();
-window.addEventListener('pagehide', () => { navigator.sendBeacon('/api/bye'); });

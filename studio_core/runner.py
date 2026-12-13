@@ -167,6 +167,7 @@ class JobManager:
                 "id": j["id"],
                 "kind": j["kind"],
                 "status": j["status"],
+                "progress": j.get("progress", 0),
                 "started_at": j["started_at"],
                 "summary": j.get("summary", ""),
             }
@@ -298,6 +299,7 @@ class JobManager:
                 "kind": kind,
                 "summary": summary,
                 "status": "running",
+                "progress": 0,
                 "started_at": time.time(),
                 "finished_at": None,
                 "logs": [],
@@ -367,6 +369,7 @@ def build_image_job_args(
     steps: int = 0,
     seed: int = -1,
     input_image: str = "",
+    image_strength: float = 0.75,
     parent_id: str | None = None,
     use_seedvr2_hq: bool = False,
 ) -> tuple[list[str], dict[str, Any]]:
@@ -386,6 +389,9 @@ def build_image_job_args(
             steps = entry.get("default_steps_draft", 4) if draft_preview else entry.get("default_steps_hq", 9)
         else:
             steps = 4 if draft_preview else 12
+
+    if input_image:
+        steps = max(steps, 8)
 
     OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
     item_id = uuid.uuid4().hex[:10]
@@ -430,8 +436,13 @@ def build_image_job_args(
     }:
         cmd.extend(["--family", entry["family"]])
 
+    is_edit_model = "edit" in model.lower() or "edit" in model_arg.lower()
+    strength_val: float | None = None
     if input_image:
         cmd.extend(["--image", str(Path(input_image).expanduser().resolve())])
+        if not is_edit_model:
+            strength_val = round(max(0.05, min(1.0, float(image_strength))), 3)
+            cmd.extend(["--image-strength", str(strength_val)])
 
     if lora.strip():
         lora_arg, _ = _resolve_lora_arg(lora.strip())
@@ -451,6 +462,7 @@ def build_image_job_args(
         "steps": steps,
         "seed": resolved_seed,
         "input_image": input_image or None,
+        "image_strength": strength_val,
         "output_path": str(out_path),
         "output_url": f"/outputs/{out_path.name}",
         "parent_id": parent_id,
@@ -709,6 +721,7 @@ def start_promote_hq_job(history_id: str, use_seedvr2: bool = True) -> str:
             height=1024,
             seed=int(item["seed"]),
             input_image=item.get("input_image") or "",
+            image_strength=float(item.get("image_strength") or 0.75),
             parent_id=item["id"],
             use_seedvr2_hq=use_seedvr2,
         )

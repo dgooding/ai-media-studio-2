@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AI Media Studio · 100% Local MLX</title>
-  <link rel="stylesheet" href="/styles.css?v=5" />
+  <link rel="stylesheet" href="/styles.css?v=8" />
 </head>
 <body class="mode-simple">
   <header class="topbar">
@@ -65,6 +65,7 @@
 
       <div id="simple-hero-actions" class="hero-actions hidden">
         <button id="simple-upgrade-btn" class="btn btn-pill btn-primary">⬆ Upgrade to HD</button>
+        <button id="simple-edit-btn" class="btn btn-pill">✏ Edit This</button>
         <button id="simple-animate-btn" class="btn btn-pill btn-cobalt">▶ Animate This</button>
         <button id="simple-qa-btn" class="btn btn-pill btn-olive">✨ Qwen 4 QA</button>
       </div>
@@ -82,7 +83,7 @@
           </div>
           <div class="pill-group" id="simple-media-group">
             <button class="chip-opt active" data-media="image">🖼 Image</button>
-            <button class="chip-opt" data-media="video">🎬 Video + Audio</button>
+            <button class="chip-opt" data-media="video" title="Video + 48kHz Sync Audio">🎬 Video</button>
             <button class="chip-opt" data-media="i2v">🎞 Animate</button>
           </div>
         </div>
@@ -266,6 +267,7 @@
 
           <div id="img-stage-actions" class="stage-actions hidden">
             <button id="img-promote-btn" class="btn btn-primary">Promote to HQ (Locked Seed)</button>
+            <button id="img-edit-btn" class="btn">✏ Edit This (I2I)</button>
             <button id="img-send-i2v-btn" class="btn btn-cobalt">Send to I2V →</button>
             <button id="img-inspect-btn" class="btn btn-olive">Inspect with Qwen 4 Vision</button>
           </div>
@@ -373,7 +375,7 @@
 
           <div id="vid-stage-frame" class="stage-frame">
             <div class="stage-placeholder">
-              Generate a rapid <strong>512×288 Draft Preview</strong> (distilled 8-step, `--low-ram`), verify motion &amp; 48kHz audio, then click <strong>Promote to HQ</strong>.
+              Generate a rapid <strong>512×288 Draft Preview</strong> (distilled 8-step, <code>--low-ram</code>), verify motion &amp; 48kHz audio, then click <strong>Promote to HQ</strong>.
             </div>
           </div>
 
@@ -485,6 +487,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=5"></script>
+  <script src="/app.js?v=8"></script>
 </body>
 </html>
