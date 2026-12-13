@@ -1285,6 +1285,22 @@ body.mode-enhance {
 .thumb-meta strong { display: block; font-weight: 650; color: var(--ink); }
 .thumb-meta span { font-family: var(--mono); font-size: 10px; color: var(--muted); }
 
+.video-play-pill {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  z-index: 3;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(28, 28, 26, 0.78);
+  color: #FFFFFF;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  pointer-events: none;
+  backdrop-filter: blur(4px);
+}
+
 /* Drag-to-Snap Edge Guide Overlay */
 .drop-guide {
   position: absolute;

@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import shutil
+import subprocess
 import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
 from studio_core.catalog import (
@@ -22,6 +26,7 @@ from studio_core.catalog import (
 from studio_core.config import (
     MODELS_DIR,
     OUTPUTS_DIR,
+    THUMBS_DIR,
     UPLOADS_DIR,
     WEB_DIR,
     check_hf_token,
@@ -54,8 +59,24 @@ from studio_core.runner import (
 
 OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+THUMBS_DIR.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(title="AI Media Studio", version="1.0.0")
+
+
+@app.middleware("http")
+async def _cache_outputs_headers(request: Request, call_next: Any) -> Response:
+    response = await call_next(request)
+    if (
+        request.method == "GET"
+        and request.url.path.startswith("/outputs/")
+        and response.status_code < 400
+        and "cache-control" not in response.headers
+    ):
+        response.headers["Cache-Control"] = "public, max-age=86400"
+    return response
+
+
 app.mount("/outputs", StaticFiles(directory=str(OUTPUTS_DIR)), name="outputs")
 
 
@@ -193,6 +214,70 @@ def serve_css() -> FileResponse:
 @app.get("/app.js")
 def serve_js() -> FileResponse:
     return FileResponse(WEB_DIR / "app.js", media_type="application/javascript")
+
+
+@app.get("/api/thumb/{rel_path:path}")
+def serve_thumbnail(rel_path: str, w: int = Query(default=360, ge=64, le=1600)) -> FileResponse:
+    """Generate and disk-cache fast JPEG thumbnails/posters for large PNGs and videos."""
+    outputs_root = OUTPUTS_DIR.resolve()
+    src = (OUTPUTS_DIR / rel_path).resolve()
+    if outputs_root not in src.parents or not src.is_file():
+        raise HTTPException(status_code=404, detail="Media file not found")
+
+    THUMBS_DIR.mkdir(parents=True, exist_ok=True)
+    stat = src.stat()
+    key = hashlib.sha1(f"{rel_path}:{stat.st_mtime_ns}:{w}".encode("utf-8")).hexdigest()[:16]
+    thumb_path = THUMBS_DIR / f"{src.stem}_{key}.jpg"
+
+    if not thumb_path.is_file():
+        tmp_path = THUMBS_DIR / f".tmp_{src.stem}_{key}_{uuid.uuid4().hex[:6]}.jpg"
+        try:
+            if src.suffix.lower() in {".mp4", ".mov", ".webm", ".mkv"}:
+                ffmpeg_bin = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
+                vf = f"scale='min(iw,{w})':-2"
+                res = subprocess.run(
+                    [
+                        ffmpeg_bin,
+                        "-y",
+                        "-ss",
+                        "0.1",
+                        "-i",
+                        str(src),
+                        "-frames:v",
+                        "1",
+                        "-vf",
+                        vf,
+                        "-q:v",
+                        "4",
+                        str(tmp_path),
+                    ],
+                    capture_output=True,
+                    timeout=15,
+                )
+                if res.returncode != 0 or not tmp_path.is_file():
+                    # Retry at frame 0 if seek failed
+                    subprocess.run(
+                        [ffmpeg_bin, "-y", "-i", str(src), "-frames:v", "1", "-vf", vf, "-q:v", "4", str(tmp_path)],
+                        capture_output=True,
+                        timeout=15,
+                        check=True,
+                    )
+            else:
+                with Image.open(src) as im:
+                    rgb = ImageOps.exif_transpose(im).convert("RGB")
+                    rgb.thumbnail((w, w), Image.Resampling.LANCZOS)
+                    q = 86 if w >= 1000 else 80
+                    rgb.save(tmp_path, format="JPEG", quality=q, optimize=True)
+            tmp_path.replace(thumb_path)
+        except Exception as exc:
+            tmp_path.unlink(missing_ok=True)
+            raise HTTPException(status_code=500, detail=f"Thumbnail generation failed: {exc}") from exc
+
+    return FileResponse(
+        thumb_path,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
 
 
 @app.get("/api/status")

@@ -17,6 +17,7 @@ STUDIO_HOME = Path(os.environ.get("AI_MEDIA_STUDIO_HOME", Path(__file__).resolve
 MODELS_DIR = STUDIO_HOME / "models"
 OUTPUTS_DIR = STUDIO_HOME / "outputs"
 UPLOADS_DIR = OUTPUTS_DIR / "uploads"
+THUMBS_DIR = OUTPUTS_DIR / ".thumbs"
 WEB_DIR = STUDIO_HOME / "web"
 
 CONFIG_PATH = STUDIO_HOME / "config.json"

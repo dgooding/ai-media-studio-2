@@ -25,6 +25,7 @@ from .config import (
     OUTPUTS_DIR,
     STUDIO_HOME,
     STUDIO_PYTHON,
+    THUMBS_DIR,
     get_machine_info,
     get_memory_telemetry,
     load_config,
@@ -127,10 +128,19 @@ def delete_history_item(history_id: str) -> dict[str, Any]:
             and Path(x["output_path"]).expanduser().resolve() == p
             for x in remaining
         )
-        if outputs_root in p.parents and p not in protected and p.is_file() and not still_referenced:
+        if (
+            outputs_root in p.parents
+            and THUMBS_DIR.resolve() not in p.parents
+            and p not in protected
+            and p.is_file()
+            and not still_referenced
+        ):
             bytes_freed = p.stat().st_size
             p.unlink(missing_ok=True)
             deleted_file = str(p)
+            if THUMBS_DIR.is_dir():
+                for tfile in THUMBS_DIR.glob(f"{p.stem}_*.jpg"):
+                    tfile.unlink(missing_ok=True)
 
     return {
         "deleted": True,

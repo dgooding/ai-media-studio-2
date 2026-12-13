@@ -57,6 +57,8 @@ const state = {
   enhanceCompareView: 'split',
   enhanceSplitPct: 50,
   enhanceResultItem: null,
+  activeTab: 'image',
+  statusInFlight: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -88,6 +90,22 @@ function formatSizeMb(item) {
   return `${mb >= 10 ? mb.toFixed(1) : mb.toFixed(2)} MB`;
 }
 
+function thumbUrl(outputUrl, w = 360) {
+  if (!outputUrl) return '';
+  if (outputUrl.startsWith('/outputs/')) {
+    return `/api/thumb/${outputUrl.slice('/outputs/'.length)}?w=${w}`;
+  }
+  return outputUrl;
+}
+
+function stageImgUrl(item) {
+  if (!item?.output_url) return '';
+  if ((Number(item.file_size_mb) || 0) > 2.5 || Math.max(item.width || 0, item.height || 0) > 1600) {
+    return thumbUrl(item.output_url, 1600);
+  }
+  return item.output_url;
+}
+
 function setDockPos(pos) {
   const valid = ['left', 'right', 'top', 'bottom'].includes(pos) ? pos : 'left';
   state.dockPos = valid;
@@ -109,6 +127,9 @@ function setViewMode(mode) {
   $('view-mode-simple')?.classList.toggle('active', valid === 'simple');
   $('view-mode-advanced')?.classList.toggle('active', valid === 'advanced');
   $('view-mode-enhance')?.classList.toggle('active', valid === 'enhance');
+  if (valid === 'simple') renderSimpleFilmstrip();
+  else if (valid === 'enhance') renderEnhanceFilmstrip();
+  else if (valid === 'advanced' && state.activeTab === 'gallery') renderGallery();
 }
 
 function formatOptionLabel(m) {
@@ -319,8 +340,8 @@ function renderSimpleHero(item) {
   }
 
   const mediaTag = item.media_type === 'video'
-    ? `<video src="${item.output_url}?t=${Date.now()}" controls autoplay loop></video>`
-    : `<img src="${item.output_url}?t=${Date.now()}" alt="Render" />`;
+    ? `<video src="${item.output_url}" controls preload="metadata" loop></video>`
+    : `<img src="${stageImgUrl(item)}" decoding="async" alt="Render" />`;
   const modelName = modelById(item.model)?.name || item.model;
   const qLabel = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height}`;
 
@@ -355,6 +376,8 @@ function renderSimpleHero(item) {
 
 function renderSimpleFilmstrip() {
   const strip = $('simple-filmstrip');
+  if (!strip) return;
+  if (state.viewMode !== 'simple') return;
   if (!state.history.length) {
     strip.classList.add('hidden');
     strip.innerHTML = '';
@@ -364,9 +387,7 @@ function renderSimpleFilmstrip() {
   const recent = state.history.slice(0, 14);
   strip.innerHTML = `<span class="filmstrip-label">Recent</span>` + recent.map((item) => {
     const active = state.simpleHeroItem?.id === item.id ? 'active' : '';
-    const thumb = item.media_type === 'video'
-      ? `<video src="${item.output_url}" muted preload="metadata"></video>`
-      : `<img src="${item.output_url}" alt="Thumb" />`;
+    const thumb = `<img src="${thumbUrl(item.output_url, 240)}" loading="lazy" decoding="async" alt="Thumb" />`;
     const shortTitle = (item.prompt || 'Render').replace(/^["']/, '').slice(0, 18);
     const sz = formatSizeMb(item);
     return `
@@ -748,15 +769,16 @@ async function runHfDiscovery(preset, query) {
 
 function renderGallery() {
   const grid = $('gallery-grid');
+  if (!grid) return;
+  if (state.viewMode !== 'advanced' || state.activeTab !== 'gallery') return;
   if (!state.history.length) {
     grid.innerHTML = `<div style="color:var(--muted);font-size:13px;">No renders saved yet. Generate a Draft Preview to populate your local gallery.</div>`;
     return;
   }
   grid.innerHTML = state.history.map((item) => {
     const sz = formatSizeMb(item);
-    const media = item.media_type === 'video'
-      ? `<video src="${item.output_url}" controls muted loop preload="metadata"></video>`
-      : `<img src="${item.output_url}" alt="Render" />`;
+    const isVid = item.media_type === 'video';
+    const media = `<img src="${thumbUrl(item.output_url, 480)}" loading="lazy" decoding="async" alt="Render" />${isVid ? `<span class="video-play-pill">▶ Video</span>` : ''}`;
     return `
       <div class="gallery-item">
         <div class="gallery-thumb" onclick="openLightboxById('${item.id}')">
@@ -804,6 +826,8 @@ async function refreshHistory() {
 }
 
 async function refreshStatus() {
+  if (state.statusInFlight) return;
+  state.statusInFlight = true;
   try {
     const data = await api('/api/status');
     state.status = data;
@@ -860,6 +884,8 @@ async function refreshStatus() {
     updateSimpleRoutingSummary();
   } catch (err) {
     console.error(err);
+  } finally {
+    state.statusInFlight = false;
   }
 }
 
@@ -940,7 +966,7 @@ function renderImageResult(item) {
   state.lastImgItem = item;
   const sz = formatSizeMb(item);
   $('img-stage-meta').textContent = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height}${sz ? ` · ${sz}` : ''} · seed ${item.seed}`;
-  $('img-stage-frame').innerHTML = `<img src="${item.output_url}?t=${Date.now()}" alt="Generated image" /><span class="expand-hint">⤢ Click to Scale</span>`;
+  $('img-stage-frame').innerHTML = `<img src="${stageImgUrl(item)}" decoding="async" alt="Generated image" /><span class="expand-hint">⤢ Click to Scale</span>`;
   const imgEl = $('img-stage-frame').querySelector('img');
   if (imgEl) imgEl.onclick = () => openLightbox(item);
   $('img-stage-actions').classList.remove('hidden');
@@ -957,11 +983,11 @@ function renderLightboxMedia() {
   stage.classList.toggle('fit', isFit);
   stage.classList.toggle('zoomed', !isFit);
 
-  const src = `${item.output_url}?t=${Date.now()}`;
   if (item.media_type === 'video') {
-    stage.innerHTML = `<video src="${src}" controls autoplay loop></video>`;
+    stage.innerHTML = `<video src="${item.output_url}" controls autoplay loop></video>`;
   } else {
-    stage.innerHTML = `<img src="${src}" alt="Scalable preview" />`;
+    const imgSrc = isFit ? stageImgUrl(item) : item.output_url;
+    stage.innerHTML = `<img src="${imgSrc}" decoding="async" alt="Scalable preview" />`;
     const imgEl = stage.querySelector('img');
     if (imgEl) {
       if (!isFit) {
@@ -1149,7 +1175,7 @@ function renderVideoResult(item) {
   state.lastVidItem = item;
   const sz = formatSizeMb(item);
   $('vid-stage-meta').textContent = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height} · ${item.frames}f · ${item.sync_audio ? '48kHz Audio' : 'Silent'}${sz ? ` · ${sz}` : ''} · seed ${item.seed}`;
-  $('vid-stage-frame').innerHTML = `<video src="${item.output_url}?t=${Date.now()}" controls autoplay loop></video>`;
+  $('vid-stage-frame').innerHTML = `<video src="${item.output_url}" controls preload="metadata" loop></video>`;
   $('vid-stage-actions').classList.remove('hidden');
   $('vid-promote-btn').classList.toggle('hidden', !item.draft_preview);
   $('vid-qwen-box').classList.add('hidden');
@@ -1305,8 +1331,10 @@ function setupDropzone(dropEl, fileInputEl, onUploaded) {
 }
 
 function switchTab(name) {
+  state.activeTab = name;
   document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
   document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${name}`));
+  if (name === 'gallery') renderGallery();
 }
 
 /* ---------- PHOTO ENHANCE 10,000X WORKSPACE ---------- */
@@ -1369,7 +1397,7 @@ function setEnhanceSource(path, url, name = 'photo.png', meta = '') {
   if (state.enhanceSourceUrl) {
     card?.classList.remove('hidden');
     drop?.classList.add('hidden');
-    if ($('enhance-source-thumb')) $('enhance-source-thumb').src = state.enhanceSourceUrl;
+    if ($('enhance-source-thumb')) $('enhance-source-thumb').src = thumbUrl(state.enhanceSourceUrl, 240);
     if ($('enhance-source-name')) $('enhance-source-name').textContent = state.enhanceSourceName;
     if ($('enhance-source-meta')) $('enhance-source-meta').textContent = state.enhanceSourceMeta || 'Loaded from studio';
   } else {
@@ -1430,7 +1458,7 @@ function renderEnhanceResult(item) {
       : 'Source photo';
     $('enhance-source-card')?.classList.remove('hidden');
     $('enhance-dropzone')?.classList.add('hidden');
-    if ($('enhance-source-thumb')) $('enhance-source-thumb').src = state.enhanceSourceUrl;
+    if ($('enhance-source-thumb')) $('enhance-source-thumb').src = thumbUrl(state.enhanceSourceUrl, 240);
     if ($('enhance-source-name')) $('enhance-source-name').textContent = state.enhanceSourceName;
     if ($('enhance-source-meta')) $('enhance-source-meta').textContent = state.enhanceSourceMeta;
   }
@@ -1447,8 +1475,11 @@ function renderEnhanceStage() {
   if (!frame) return;
 
   const item = state.enhanceResultItem;
-  const beforeUrl = item?.source_url || state.enhanceSourceUrl;
-  const afterUrl = item?.output_url || '';
+  const rawBefore = item?.source_url || state.enhanceSourceUrl;
+  const beforeUrl = rawBefore && rawBefore.startsWith('/outputs/') && Math.max(item?.source_width || 0, item?.source_height || 0) > 1600
+    ? thumbUrl(rawBefore, 1600)
+    : rawBefore;
+  const afterUrl = item ? stageImgUrl(item) : '';
 
   if (dlBtn) {
     if (item?.output_url) {
@@ -1523,6 +1554,7 @@ function renderEnhanceStage() {
 function renderEnhanceFilmstrip() {
   const strip = $('enhance-filmstrip');
   if (!strip) return;
+  if (state.viewMode !== 'enhance') return;
   const photos = state.history.filter((x) => x.media_type === 'image').slice(0, 14);
   if (!photos.length) {
     strip.classList.add('hidden');
@@ -1537,7 +1569,7 @@ function renderEnhanceFilmstrip() {
     const tag = item.mode === 'enhance' ? '✦ ' : '';
     return `
       <div class="thumb-btn ${isActive ? 'active' : ''}" role="button" tabindex="0" onclick="selectEnhanceHistory('${item.id}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();selectEnhanceHistory('${item.id}');}">
-        <img src="${item.output_url}" alt="Photo" />
+        <img src="${thumbUrl(item.output_url, 240)}" loading="lazy" decoding="async" alt="Photo" />
         <div class="thumb-meta">
           <strong>${tag}${_escHtml(shortTitle)}…</strong>
           <span>${item.width}×${item.height}${sz ? ` · ${sz}` : ''}</span>
@@ -2379,5 +2411,10 @@ function initTopbarSizing() {
   initEvents();
   await Promise.all([refreshStatus(), refreshModels(), refreshPresets()]);
   await refreshHistory();
-  setInterval(refreshStatus, 4000);
+  setInterval(() => {
+    if (!document.hidden) refreshStatus();
+  }, 4000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refreshStatus();
+  });
 })();

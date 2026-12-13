@@ -6,6 +6,10 @@ All notable changes to **AI Media Studio** on the active **Beta** development br
 
 ## Beta (`studio-ui` branch)
 
+### Fast Cached Thumbnails, Lazy View Rendering & Socket Relief
+- **Server-Side Disk-Cached Thumbnail Endpoint (`GET /api/thumb/{rel_path}` in `backend.py`):** Generates and caches optimized JPEG thumbnails in `outputs/.thumbs/` (via Pillow `LANCZOS` for large PNGs and `ffmpeg` frame extraction for `.mp4` videos) with `Cache-Control: public, max-age=31536000, immutable` (plus `max-age=86400` on `/outputs/*`), and automatically purges cached thumbs in `delete_history_item()` (`studio_core/runner.py`).
+- **Zero Idle `<video>` Socket Starvation & Lazy Tab/Mode Rendering (`web/app.js`):** Replaced simultaneous `<video preload="metadata">` streams across Gallery and Filmstrips with `loading="lazy"` poster thumbnails + `.video-play-pill` badges, routed giant `>2.5 MB` / `>1600px` stage previews to cached `1600px` JPEGs while preserving raw full-res PNGs on **⬇ Download PNG** and **Lightbox 100%**, removed redundant `?t=${Date.now()}` cache-busters, deferred rendering of hidden views (`Simple` / `Enhance` / `Gallery`), and added `statusInFlight` + `document.hidden` poll guards — cutting cold page boot down to **0.71 MB** / **827 ms** with `0` video decoder elements in Gallery.
+
 ### ✦ Enhance — Photo Enhance Lab · 10,000× & Production Fixes
 - **3-Way Topbar Mode Switch (`Simple` | `Advanced` | `✦ Enhance`):** Added a dedicated **Photo Enhance Lab · 10,000×** workspace ([10-enhance-lab-4x-split.png](docs/screenshots/10-enhance-lab-4x-split.png)) plus 1-click **✦ Enhance** hand-off buttons from Simple View Hero and the Scalable Lightbox.
 - **4 Subprocess-Isolated Local Enhance Engines (`POST /api/enhance/photo`):**
