@@ -1071,6 +1071,12 @@ def build_video_job_args(
     resolved_seed = _resolve_seed(seed)
     fps = 24
 
+    # Uncensored-by-default LoRA for models that only have an unfiltered adapter
+    # (e.g. Wan 2.2 I2V A14B + its General NSFW LoRA). Explicit lora always wins.
+    if not lora.strip() and entry and entry.get("default_lora"):
+        lora = str(entry["default_lora"])
+        lora_scale = float(entry.get("default_lora_scale", lora_scale) or lora_scale)
+
     if frames <= 0:
         raw_frames = 49 if draft_preview else max(49, round(float(duration_sec) * fps) + 1)
     else:
@@ -1114,7 +1120,10 @@ def build_video_job_args(
             "--seed",
             str(resolved_seed),
         ]
-        if draft_preview:
+        # Packs like 10eros ship only the distilled (DMD-baked) transformer, so the
+        # dev-transformer --two-stages-hq pipeline is unavailable even for HQ renders.
+        distilled_only = bool(entry and (entry.get("distilled_only") or "10eros" in model.lower()))
+        if draft_preview or distilled_only:
             cmd.append("--distilled")
         else:
             cmd.append("--two-stages-hq")
@@ -1122,6 +1131,19 @@ def build_video_job_args(
             cmd.append("--low-ram")
         if not sync_audio:
             cmd.append("--no-audio")
+        # Offline lock can't resolve a HF repo id without refs/main; point the CLI
+        # at the cached Gemma text-encoder snapshot directly when present.
+        from .catalog import _hf_cache_dir_for_repo
+
+        gemma_snaps = _hf_cache_dir_for_repo("mlx-community/gemma-3-12b-it-4bit") / "snapshots"
+        if gemma_snaps.is_dir():
+            local_snaps = sorted(
+                (p for p in gemma_snaps.iterdir() if p.is_dir()),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            if local_snaps:
+                cmd.extend(["--gemma", str(local_snaps[0])])
         if image_path:
             img_resolved = str(Path(image_path).expanduser().resolve())
             cmd.extend(["--image", img_resolved, "0", str(round(float(strength), 3)), "auto"])

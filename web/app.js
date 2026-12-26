@@ -29,7 +29,7 @@ const state = {
   simpleMedia: ['image', 'video', 'i2v'].includes(localStorage.getItem('studio_simple_media'))
     ? localStorage.getItem('studio_simple_media')
     : 'image',
-  simpleStyle: 'standard',
+  simpleStyle: 'unfiltered',
   simpleDraft: true,
   simpleFrames: Math.min(361, Math.max(25, Number(localStorage.getItem('studio_simple_frames')) || 49)),
   simpleEnhance: true,
@@ -207,14 +207,25 @@ function populateSelectors() {
   vidUnfSel.innerHTML = `<option value="">None (Use Base Video Model)</option>` +
     unfVidModels.map((m) => `<option value="${m.id}">${formatOptionLabel(m)}</option>`).join('');
 
+  // Default to the uncensored same-family checkpoints when available.
+  const defaultImgUnf =
+    unfImgModels.find((m) => m.downloaded && m.id === 'mlx-community/Z-Image-Turbo-bf16') ||
+    unfImgModels.find((m) => m.downloaded);
+  const defaultVidUnf =
+    unfVidModels.find((m) => m.downloaded && m.id === 'MLXBits/ltx-2.3-10eros-v1.3-dmd-mlx-q4') ||
+    unfVidModels.find((m) => m.downloaded && m.family === 'ltx-2.3') ||
+    unfVidModels.find((m) => m.downloaded);
+
   if (prevImgBase && imgModels.some((m) => m.id === prevImgBase)) imgBaseSel.value = prevImgBase;
   if (prevImgUnf && unfImgModels.some((m) => m.id === prevImgUnf)) imgUnfSel.value = prevImgUnf;
+  else if (defaultImgUnf) imgUnfSel.value = defaultImgUnf.id;
   if (prevVidBase && vidModels.some((m) => m.id === prevVidBase)) {
     vidBaseSel.value = prevVidBase;
   } else if (state.status?.config?.ltx_default_quant === 'q4') {
     vidBaseSel.value = 'dgrauet/ltx-2.3-mlx-q4';
   }
   if (prevVidUnf && unfVidModels.some((m) => m.id === prevVidUnf)) vidUnfSel.value = prevVidUnf;
+  else if (defaultVidUnf) vidUnfSel.value = defaultVidUnf.id;
 
   refreshImageSelectionMeta();
   refreshVideoSelectionMeta();
@@ -1831,6 +1842,9 @@ function initEvents() {
   });
 
   document.querySelectorAll('#simple-style-group .chip-opt').forEach((btn) => {
+    const isActive = btn.dataset.style === state.simpleStyle;
+    btn.classList.toggle('active', isActive && state.simpleStyle !== 'unfiltered');
+    btn.classList.toggle('active-unfiltered', isActive && state.simpleStyle === 'unfiltered');
     btn.addEventListener('click', () => {
       document.querySelectorAll('#simple-style-group .chip-opt').forEach((b) => b.classList.remove('active', 'active-unfiltered'));
       state.simpleStyle = btn.dataset.style;

@@ -189,6 +189,7 @@ DEFAULT_CATALOG: list[dict[str, Any]] = [
         "est_ram_gb": 15,
         "filename": None,
         "description": "Unfiltered LTX-2.3 v1.5 DMD hybrid int8 pack with synchronized 48kHz audio & --low-ram streaming.",
+        "distilled_only": True,
         "default_steps_draft": 8,
         "default_steps_hq": 15,
     },
@@ -210,6 +211,7 @@ DEFAULT_CATALOG: list[dict[str, Any]] = [
         "est_ram_gb": 10,
         "filename": None,
         "description": "Ultra-lean unfiltered LTX-2.3 v1.3 DMD int4 pack (~10GB peak) with 48kHz audio sync.",
+        "distilled_only": True,
         "default_steps_draft": 8,
         "default_steps_hq": 15,
     },
@@ -231,6 +233,7 @@ DEFAULT_CATALOG: list[dict[str, Any]] = [
         "est_ram_gb": 15,
         "filename": None,
         "description": "Unfiltered LTX-2.3 v1.3 DMD int8 pack with full 48kHz audio synthesis.",
+        "distilled_only": True,
         "default_steps_draft": 8,
         "default_steps_hq": 15,
     },
@@ -316,6 +319,8 @@ DEFAULT_CATALOG: list[dict[str, Any]] = [
         "est_ram_gb": 26,
         "filename": None,
         "description": "Wan 2.2 A14B 8-bit specialized high-detail Image-to-Video model.",
+        "default_lora": "lopi999/Wan2.2-I2V_General-NSFW-LoRA",
+        "default_lora_scale": 0.8,
         "default_steps_draft": 10,
         "default_steps_hq": 25,
     },
@@ -974,7 +979,7 @@ def load_catalog() -> list[dict[str, Any]]:
         if eid in defaults_by_id and not entry.get("custom"):
             # Backfill newly introduced metadata (est_ram_gb, unfiltered, description updates)
             updated = {**defaults_by_id[eid], **entry}
-            for k in ("est_ram_gb", "unfiltered", "category", "role", "supports_audio", "base_model", "quantize", "description", "default_guidance"):
+            for k in ("est_ram_gb", "unfiltered", "category", "role", "supports_audio", "base_model", "quantize", "description", "default_guidance", "distilled_only", "default_lora", "default_lora_scale"):
                 if k in defaults_by_id[eid] and (k not in entry or entry.get(k) != defaults_by_id[eid].get(k)):
                     updated[k] = defaults_by_id[eid][k]
                     changed = True
@@ -1163,6 +1168,16 @@ def _inspect_repo_cache(repo_id: str, is_lora: bool = False, preferred_file: str
     candidates: list[Path] = []
 
     hf_repo_dir = _hf_cache_dir_for_repo(repo_id)
+    blobs_dir = hf_repo_dir / "blobs"
+    if blobs_dir.is_dir() and any(blobs_dir.glob("*.incomplete")):
+        # Download in progress/aborted: never advertise a partial snapshot as ready.
+        return {
+            "downloaded": False,
+            "disk_size_bytes": 0,
+            "disk_size_human": "0 B",
+            "local_path": None,
+            "lora_file_path": None,
+        }
     snapshots_dir = hf_repo_dir / "snapshots"
     if snapshots_dir.is_dir():
         snaps = sorted(
@@ -1250,7 +1265,7 @@ def _infer_repo_metadata(repo_id: str, snap_dir: Path | None = None) -> dict[str
 
     if is_ltx and not ("lora" in low and "dmd" not in low and "mlx" not in low):
         family = "ltx-2.5" if ("2.5" in low or "duration_head.safetensors" in snap_files) else "ltx-2.3"
-        return {
+        meta: dict[str, Any] = {
             "engine": "ltx-2-mlx",
             "category": "unfiltered_video" if unfiltered else "video_audio",
             "role": "checkpoint",
@@ -1262,6 +1277,10 @@ def _infer_repo_metadata(repo_id: str, snap_dir: Path | None = None) -> dict[str
             "supports_audio": True,
             "unfiltered": unfiltered,
         }
+        # 10eros / unfiltered LTX packs carry only the distilled transformer (no dev weights).
+        if unfiltered and family == "ltx-2.3":
+            meta["distilled_only"] = True
+        return meta
 
     if is_lora or ("lora" in low and "ltx" in low and "mlx" not in low):
         if "ltx-2.5" in low or "ltx2.5" in low:

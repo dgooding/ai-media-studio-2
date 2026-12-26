@@ -123,7 +123,9 @@
     "filename": null,
     "description": "Wan 2.2 A14B 8-bit specialized high-detail Image-to-Video model.",
     "default_steps_draft": 10,
-    "default_steps_hq": 25
+    "default_steps_hq": 25,
+    "default_lora": "lopi999/Wan2.2-I2V_General-NSFW-LoRA",
+    "default_lora_scale": 0.8
   },
   {
     "id": "AbstractFramework/wan2.2-t2v-a14b-diffusers-8bit",
@@ -546,7 +548,8 @@
     "filename": null,
     "description": "Unfiltered LTX-2.3 v1.5 DMD hybrid int8 pack with synchronized 48kHz audio & --low-ram streaming.",
     "default_steps_draft": 8,
-    "default_steps_hq": 15
+    "default_steps_hq": 15,
+    "distilled_only": true
   },
   {
     "id": "MLXBits/ltx-2.3-10eros-v1.3-dmd-mlx-q4",
@@ -567,7 +570,8 @@
     "filename": null,
     "description": "Ultra-lean unfiltered LTX-2.3 v1.3 DMD int4 pack (~10GB peak) with 48kHz audio sync.",
     "default_steps_draft": 8,
-    "default_steps_hq": 15
+    "default_steps_hq": 15,
+    "distilled_only": true
   },
   {
     "id": "MLXBits/ltx-2.3-10eros-v1.3-dmd-mlx-q8",
@@ -588,7 +592,8 @@
     "filename": null,
     "description": "Unfiltered LTX-2.3 v1.3 DMD int8 pack with full 48kHz audio synthesis.",
     "default_steps_draft": 8,
-    "default_steps_hq": 15
+    "default_steps_hq": 15,
+    "distilled_only": true
   },
   {
     "id": "AbstractFramework/bernini-r-1.3B-diffusers-bf16",
