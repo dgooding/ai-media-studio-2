@@ -142,6 +142,8 @@ class ImageGenReq(BaseModel):
     seed: int = -1
     input_image: str = ""
     image_strength: float = Field(default=0.75, ge=0.05, le=1.0)
+    guidance: float = Field(default=0.0, ge=0.0, le=10.0)
+    mlx_low_ram: bool | None = None
     use_seedvr2_hq: bool = True
 
 
@@ -517,6 +519,8 @@ def api_generate_image(req: ImageGenReq) -> dict[str, Any]:
             seed=req.seed,
             input_image=input_img,
             image_strength=req.image_strength,
+            guidance=req.guidance,
+            mlx_low_ram=req.mlx_low_ram,
             use_seedvr2_hq=req.use_seedvr2_hq,
         )
         return {"job_id": job_id}

@@ -892,5 +892,27 @@
     "description": "Apache-2.0 4-step unfiltered photorealistic FLUX.1 schnell variant (mflux-generate 8-bit).",
     "default_steps_draft": 4,
     "default_steps_hq": 6
+  },
+  {
+    "id": "shyseven/Wan2.2-I2V_General-NSFW-LoRA",
+    "repo_id": "shyseven/Wan2.2-I2V_General-NSFW-LoRA",
+    "name": "Wan2.2-I2V_General-NSFW-LoRA",
+    "engine": "mlx-gen",
+    "category": "lora",
+    "role": "lora",
+    "family": "wan2.2",
+    "supports_t2i": false,
+    "supports_i2i": false,
+    "supports_t2v": true,
+    "supports_i2v": true,
+    "supports_audio": false,
+    "gated": false,
+    "unfiltered": true,
+    "est_ram_gb": 1,
+    "filename": null,
+    "description": "HF Hub (746 downloads) \u00b7 wan2.2 \u00b7 lora",
+    "default_steps_draft": 8,
+    "default_steps_hq": 15,
+    "custom": true
   }
 ]

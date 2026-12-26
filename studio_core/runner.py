@@ -191,6 +191,33 @@ def _resolve_lora_arg(lora_id: str) -> tuple[str, dict[str, Any] | None]:
     return lora_id, None
 
 
+def _wan_lora_args(lora_id: str, lora_scale: float, model_arg: str) -> list[str]:
+    """Build --lora-* args; Wan A14B needs one file per noise expert plus roles."""
+    lora_arg, lora_entry = _resolve_lora_arg(lora_id)
+    scale = str(round(float(lora_scale), 3))
+    if "a14b" not in model_arg.lower():
+        return ["--lora-paths", lora_arg, "--lora-scales", scale, "--lora-target-roles", "transformer"]
+
+    lora_dir = Path(lora_entry["local_path"]) if lora_entry and lora_entry.get("local_path") else None
+    files = sorted(lora_dir.glob("*.safetensors")) if lora_dir and lora_dir.is_dir() else []
+
+    def pick(markers: tuple[str, ...]) -> str | None:
+        for f in files:
+            if any(m in f.name.lower() for m in markers):
+                return str(f)
+        return None
+
+    high, low = pick(("-h-", "_h-", "-high", "_high")), pick(("-l-", "_l-", "-low", "_low"))
+    if high and low:
+        return [
+            "--lora-paths", high, low,
+            "--lora-scales", scale, scale,
+            "--lora-target-roles", "high_noise_transformer", "low_noise_transformer",
+        ]
+    # shortcut: single-file A14B LoRA is assumed high-noise; add a role field to the catalog if that is wrong
+    return ["--lora-paths", lora_arg, "--lora-scales", scale, "--lora-target-roles", "high_noise_transformer"]
+
+
 def _parse_eta_seconds(eta_str: str | None) -> float | None:
     """Parse tqdm ETA strings like '01:23' or '1:02:05' into seconds."""
     if not eta_str:
@@ -854,6 +881,8 @@ def build_image_job_args(
     image_strength: float = 0.75,
     parent_id: str | None = None,
     use_seedvr2_hq: bool = False,
+    guidance: float = 0.0,
+    mlx_low_ram: bool | None = None,
 ) -> tuple[list[str], dict[str, Any]]:
     """Build exact verified mlxgen CLI command for T2I / I2I."""
     cfg = load_config()
@@ -908,7 +937,9 @@ def build_image_job_args(
     if entry and entry.get("quantize"):
         cmd.extend(["--quantize", str(entry["quantize"])])
 
-    if cfg.get("mlx_low_ram", True):
+    # Per-request override: i2i posterior-sampled VAE encode crashes with tiled encoding.
+    low_ram = cfg.get("mlx_low_ram", True) if mlx_low_ram is None else mlx_low_ram
+    if low_ram:
         cmd.append("--low-ram")
     cache_gb = int(cfg.get("mlx_cache_limit_gb", 4))
     if cache_gb > 0:
@@ -945,6 +976,10 @@ def build_image_job_args(
         lora_arg, _ = _resolve_lora_arg(lora.strip())
         cmd.extend(["--lora-paths", lora_arg, "--lora-scales", str(round(float(lora_scale), 3))])
 
+    # 0 = tool default (3.5 flux / 1.0 z-image); 2.0-2.5 kills waxy skin on FLUX
+    if guidance > 0:
+        cmd.extend(["--guidance", str(round(float(guidance), 2))])
+
     meta = {
         "id": item_id,
         "media_type": "image",
@@ -960,6 +995,7 @@ def build_image_job_args(
         "seed": resolved_seed,
         "input_image": input_image or None,
         "image_strength": strength_val,
+        "guidance": float(guidance) if guidance > 0 else None,
         "output_path": str(out_path),
         "output_url": f"/outputs/{out_path.name}",
         "parent_id": parent_id,
@@ -1080,8 +1116,7 @@ def build_video_job_args(
         if image_path:
             cmd.extend(["--image-path", str(Path(image_path).expanduser().resolve())])
         if lora.strip():
-            lora_arg, _ = _resolve_lora_arg(lora.strip())
-            cmd.extend(["--lora-paths", lora_arg, "--lora-scales", str(round(float(lora_scale), 3))])
+            cmd.extend(_wan_lora_args(lora.strip(), float(lora_scale), model_arg))
         actual_audio = False
 
     meta = {
@@ -1242,6 +1277,7 @@ def start_promote_hq_job(history_id: str, use_seedvr2: bool = True) -> str:
             image_strength=float(item.get("image_strength") or 0.75),
             parent_id=item["id"],
             use_seedvr2_hq=use_seedvr2,
+            guidance=float(item.get("guidance") or 0.0),
         )
     return start_video_job(
         prompt=item["prompt"],
