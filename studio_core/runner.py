@@ -46,6 +46,40 @@ def _snap_ltx_frames(frames: int) -> int:
     return 8 * k + 1
 
 
+def _read_image_dims(image_path: str) -> tuple[int, int]:
+    """Best-effort keyframe dimensions for I2V aspect matching."""
+    if not image_path:
+        return 0, 0
+    try:
+        from PIL import Image
+
+        raw = image_path.strip()
+        if raw.startswith("/outputs/"):
+            path = OUTPUTS_DIR / raw[len("/outputs/") :]
+        else:
+            path = Path(raw)
+        with Image.open(path.expanduser()) as im:
+            return int(im.width), int(im.height)
+    except Exception:
+        return 0, 0
+
+
+def _aspect_video_dims(src_w: int, src_h: int, draft_preview: bool) -> tuple[int, int]:
+    """Match an I2V keyframe's aspect ratio: short edge ~288 draft / ~704 HQ, long edge capped 512 / 1280."""
+    short_edge = 288 if draft_preview else 704
+    long_cap = 512 if draft_preview else 1280
+    if src_w <= 0 or src_h <= 0:
+        return (512, 288) if draft_preview else (1280, 704)
+    ratio = float(max(src_w, src_h)) / float(max(1, min(src_w, src_h)))
+    long_edge = min(float(long_cap), float(short_edge) * ratio)
+    if long_edge >= 0.95 * long_cap:
+        long_edge = float(long_cap)
+    short = max(1, int(round(long_edge / ratio)))
+    long_side = max(short, int(round(long_edge)))
+    w, h = (long_side, short) if src_w >= src_h else (short, long_side)
+    return _snap_div32(w, minimum=256), _snap_div32(h, minimum=256)
+
+
 def _resolve_seed(seed: int | None) -> int:
     if seed is None or int(seed) < 0:
         return random.randint(1, 2_147_483_647)
@@ -1044,7 +1078,11 @@ def build_video_job_args(
     snapped_frames = _snap_ltx_frames(raw_frames)
 
     if width <= 0 or height <= 0:
-        w, h = (512, 288) if draft_preview else (1280, 704)
+        if image_path:
+            iw, ih = _read_image_dims(image_path)
+            w, h = _aspect_video_dims(iw, ih, draft_preview)
+        else:
+            w, h = (512, 288) if draft_preview else (1280, 704)
     else:
         w, h = _snap_div32(width), _snap_div32(height)
 
@@ -1220,7 +1258,7 @@ def start_image_job(**kwargs: Any) -> str:
             two_stage = bool(not meta["draft_preview"] and meta.get("engine") == "ltx-2-mlx")
             JOB_MANAGER._run_subprocess(job_id, cmd, allow_network=False, post_hook=_after, two_stage=two_stage)
         finally:
-            if offload_res.get("offloaded"):
+            if offload_res.get("offloaded") or offload_res.get("needs_restore"):
                 JOB_MANAGER._emit(job_id, "log", {"line": "[AUTO-RAM] Restoring local oMLX Qwen 4 in background…"})
                 schedule_omlx_restore(offload_res.get("method"))
 
@@ -1260,7 +1298,7 @@ def start_video_job(**kwargs: Any) -> str:
             two_stage = bool(not meta["draft_preview"] and meta.get("engine") == "ltx-2-mlx")
             JOB_MANAGER._run_subprocess(job_id, cmd, allow_network=False, post_hook=_after, two_stage=two_stage)
         finally:
-            if offload_res.get("offloaded"):
+            if offload_res.get("offloaded") or offload_res.get("needs_restore"):
                 JOB_MANAGER._emit(job_id, "log", {"line": "[AUTO-RAM] Restoring local oMLX Qwen 4 in background…"})
                 schedule_omlx_restore(offload_res.get("method"))
 
@@ -1297,12 +1335,10 @@ def start_promote_hq_job(history_id: str, use_seedvr2: bool = True) -> str:
             mlx_low_ram=item.get("mlx_low_ram"),
         )
     # Preserve the draft's aspect ratio and frame count (duration) when promoting video,
-    # scaling the long edge up to 1280px instead of forcing 16:9 1280x704 / 97 frames.
+    # matching the same aspect helper used for I2V drafts (caps square drafts at 704x704).
     orig_w = int(item.get("width") or 512)
     orig_h = int(item.get("height") or 288)
-    scale_up = max(1.0, 1280.0 / float(max(orig_w, orig_h, 1)))
-    hq_w = _snap_div32(int(round(orig_w * scale_up)), minimum=256)
-    hq_h = _snap_div32(int(round(orig_h * scale_up)), minimum=256)
+    hq_w, hq_h = _aspect_video_dims(orig_w, orig_h, draft_preview=False)
     draft_frames = int(item.get("frames") or 49)
     return start_video_job(
         prompt=item["prompt"],
@@ -1707,7 +1743,7 @@ def start_enhance_job(
         finally:
             tmp_neural.unlink(missing_ok=True)
             tmp_metrics.unlink(missing_ok=True)
-            if offload_res.get("offloaded"):
+            if offload_res.get("offloaded") or offload_res.get("needs_restore"):
                 JOB_MANAGER._emit(job_id, "log", {"line": "[AUTO-RAM] Restoring local oMLX Qwen 4 in background…"})
                 schedule_omlx_restore(offload_res.get("method"))
 

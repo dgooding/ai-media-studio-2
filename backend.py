@@ -192,12 +192,16 @@ MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 
 def _resolve_studio_media_path(path_or_url: str) -> Path:
     val = (path_or_url or "").strip()
+    outputs_root = OUTPUTS_DIR.resolve()
     if val.startswith("/outputs/"):
         rel = val[len("/outputs/") :]
-        return (OUTPUTS_DIR / rel).resolve()
+        p = (OUTPUTS_DIR / rel).resolve()
+        if p != outputs_root and outputs_root not in p.parents:
+            raise HTTPException(status_code=400, detail=f"Path outside studio media dirs: {p}")
+        return p
     p = Path(val).expanduser().resolve()
     # Only studio-owned media may be fed to a render or the local VLM.
-    allowed = (OUTPUTS_DIR.resolve(), MODELS_DIR.resolve())
+    allowed = (outputs_root, MODELS_DIR.resolve())
     if not any(p == root or root in p.parents for root in allowed):
         raise HTTPException(status_code=400, detail=f"Path outside studio media dirs: {p}")
     return p

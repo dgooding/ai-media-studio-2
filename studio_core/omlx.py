@@ -63,18 +63,21 @@ _restore_lock = threading.Lock()
 _restore_timer: threading.Timer | None = None
 
 
-def cancel_scheduled_omlx_restore() -> None:
+def cancel_scheduled_omlx_restore() -> bool:
+    """Cancel a pending background restore; True if one was waiting (oMLX still unloaded)."""
     global _restore_timer
     with _restore_lock:
         if _restore_timer is not None:
             _restore_timer.cancel()
             _restore_timer = None
+            return True
+    return False
 
 
 def schedule_omlx_restore(method: str | None, delay: float = 4.0) -> None:
     """Restore oMLX off the job worker thread; debounce so back-to-back renders don't thrash it."""
     global _restore_timer
-    if not method or method == "admin_api":
+    if method == "admin_api":
         return  # admin_api keeps the server running; the model reloads lazily on demand
     with _restore_lock:
         if _restore_timer is not None:
@@ -175,7 +178,9 @@ def get_omlx_status(timeout: float = 2.0) -> dict[str, Any]:
 
 def offload_omlx_if_needed(required_gb: float, force: bool = False) -> dict[str, Any]:
     """Automatically free oMLX Qwen 4 unified memory when a render needs more headroom."""
-    cancel_scheduled_omlx_restore()  # a new render supersedes any pending background restore
+    # A new render supersedes any pending background restore; remember it so this job
+    # still restores oMLX when it finishes (the server may already be unloaded).
+    had_pending_restore = cancel_scheduled_omlx_restore()
     cfg = load_config()
     status = get_omlx_status(timeout=1.5)
     ram_before = get_memory_telemetry()
@@ -185,13 +190,16 @@ def offload_omlx_if_needed(required_gb: float, force: bool = False) -> dict[str,
     if not status["online"] or mem_gb < 1.0:
         return {
             "offloaded": False,
-            "reason": "oMLX not holding significant RAM",
+            "needs_restore": had_pending_restore,
+            "reason": "oMLX not holding significant RAM"
+            + (" (already unloaded for previous render)" if had_pending_restore else ""),
             "available_gb": avail_gb,
         }
 
     if not force and avail_gb >= required_gb:
         return {
             "offloaded": False,
+            "needs_restore": had_pending_restore,
             "reason": f"Sufficient free RAM ({avail_gb:.1f} GB >= {required_gb:.1f} GB)",
             "available_gb": avail_gb,
         }
@@ -201,6 +209,7 @@ def offload_omlx_if_needed(required_gb: float, force: bool = False) -> dict[str,
     if int(status.get("active_requests") or 0) > 0:
         return {
             "offloaded": False,
+            "needs_restore": had_pending_restore,
             "reason": "oMLX is currently serving an active request",
             "available_gb": avail_gb,
         }
@@ -280,8 +289,9 @@ def restore_omlx_after_offload(method: str | None) -> dict[str, Any]:
     """Restore managed oMLX server after a heavy render exits (method-agnostic, idempotent)."""
     if method == "admin_api":
         # Admin-API unload leaves the server process up; oMLX reloads the model on the next request.
-        alive = _omlx_server_alive(timeout=0.8)
-        return {"restored": alive, "method": "admin_api_lazy"}
+        if _omlx_server_alive(timeout=0.8):
+            return {"restored": True, "method": "admin_api_lazy"}
+        # Server is actually down: fall through to the launchd/CLI recovery paths below.
     if _omlx_server_alive(timeout=0.8):
         return {"restored": True, "method": "already_online"}
     if OMLX_PLIST.exists():
