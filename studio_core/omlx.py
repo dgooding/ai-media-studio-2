@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,60 @@ def _wait_omlx(online: bool, timeout: float = 10.0) -> bool:
             return True
         time.sleep(0.5)
     return False
+
+
+def _omlx_server_alive(timeout: float = 0.8) -> bool:
+    """True when the oMLX HTTP server process answers /health (model may be lazy-unloaded)."""
+    try:
+        with httpx.Client(timeout=timeout) as client:
+            return client.get(f"{_root_url()}/health").status_code == 200
+    except Exception:
+        return False
+
+
+def _wait_server_alive(timeout: float = 10.0) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if _omlx_server_alive(timeout=0.5):
+            return True
+        time.sleep(0.5)
+    return False
+
+
+_restore_lock = threading.Lock()
+_restore_timer: threading.Timer | None = None
+
+
+def cancel_scheduled_omlx_restore() -> None:
+    global _restore_timer
+    with _restore_lock:
+        if _restore_timer is not None:
+            _restore_timer.cancel()
+            _restore_timer = None
+
+
+def schedule_omlx_restore(method: str | None, delay: float = 4.0) -> None:
+    """Restore oMLX off the job worker thread; debounce so back-to-back renders don't thrash it."""
+    global _restore_timer
+    if not method or method == "admin_api":
+        return  # admin_api keeps the server running; the model reloads lazily on demand
+    with _restore_lock:
+        if _restore_timer is not None:
+            _restore_timer.cancel()
+        timer = threading.Timer(delay, _run_scheduled_restore, args=(method,))
+        timer.daemon = True
+        _restore_timer = timer
+        timer.start()
+
+
+def _run_scheduled_restore(method: str) -> None:
+    global _restore_timer
+    with _restore_lock:
+        _restore_timer = None
+    try:
+        restore_omlx_after_offload(method)
+    except Exception:
+        pass
 
 
 def _strip_think(text: str) -> str:
@@ -120,6 +175,7 @@ def get_omlx_status(timeout: float = 2.0) -> dict[str, Any]:
 
 def offload_omlx_if_needed(required_gb: float, force: bool = False) -> dict[str, Any]:
     """Automatically free oMLX Qwen 4 unified memory when a render needs more headroom."""
+    cancel_scheduled_omlx_restore()  # a new render supersedes any pending background restore
     cfg = load_config()
     status = get_omlx_status(timeout=1.5)
     ram_before = get_memory_telemetry()
@@ -221,11 +277,17 @@ def offload_omlx_if_needed(required_gb: float, force: bool = False) -> dict[str,
 
 
 def restore_omlx_after_offload(method: str | None) -> dict[str, Any]:
-    """Restore managed oMLX server in the background after a heavy render exits."""
-    if method == "launchd_bootout" and OMLX_PLIST.exists():
+    """Restore managed oMLX server after a heavy render exits (method-agnostic, idempotent)."""
+    if method == "admin_api":
+        # Admin-API unload leaves the server process up; oMLX reloads the model on the next request.
+        alive = _omlx_server_alive(timeout=0.8)
+        return {"restored": alive, "method": "admin_api_lazy"}
+    if _omlx_server_alive(timeout=0.8):
+        return {"restored": True, "method": "already_online"}
+    if OMLX_PLIST.exists():
         # bootstrap can race the bootout teardown (rc=5); retry until the job is live.
         rc = 0
-        for _ in range(6):
+        for attempt in range(6):
             loaded = subprocess.run(
                 ["launchctl", "print", _launchd_target()], capture_output=True, timeout=10
             ).returncode == 0
@@ -237,12 +299,26 @@ def restore_omlx_after_offload(method: str | None) -> dict[str, Any]:
                     timeout=20,
                 )
                 rc = res.returncode
-            if _wait_omlx(online=True, timeout=10.0):
-                return {"restored": True, "method": "launchd_bootstrap", "rc": rc}
+            elif attempt == 0:
+                # Job is loaded but the process is not answering: force a clean restart.
+                subprocess.run(
+                    ["launchctl", "kickstart", "-k", _launchd_target()],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+            if _wait_server_alive(timeout=10.0):
+                return {
+                    "restored": True,
+                    "method": "launchd_bootstrap" if not loaded else "launchd_kickstart",
+                    "rc": rc,
+                }
             time.sleep(1.0)
         return {"restored": False, "method": "launchd_bootstrap", "rc": rc}
-    if method == "cli_stop" and OMLX_BIN.exists():
+    if OMLX_BIN.exists():
         res = subprocess.run([str(OMLX_BIN), "start", "--no-wait"], capture_output=True, text=True, timeout=15)
+        if res.returncode == 0:
+            _wait_server_alive(timeout=10.0)
         return {"restored": res.returncode == 0, "method": "cli_start"}
     return {"restored": False, "method": method or "lazy"}
 

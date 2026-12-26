@@ -293,7 +293,8 @@
     "filename": null,
     "description": "Unfiltered FLUX.1-dev abliterated fine-tune (mflux-generate --base-model dev --quantize 8).",
     "default_steps_draft": 8,
-    "default_steps_hq": 20
+    "default_steps_hq": 20,
+    "default_guidance": 2.2
   },
   {
     "id": "PinoCookie/Flux.2-klein-4B-abliterated-text-encoder",
@@ -799,7 +800,8 @@
     "filename": null,
     "description": "Improved v2 abliterated FLUX.1-dev fine-tune for uncensored T2I & I2I (mflux-generate 8-bit).",
     "default_steps_draft": 8,
-    "default_steps_hq": 20
+    "default_steps_hq": 20,
+    "default_guidance": 2.2
   },
   {
     "id": "SicariusSicariiStuff/flux.1dev-abliteratedv2",
@@ -822,7 +824,8 @@
     "filename": null,
     "description": "Sicarius mirror of abliterated FLUX.1-dev v2 (ungated, mflux-generate 8-bit).",
     "default_steps_draft": 8,
-    "default_steps_hq": 20
+    "default_steps_hq": 20,
+    "default_guidance": 2.2
   },
   {
     "id": "darknight9121/FLUX.2-klein-base-9B-bucket-uncensored",

@@ -31,7 +31,7 @@ from .config import (
     get_memory_telemetry,
     load_config,
 )
-from .omlx import diagnose_photo_local, offload_omlx_if_needed, restore_omlx_after_offload
+from .omlx import diagnose_photo_local, offload_omlx_if_needed, schedule_omlx_restore
 
 
 def _snap_div32(val: int, minimum: int = 256) -> int:
@@ -792,6 +792,10 @@ class JobManager:
                         f"Another job is currently active ({active.get('kind')}: {active.get('summary')}). "
                         "Wait for completion or click 'Kill Active Render & Free RAM'."
                     )
+            # Keep bookkeeping bounded across long uptimes: drop the oldest finished jobs.
+            finished = [jid for jid, j in self._jobs.items() if j.get("status") in ("done", "error", "killed")]
+            for old_id in finished[:-40]:
+                self._jobs.pop(old_id, None)
             job_id = uuid.uuid4().hex[:12]
             self._jobs[job_id] = {
                 "id": job_id,
@@ -976,9 +980,13 @@ def build_image_job_args(
         lora_arg, _ = _resolve_lora_arg(lora.strip())
         cmd.extend(["--lora-paths", lora_arg, "--lora-scales", str(round(float(lora_scale), 3))])
 
-    # 0 = tool default (3.5 flux / 1.0 z-image); 2.0-2.5 kills waxy skin on FLUX
-    if guidance > 0:
-        cmd.extend(["--guidance", str(round(float(guidance), 2))])
+    # 0 = tool default (3.5 flux / 1.0 z-image); 2.0-2.5 kills waxy skin on FLUX.
+    # Catalog entries may pin a better family-specific default (e.g. flux.1-dev -> 2.2).
+    effective_guidance = float(guidance or 0.0)
+    if effective_guidance <= 0 and entry and entry.get("default_guidance"):
+        effective_guidance = float(entry["default_guidance"])
+    if effective_guidance > 0:
+        cmd.extend(["--guidance", str(round(effective_guidance, 2))])
 
     meta = {
         "id": item_id,
@@ -995,7 +1003,8 @@ def build_image_job_args(
         "seed": resolved_seed,
         "input_image": input_image or None,
         "image_strength": strength_val,
-        "guidance": float(guidance) if guidance > 0 else None,
+        "guidance": effective_guidance if effective_guidance > 0 else None,
+        "mlx_low_ram": mlx_low_ram,
         "output_path": str(out_path),
         "output_url": f"/outputs/{out_path.name}",
         "parent_id": parent_id,
@@ -1188,6 +1197,13 @@ def start_image_job(**kwargs: Any) -> str:
                     ]
                     JOB_MANAGER._run_subprocess(job_id, up_cmd, allow_network=False, emit_done=False)
                     if upscaled_path.exists():
+                        from PIL import Image
+
+                        try:
+                            with Image.open(upscaled_path) as up_im:
+                                meta["width"], meta["height"] = up_im.size
+                        except Exception:
+                            pass
                         meta["output_path"] = str(upscaled_path)
                         meta["output_url"] = f"/outputs/{upscaled_path.name}"
                         meta["upscaled_with"] = "AbstractFramework/seedvr2-3b-8bit"
@@ -1206,7 +1222,7 @@ def start_image_job(**kwargs: Any) -> str:
         finally:
             if offload_res.get("offloaded"):
                 JOB_MANAGER._emit(job_id, "log", {"line": "[AUTO-RAM] Restoring local oMLX Qwen 4 in background…"})
-                restore_omlx_after_offload(offload_res.get("method"))
+                schedule_omlx_restore(offload_res.get("method"))
 
     label = f"{'Draft' if meta['draft_preview'] else 'HQ'} Image ({meta['model']})"
     return JOB_MANAGER.start_job("image", label, _run)
@@ -1246,7 +1262,7 @@ def start_video_job(**kwargs: Any) -> str:
         finally:
             if offload_res.get("offloaded"):
                 JOB_MANAGER._emit(job_id, "log", {"line": "[AUTO-RAM] Restoring local oMLX Qwen 4 in background…"})
-                restore_omlx_after_offload(offload_res.get("method"))
+                schedule_omlx_restore(offload_res.get("method"))
 
     label = f"{'Draft' if meta['draft_preview'] else 'HQ'} {meta['mode'].upper()} ({meta['model']})"
     return JOB_MANAGER.start_job("video", label, _run)
@@ -1278,7 +1294,16 @@ def start_promote_hq_job(history_id: str, use_seedvr2: bool = True) -> str:
             parent_id=item["id"],
             use_seedvr2_hq=use_seedvr2,
             guidance=float(item.get("guidance") or 0.0),
+            mlx_low_ram=item.get("mlx_low_ram"),
         )
+    # Preserve the draft's aspect ratio and frame count (duration) when promoting video,
+    # scaling the long edge up to 1280px instead of forcing 16:9 1280x704 / 97 frames.
+    orig_w = int(item.get("width") or 512)
+    orig_h = int(item.get("height") or 288)
+    scale_up = max(1.0, 1280.0 / float(max(orig_w, orig_h, 1)))
+    hq_w = _snap_div32(int(round(orig_w * scale_up)), minimum=256)
+    hq_h = _snap_div32(int(round(orig_h * scale_up)), minimum=256)
+    draft_frames = int(item.get("frames") or 49)
     return start_video_job(
         prompt=item["prompt"],
         model=item["model"],
@@ -1286,9 +1311,9 @@ def start_promote_hq_job(history_id: str, use_seedvr2: bool = True) -> str:
         lora_scale=float(item.get("lora_scale") or 0.8),
         sync_audio=bool(item.get("sync_audio", True)),
         draft_preview=False,
-        width=1280,
-        height=704,
-        frames=max(97, int(item.get("frames") or 97)),
+        width=hq_w,
+        height=hq_h,
+        frames=_snap_ltx_frames(draft_frames),
         seed=int(item["seed"]),
         image_path=item.get("input_image") or "",
         strength=float(item.get("strength") or 0.85),
@@ -1684,7 +1709,7 @@ def start_enhance_job(
             tmp_metrics.unlink(missing_ok=True)
             if offload_res.get("offloaded"):
                 JOB_MANAGER._emit(job_id, "log", {"line": "[AUTO-RAM] Restoring local oMLX Qwen 4 in background…"})
-                restore_omlx_after_offload(offload_res.get("method"))
+                schedule_omlx_restore(offload_res.get("method"))
 
     summary = f"Enhance {scale_int}× ({mode_clean})"
     return JOB_MANAGER.start_job("enhance", summary, _run)

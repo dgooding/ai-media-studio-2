@@ -36,10 +36,12 @@ HF_HUB_CACHE = Path.home() / ".cache" / "huggingface" / "hub"
 HF_TOKEN_FILE = Path.home() / ".cache" / "huggingface" / "token"
 
 
+@functools.lru_cache(maxsize=1)
 def detect_system_memory_gb() -> int:
-    """Detect total physical unified memory in GB via sysctl or psutil."""
+    """Detect total physical unified memory in GB via sysctl or psutil (cached; RAM is fixed)."""
+    sysctl_bin = shutil.which("sysctl") or "/usr/sbin/sysctl"
     try:
-        out = subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True, timeout=2).strip()
+        out = subprocess.check_output([sysctl_bin, "-n", "hw.memsize"], text=True, timeout=2).strip()
         return max(1, round(int(out) / (1024**3)))
     except Exception:
         return max(1, round(psutil.virtual_memory().total / (1024**3)))

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import struct
 from pathlib import Path
 from typing import Any
 
@@ -574,6 +575,7 @@ DEFAULT_CATALOG: list[dict[str, Any]] = [
         "description": "Unfiltered FLUX.1-dev abliterated fine-tune (mflux-generate --base-model dev --quantize 8).",
         "default_steps_draft": 8,
         "default_steps_hq": 20,
+        "default_guidance": 2.2,
     },
     {
         "id": "aoxo/flux.1dev-abliteratedv2",
@@ -597,6 +599,7 @@ DEFAULT_CATALOG: list[dict[str, Any]] = [
         "description": "Improved v2 abliterated FLUX.1-dev fine-tune for uncensored T2I & I2I (mflux-generate 8-bit).",
         "default_steps_draft": 8,
         "default_steps_hq": 20,
+        "default_guidance": 2.2,
     },
     {
         "id": "SicariusSicariiStuff/flux.1dev-abliteratedv2",
@@ -620,6 +623,7 @@ DEFAULT_CATALOG: list[dict[str, Any]] = [
         "description": "Sicarius mirror of abliterated FLUX.1-dev v2 (ungated, mflux-generate 8-bit).",
         "default_steps_draft": 8,
         "default_steps_hq": 20,
+        "default_guidance": 2.2,
     },
     {
         "id": "darknight9121/FLUX.2-klein-base-9B-bucket-uncensored",
@@ -970,7 +974,7 @@ def load_catalog() -> list[dict[str, Any]]:
         if eid in defaults_by_id and not entry.get("custom"):
             # Backfill newly introduced metadata (est_ram_gb, unfiltered, description updates)
             updated = {**defaults_by_id[eid], **entry}
-            for k in ("est_ram_gb", "unfiltered", "category", "role", "supports_audio", "base_model", "quantize", "description"):
+            for k in ("est_ram_gb", "unfiltered", "category", "role", "supports_audio", "base_model", "quantize", "description", "default_guidance"):
                 if k in defaults_by_id[eid] and (k not in entry or entry.get(k) != defaults_by_id[eid].get(k)):
                     updated[k] = defaults_by_id[eid][k]
                     changed = True
@@ -1201,6 +1205,22 @@ def _inspect_repo_cache(repo_id: str, is_lora: bool = False, preferred_file: str
     }
 
 
+def _snapshot_is_lora(snap_dir: Path | None) -> bool:
+    """Cheaply detect LoRA adapter weights by peeking at safetensors header keys."""
+    if not snap_dir or not snap_dir.is_dir():
+        return False
+    for path in sorted(snap_dir.glob("*.safetensors"))[:3]:
+        try:
+            with path.open("rb") as fh:
+                header_len = struct.unpack("<Q", fh.read(8))[0]
+                head = fh.read(min(header_len, 1_500_000))
+            if any(tok in head for tok in (b"lora_down", b"lora_up", b"lora_A", b"lora_B")):
+                return True
+        except Exception:
+            continue
+    return False
+
+
 def _infer_repo_metadata(repo_id: str, snap_dir: Path | None = None) -> dict[str, Any] | None:
     """Classify a local or HF media repo cleanly; returns None if it looks like a pure text LLM or non-MLX GGUF."""
     low = repo_id.lower()
@@ -1226,7 +1246,7 @@ def _infer_repo_metadata(repo_id: str, snap_dir: Path | None = None) -> dict[str
                 pass
 
     is_ltx = "ltx" in low or "audio_vae.safetensors" in snap_files or "connector.safetensors" in snap_files
-    is_lora = "lora" in low and not is_ltx
+    is_lora = ("lora" in low and not is_ltx) or _snapshot_is_lora(snap_dir)
 
     if is_ltx and not ("lora" in low and "dmd" not in low and "mlx" not in low):
         family = "ltx-2.5" if ("2.5" in low or "duration_head.safetensors" in snap_files) else "ltx-2.3"
@@ -1254,6 +1274,8 @@ def _infer_repo_metadata(repo_id: str, snap_dir: Path | None = None) -> dict[str
             fam, eng = "flux3", "mlx-gen"
         elif "flux2" in low or "flux.2" in low:
             fam, eng = "flux2", "mlx-gen"
+        elif "flux" in low:
+            fam, eng = "flux", "mlx-gen"
         elif "qwen" in low:
             fam, eng = "qwen", "mlx-gen"
         else:
@@ -1263,8 +1285,8 @@ def _infer_repo_metadata(repo_id: str, snap_dir: Path | None = None) -> dict[str
             "category": "lora",
             "role": "lora",
             "family": fam,
-            "supports_t2i": fam in ("z-image", "flux2", "flux3", "qwen"),
-            "supports_i2i": fam in ("z-image", "flux2", "flux3", "qwen"),
+            "supports_t2i": fam in ("z-image", "flux", "flux2", "flux3", "qwen"),
+            "supports_i2i": fam in ("z-image", "flux", "flux2", "flux3", "qwen"),
             "supports_t2v": fam in ("ltx-2.3", "ltx-2.5", "wan2.2"),
             "supports_i2v": fam in ("ltx-2.3", "ltx-2.5", "wan2.2"),
             "supports_audio": False,
