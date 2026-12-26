@@ -61,7 +61,7 @@ DEFAULT_CATALOG: list[dict[str, Any]] = [
         "unfiltered": False,
         "est_ram_gb": 10,
         "filename": None,
-        "description": "Compact LTX-2.3 int4 pack (~10GB peak) for tight memory coexistence with oMLX Qwen 4.",
+        "description": "Compact LTX-2.3 int4 pack (~10GB peak) for tight memory coexistence with the local LLM.",
         "default_steps_draft": 8,
         "default_steps_hq": 15,
     },
@@ -166,7 +166,7 @@ DEFAULT_CATALOG: list[dict[str, Any]] = [
         "unfiltered": False,
         "est_ram_gb": 34,
         "filename": None,
-        "description": "Full bf16 LTX-2.3 Audio+Video pack (~34GB w/ --low-ram; pause oMLX Qwen 4 on 64GB Macs).",
+        "description": "Full bf16 LTX-2.3 Audio+Video pack (~34GB w/ --low-ram; coexists with the small local LLM on 64GB Macs).",
         "default_steps_draft": 8,
         "default_steps_hq": 15,
     },
@@ -383,7 +383,7 @@ DEFAULT_CATALOG: list[dict[str, Any]] = [
         "unfiltered": False,
         "est_ram_gb": 38,
         "filename": None,
-        "description": "MiniMax H3 8-bit checkpoint (~38GB peak; pause oMLX Qwen 4 on 64GB Macs).",
+        "description": "MiniMax H3 8-bit checkpoint (~38GB peak; coexists with the small local LLM on 64GB Macs).",
         "default_steps_draft": 10,
         "default_steps_hq": 24,
     },
@@ -1052,7 +1052,7 @@ def compute_hardware_fit(
     total_ram_gb: int | None = None,
     omlx_online: bool = True,
 ) -> dict[str, Any]:
-    """Compute hardware-fit recommendation tags tailored to unified RAM + active oMLX Qwen 4."""
+    """Compute hardware-fit recommendation tags tailored to unified RAM + the small oMLX LLM."""
     ram_gb = total_ram_gb or detect_system_memory_gb()
     est = int(entry.get("est_ram_gb") or _estimate_ram_gb(entry.get("repo_id", ""), entry.get("role", "checkpoint"), entry.get("family", "")))
     role = entry.get("role", "checkpoint")
@@ -1075,15 +1075,15 @@ def compute_hardware_fit(
             "recommended": False,
         }
 
-    # Budget left alongside active oMLX Qwen 4 (~28GB) vs standalone (~10GB macOS)
-    coexist_budget = max(8.0, ram_gb - 28.0) if omlx_online else max(12.0, ram_gb - 10.0)
+    # Budget left alongside the small uncensored oMLX LLM (~8GB) vs standalone (~10GB macOS)
+    coexist_budget = max(8.0, ram_gb - 18.0) if omlx_online else max(12.0, ram_gb - 10.0)
 
     if est <= min(18.0, coexist_budget * 0.55) and not gated:
         return {
             "est_ram_gb": est,
             "hw_fit": "recommended",
             "hw_badge": f"★ Recommended · {ram_gb}GB",
-            "hw_note": f"~{est} GB peak w/ --low-ram · runs smoothly alongside Qwen 4",
+            "hw_note": f"~{est} GB peak w/ --low-ram · runs smoothly alongside the local LLM",
             "recommended": True,
         }
     if est <= coexist_budget * 0.8:
@@ -1099,7 +1099,7 @@ def compute_hardware_fit(
         "est_ram_gb": est,
         "hw_fit": "heavy",
         "hw_badge": "Heavy · Pause oMLX",
-        "hw_note": f"~{est} GB peak · pause oMLX Qwen 4 before running on {ram_gb}GB",
+        "hw_note": f"~{est} GB peak · pause oMLX before running on {ram_gb}GB",
         "recommended": False,
     }
 

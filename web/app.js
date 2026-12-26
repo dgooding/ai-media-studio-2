@@ -316,10 +316,14 @@ function updateSimpleRoutingSummary() {
     $('simple-model-meta').textContent = `${m.disk_size_human} · ~${m.est_ram_gb || 12} GB`;
   }
 
-  const willOffload = autoOffload && omlxMem > 1 && (m.hw_fit === 'heavy' || state.simpleMedia !== 'image' || !state.simpleDraft);
+  // The small uncensored LLM (~6 GB) stays resident next to renders; only big
+  // oMLX models get force-offloaded (mirrors studio_core/omlx.py).
+  const smallMax = state.status?.config?.small_llm_max_gb ?? 12;
+  const bigLlm = omlxMem > smallMax;
+  const willOffload = autoOffload && omlxMem > 1 && (bigLlm || m.hw_fit === 'heavy' || state.simpleMedia !== 'image' || !state.simpleDraft);
   const ramMsg = willOffload
-    ? `Auto-Offloads Qwen 4 (${omlxMem} GB) if needed → Restores After`
-    : `~${m.est_ram_gb || 12} GB peak · Coexists smoothly with Qwen 4`;
+    ? `Auto-Offloads LLM (${omlxMem} GB) if needed → Restores After`
+    : `~${m.est_ram_gb || 12} GB peak · Coexists with local LLM`;
 
   $('simple-routing-summary').innerHTML =
     `<strong style="color:var(--olive);">✓ ${m.name}</strong> · ${m.disk_size_human} · ${ramMsg}`;
@@ -604,7 +608,7 @@ async function runPresetRewrite(scope) {
 
   const btn = $(cfg.btnId);
   btn.disabled = true;
-  if (scope === 'simple') setSimpleProgress(true, 'Rewriting prompt with Local Qwen 4…', 30);
+  if (scope === 'simple') setSimpleProgress(true, 'Rewriting prompt with local LLM…', 30);
 
   let mediaType = 'image';
   let syncAudio = false;
@@ -846,7 +850,7 @@ function renderGallery() {
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
             ${item.draft_preview ? `<button class="btn btn-sm btn-primary" onclick="promoteItem('${item.id}')">Promote to HQ</button>` : ''}
             ${item.media_type === 'image' ? `<button class="btn btn-sm btn-cobalt" onclick="sendHistoryToI2V('${item.id}')">Send to I2V</button>` : ''}
-            <button class="btn btn-sm btn-olive" onclick="inspectHistoryItem('${item.id}')">Qwen 4 Inspect</button>
+            <button class="btn btn-sm btn-olive" onclick="inspectHistoryItem('${item.id}')">LLM Inspect</button>
           </div>
         </div>
       </div>
@@ -888,18 +892,18 @@ async function refreshStatus() {
     const autoOff = data.config?.auto_offload_omlx ?? true;
     const autoPill = $('auto-offload-pill');
     autoPill.className = `pill clickable ${autoOff ? 'olive' : 'warn'}`;
-    $('auto-offload-text').textContent = autoOff ? 'Offload Qwen: ON' : 'Offload Qwen: OFF';
+    $('auto-offload-text').textContent = autoOff ? 'Offload LLM: ON' : 'Offload LLM: OFF';
 
     const omlx = data.omlx || {};
     const omlxPill = $('omlx-pill');
     if (omlx.online) {
       omlxPill.className = 'pill olive';
       const memStr = omlx.model_memory_gb ? `${omlx.model_memory_gb} GB` : 'Ready';
-      omlxPill.textContent = `Qwen 4 VLM · ${memStr}`;
+      omlxPill.textContent = `Local LLM · ${memStr}`;
       omlxPill.title = omlx.model_id ? `Local oMLX Model: ${omlx.model_id}` : 'Local oMLX Vision/Language Server';
     } else {
       omlxPill.className = 'pill warn';
-      omlxPill.textContent = 'Qwen 4: Offloaded';
+      omlxPill.textContent = 'Local LLM: Offloaded';
       omlxPill.title = 'Local oMLX Vision/Language Server';
     }
 
@@ -1272,7 +1276,7 @@ window.sendHistoryToI2V = (historyId) => {
 
 async function runQwenInspection(mediaPath, prompt, boxEl, targetPromptEl) {
   boxEl.classList.remove('hidden');
-  boxEl.innerHTML = 'Analyzing frame with Local Qwen 4 Vision…';
+  boxEl.innerHTML = 'Analyzing frame with local vision LLM…';
   try {
     const res = await api('/api/qwen/inspect', {
       method: 'POST',
@@ -1280,7 +1284,7 @@ async function runQwenInspection(mediaPath, prompt, boxEl, targetPromptEl) {
       body: JSON.stringify({ media_path: mediaPath, original_prompt: prompt }),
     });
     boxEl.innerHTML = `
-      <div><strong>Local Qwen 4 VLM QA</strong> (Score: <span class="mono">${res.score_1_to_10 ?? '--'}/10</span> · Promote HQ: <span class="mono">${res.recommend_promote_hq ? 'YES' : 'Refine First'}</span>)</div>
+      <div><strong>Local LLM QA</strong> (Score: <span class="mono">${res.score_1_to_10 ?? '--'}/10</span> · Promote HQ: <span class="mono">${res.recommend_promote_hq ? 'YES' : 'Refine First'}</span>)</div>
       <div style="margin-top:4px;"><strong>Strengths:</strong> ${res.strengths || '—'}</div>
       <div><strong>Notes:</strong> ${res.issues || '—'}</div>
       ${res.refined_prompt ? `<div style="margin-top:6px;"><button class="btn btn-sm btn-olive" id="apply-refined-tmp">Apply Refined Prompt</button></div>` : ''}
@@ -1436,7 +1440,7 @@ function renderEnhanceSeedvr2Banner() {
 
 function syncEnhanceModeUI() {
   const engineNotes = {
-    ultra: 'Qwen 4 Vision + MLX + LAB',
+    ultra: 'Local Vision LLM + MLX + LAB',
     neural: 'Vision + Z-Image Turbo',
     seedvr2: 'SeedVR2 3B Super-Res',
     optical: 'Instant OpenCV LAB (1–3s)',
@@ -1886,7 +1890,7 @@ function initEvents() {
   $('simple-enhance-chip').addEventListener('click', () => {
     state.simpleEnhance = !state.simpleEnhance;
     $('simple-enhance-chip').classList.toggle('on', state.simpleEnhance);
-    $('simple-enhance-chip').textContent = `✨ Qwen 4 Enhance: ${state.simpleEnhance ? 'ON' : 'OFF'}`;
+    $('simple-enhance-chip').textContent = `✨ LLM Enhance: ${state.simpleEnhance ? 'ON' : 'OFF'}`;
   });
 
   $('simple-model-select').addEventListener('change', updateSimpleRoutingSummary);
@@ -1951,7 +1955,7 @@ function initEvents() {
     if (!state.simpleHeroItem) return;
     setSimpleKeyframe(state.simpleHeroItem.output_path, state.simpleHeroItem.output_url);
     $('simple-animate-btn').disabled = true;
-    setSimpleProgress(true, 'Analyzing keyframe with Local Qwen 4 Vision…', 25);
+    setSimpleProgress(true, 'Analyzing keyframe with local vision LLM…', 25);
     try {
       const res = await api('/api/qwen/i2v-motion', {
         method: 'POST',
@@ -1979,7 +1983,7 @@ function initEvents() {
     $('simple-create-btn').disabled = true;
     try {
       if (state.simpleEnhance && state.status?.omlx?.online) {
-        setSimpleProgress(true, 'Enhancing prompt with Local Qwen 4…', 15);
+        setSimpleProgress(true, 'Enhancing prompt with local LLM…', 15);
         const mt = state.simpleMedia === 'image' ? 'image' : (state.simpleFramePath ? 'i2v' : 'video');
         const enh = await api('/api/enhance', {
           method: 'POST',
@@ -2119,7 +2123,7 @@ function initEvents() {
         }),
       });
       $('vid-prompt').value = res.motion_prompt || $('vid-prompt').value;
-      appendLog(`Qwen 4 Vision generated I2V motion prompt (${res.model_id || 'fallback'})`);
+      appendLog(`Local vision LLM generated I2V motion prompt (${res.model_id || 'fallback'})`);
     } finally {
       $('vid-qwen-motion-btn').disabled = false;
     }
@@ -2402,7 +2406,7 @@ function initEvents() {
     const box = $('enhance-diagnosis-box');
     btn.disabled = true;
     box.classList.remove('hidden');
-    box.innerHTML = 'Inspecting photo with Local Qwen 4 Vision…';
+    box.innerHTML = 'Inspecting photo with local vision LLM…';
     try {
       const res = await api('/api/qwen/diagnose-photo', {
         method: 'POST',
@@ -2413,7 +2417,7 @@ function initEvents() {
         }),
       });
       box.innerHTML = `
-        <div><strong>Local Qwen 4 Vision Diagnosis</strong>${res.model_id ? ` <span class="mono" style="font-size:11px;color:var(--muted);">(${_escHtml(res.model_id)})</span>` : ''}</div>
+        <div><strong>Local Vision LLM Diagnosis</strong>${res.model_id ? ` <span class="mono" style="font-size:11px;color:var(--muted);">(${_escHtml(res.model_id)})</span>` : ''}</div>
         <div style="margin-top:4px;">${_escHtml(res.diagnosis || '')}</div>
         ${res.recommended_preset ? `<div style="margin-top:4px;font-size:11.5px;color:var(--muted);">Recommended preset: <strong class="mono">${_escHtml(res.recommended_preset)}</strong></div>` : ''}
       `;
@@ -2469,7 +2473,7 @@ function initEvents() {
   $('enhance-vision-chip')?.addEventListener('click', () => {
     state.enhanceVision = !state.enhanceVision;
     $('enhance-vision-chip').classList.toggle('on', state.enhanceVision);
-    $('enhance-vision-chip').textContent = `✨ Qwen 4 Vision Auto-Prompt: ${state.enhanceVision ? 'ON' : 'OFF'}`;
+    $('enhance-vision-chip').textContent = `✨ LLM Vision Auto-Prompt: ${state.enhanceVision ? 'ON' : 'OFF'}`;
   });
 
   document.querySelectorAll('#enhance-view-group .chip-opt').forEach((btn) => {

@@ -1,4 +1,4 @@
-"""Local oMLX Qwen 4 VLM integration (prompt enhancement, vision motion, draft QA)."""
+"""Local oMLX vision-language model integration (prompt enhancement, vision motion, draft QA)."""
 
 from __future__ import annotations
 
@@ -152,10 +152,20 @@ def get_omlx_status(timeout: float = 2.0) -> dict[str, Any]:
             except Exception:
                 pass
 
+            cfg = load_config()
+            preferred = str(cfg.get("omlx_model") or "").strip()
+            available_ids = [m.get("id") for m in models if m.get("id")]
+            if preferred and preferred in available_ids:
+                model_id = preferred
+            elif loaded_models:
+                model_id = loaded_models[0]
+            else:
+                model_id = first.get("id")
+
             return {
                 "online": bool(models) or bool(loaded_models),
                 "base_url": base,
-                "model_id": first.get("id") or (loaded_models[0] if loaded_models else None),
+                "model_id": model_id,
                 "model_type": first.get("model_type", "unknown"),
                 "models": [m.get("id") for m in models if m.get("id")],
                 "loaded_models": loaded_models,
@@ -176,8 +186,8 @@ def get_omlx_status(timeout: float = 2.0) -> dict[str, Any]:
         }
 
 
-def offload_omlx_if_needed(required_gb: float, force: bool = False) -> dict[str, Any]:
-    """Automatically free oMLX Qwen 4 unified memory when a render needs more headroom."""
+def offload_omlx_if_needed(required_gb: float, force: bool = False, keep_small_llm: bool = True) -> dict[str, Any]:
+    """Automatically free oMLX LLM unified memory when a render needs more headroom."""
     # A new render supersedes any pending background restore; remember it so this job
     # still restores oMLX when it finishes (the server may already be unloaded).
     had_pending_restore = cancel_scheduled_omlx_restore()
@@ -196,11 +206,20 @@ def offload_omlx_if_needed(required_gb: float, force: bool = False) -> dict[str,
             "available_gb": avail_gb,
         }
 
-    if not force and avail_gb >= required_gb:
+    small_max = float(cfg.get("small_llm_max_gb", 12.0))
+    # A small uncensored LLM (~6 GB resident) is cheap enough to stay loaded next
+    # to image/video renders; only big oMLX models (35B/95B) get force-offloaded.
+    effective_force = force and mem_gb > small_max
+    if not effective_force and avail_gb >= required_gb:
+        reason = f"Sufficient free RAM ({avail_gb:.1f} GB >= {required_gb:.1f} GB)"
+        if 1.0 <= mem_gb <= small_max:
+            reason += f" · small LLM (~{mem_gb:.1f} GB) stays loaded"
+        elif mem_gb > small_max:
+            reason += f" · big LLM (~{mem_gb:.1f} GB) stays loaded"
         return {
             "offloaded": False,
             "needs_restore": had_pending_restore,
-            "reason": f"Sufficient free RAM ({avail_gb:.1f} GB >= {required_gb:.1f} GB)",
+            "reason": reason,
             "available_gb": avail_gb,
         }
 
@@ -221,18 +240,40 @@ def offload_omlx_if_needed(required_gb: float, force: bool = False) -> dict[str,
         headers = {"Authorization": f"Bearer {token}"}
         try:
             with httpx.Client(timeout=8.0, headers=headers) as client:
-                for mid in status.get("loaded_models") or ([status["model_id"]] if status.get("model_id") else []):
+                loaded = status.get("loaded_models") or ([status["model_id"]] if status.get("model_id") else [])
+                # Keep small LLMs resident next to renders: unload only models
+                # larger than small_max (big 35B/95B checkpoints).
+                kept: list[str] = []
+                sizes: dict[str, float] = {}
+                try:
+                    models_resp = client.get(f"{root}/admin/api/models")
+                    models_resp.raise_for_status()
+                    sizes = {
+                        m.get("id"): float(m.get("actual_size") or 0) / (1024**3)
+                        for m in models_resp.json().get("models") or []
+                        if m.get("id")
+                    }
+                except Exception:
+                    sizes = {}
+                for mid in loaded:
+                    if keep_small_llm and sizes and sizes.get(mid, 0.0) <= small_max:
+                        kept.append(mid)
+                        continue
                     r = client.post(f"{root}/admin/api/models/{mid}/unload")
                     r.raise_for_status()
                 client.post(f"{root}/admin/api/hot-cache/clear")
             time.sleep(0.6)
             ram_after = get_memory_telemetry()
+            freed_gb = round(mem_gb - sum(sizes.get(mid, 0.0) for mid in kept), 1) if sizes else mem_gb
+            reason = f"Unloaded oMLX LLM (~{freed_gb:.1f} GB) via admin API"
+            if kept:
+                reason += f" · kept small LLM: {', '.join(kept)}"
             return {
                 "offloaded": True,
                 "method": "admin_api",
-                "freed_gb": mem_gb,
+                "freed_gb": freed_gb,
                 "available_gb": ram_after["available_gb"],
-                "reason": f"Unloaded oMLX Qwen 4 (~{mem_gb:.1f} GB) via admin API",
+                "reason": reason,
             }
         except Exception as exc:
             admin_error = str(exc)
@@ -414,7 +455,7 @@ def enhance_prompt_local(
     style_hint: str = "",
     preset_id: str = "auto",
 ) -> dict[str, Any]:
-    """Expand a rough user prompt using local oMLX Qwen 4 and a cinematography preset, with offline template fallback."""
+    """Expand a rough user prompt using the local oMLX LLM and a cinematography preset, with offline template fallback."""
     raw_prompt = (raw_prompt or "").strip()
     if not raw_prompt:
         return {"enhanced_prompt": "", "original_prompt": "", "fallback": True, "reason": "Empty prompt"}
@@ -511,7 +552,7 @@ def suggest_i2v_motion_local(
     user_hint: str = "",
     sync_audio: bool = True,
 ) -> dict[str, Any]:
-    """Use local oMLX Qwen 4 Vision (VLM) to inspect a keyframe and write an I2V motion+audio prompt."""
+    """Use the local oMLX vision LLM (VLM) to inspect a keyframe and write an I2V motion+audio prompt."""
     path = Path(image_path).expanduser().resolve()
     if not path.exists():
         return {"motion_prompt": user_hint or "Subtle cinematic camera push-in with natural ambient motion.", "fallback": True, "reason": "Image not found"}
@@ -564,7 +605,7 @@ def suggest_i2v_motion_local(
 
 
 def inspect_output_local(media_path: str | Path, original_prompt: str = "") -> dict[str, Any]:
-    """Use local oMLX Qwen 4 VLM to inspect a generated image or video frame for quality & prompt adherence."""
+    """Use the local oMLX vision LLM (VLM) to inspect a generated image or video frame for quality & prompt adherence."""
     path = Path(media_path).expanduser().resolve()
     if not path.exists():
         return {"error": f"Media file not found: {path}", "fallback": True}
@@ -618,7 +659,7 @@ def inspect_output_local(media_path: str | Path, original_prompt: str = "") -> d
         return {
             "score_1_to_10": None,
             "strengths": "",
-            "issues": f"Local Qwen 4 VLM unavailable: {exc}",
+            "issues": f"Local vision LLM unavailable: {exc}",
             "refined_prompt": original_prompt,
             "recommend_promote_hq": False,
             "fallback": True,
@@ -633,7 +674,7 @@ def inspect_output_local(media_path: str | Path, original_prompt: str = "") -> d
 
 
 def recommend_settings_local(idea: str, available_models: list[dict[str, Any]]) -> dict[str, Any]:
-    """Ask local Qwen 4 to suggest the optimal local model, mode, and parameters from the catalog."""
+    """Ask the local LLM to suggest the optimal local model, mode, and parameters from the catalog."""
     compact = [
         {
             "id": m["id"],
@@ -672,7 +713,7 @@ _VALID_ENHANCE_PRESETS = {
 
 
 def diagnose_photo_local(image_path: str | Path, preset: str = "ultra_10000x") -> dict[str, Any]:
-    """Use local oMLX Qwen 4 VLM to diagnose photo quality and build a faithful restoration prompt."""
+    """Use the local oMLX vision LLM (VLM) to diagnose photo quality and build a faithful restoration prompt."""
     path = Path(image_path).expanduser().resolve()
     fallback_prompt = (
         "Ultra-sharp high-resolution photograph faithfully preserving the exact subject, "
@@ -737,7 +778,7 @@ def diagnose_photo_local(image_path: str | Path, preset: str = "ultra_10000x") -
         }
     except Exception as exc:
         return {
-            "diagnosis": f"Local Qwen 4 Vision offline ({exc}); applying balanced restoration guidance.",
+            "diagnosis": f"Local vision LLM offline ({exc}); applying balanced restoration guidance.",
             "enhancement_prompt": fallback_prompt,
             "recommended_preset": safe_preset,
             "fallback": True,

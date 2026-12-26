@@ -37,7 +37,7 @@
     "unfiltered": false,
     "est_ram_gb": 10,
     "filename": null,
-    "description": "Compact LTX-2.3 int4 pack (~10GB peak) for tight memory coexistence with oMLX Qwen 4.",
+    "description": "Compact LTX-2.3 int4 pack (~10GB peak) for tight memory coexistence with the local LLM.",
     "default_steps_draft": 8,
     "default_steps_hq": 15
   },
@@ -525,7 +525,7 @@
     "unfiltered": false,
     "est_ram_gb": 34,
     "filename": null,
-    "description": "Full bf16 LTX-2.3 Audio+Video pack (~34GB w/ --low-ram; pause oMLX Qwen 4 on 64GB Macs).",
+    "description": "Full bf16 LTX-2.3 Audio+Video pack (~34GB w/ --low-ram; coexists with the small local LLM on 64GB Macs).",
     "default_steps_draft": 8,
     "default_steps_hq": 15
   },
@@ -675,7 +675,7 @@
     "unfiltered": false,
     "est_ram_gb": 38,
     "filename": null,
-    "description": "MiniMax H3 8-bit checkpoint (~38GB peak; pause oMLX Qwen 4 on 64GB Macs).",
+    "description": "MiniMax H3 8-bit checkpoint (~38GB peak; coexists with the small local LLM on 64GB Macs).",
     "default_steps_draft": 10,
     "default_steps_hq": 24
   },

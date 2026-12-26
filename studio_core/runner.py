@@ -1228,7 +1228,7 @@ def start_image_job(**kwargs: Any) -> str:
             offload_res = offload_omlx_if_needed(required_gb=required_gb, force=(hw_fit == "heavy"))
             JOB_MANAGER._emit(job_id, "log", {"line": f"[AUTO-RAM] {offload_res['reason']} (free: {offload_res.get('available_gb', '--')} GB)"})
             if offload_res.get("offloaded"):
-                JOB_MANAGER._emit(job_id, "progress", {"progress": 8, "phase": "Auto-Offload Qwen 4…", "rate": "--"})
+                JOB_MANAGER._emit(job_id, "progress", {"progress": 8, "phase": "Auto-Offload LLM…", "rate": "--"})
 
         def _after() -> dict[str, Any]:
             out_file = Path(meta["output_path"])
@@ -1281,7 +1281,7 @@ def start_image_job(**kwargs: Any) -> str:
             JOB_MANAGER._run_subprocess(job_id, cmd, allow_network=False, post_hook=_after, two_stage=two_stage)
         finally:
             if offload_res.get("offloaded") or offload_res.get("needs_restore"):
-                JOB_MANAGER._emit(job_id, "log", {"line": "[AUTO-RAM] Restoring local oMLX Qwen 4 in background…"})
+                JOB_MANAGER._emit(job_id, "log", {"line": "[AUTO-RAM] Restoring local oMLX LLM in background…"})
                 schedule_omlx_restore(offload_res.get("method"))
 
     label = f"{'Draft' if meta['draft_preview'] else 'HQ'} Image ({meta['model']})"
@@ -1302,7 +1302,7 @@ def start_video_job(**kwargs: Any) -> str:
             offload_res = offload_omlx_if_needed(required_gb=required_gb, force=(hw_fit == "heavy" or not meta["draft_preview"]))
             JOB_MANAGER._emit(job_id, "log", {"line": f"[AUTO-RAM] {offload_res['reason']} (free: {offload_res.get('available_gb', '--')} GB)"})
             if offload_res.get("offloaded"):
-                JOB_MANAGER._emit(job_id, "progress", {"progress": 8, "phase": "Auto-Offload Qwen 4…", "rate": "--"})
+                JOB_MANAGER._emit(job_id, "progress", {"progress": 8, "phase": "Auto-Offload LLM…", "rate": "--"})
 
         def _after() -> dict[str, Any]:
             out_file = Path(meta["output_path"])
@@ -1321,7 +1321,7 @@ def start_video_job(**kwargs: Any) -> str:
             JOB_MANAGER._run_subprocess(job_id, cmd, allow_network=False, post_hook=_after, two_stage=two_stage)
         finally:
             if offload_res.get("offloaded") or offload_res.get("needs_restore"):
-                JOB_MANAGER._emit(job_id, "log", {"line": "[AUTO-RAM] Restoring local oMLX Qwen 4 in background…"})
+                JOB_MANAGER._emit(job_id, "log", {"line": "[AUTO-RAM] Restoring local oMLX LLM in background…"})
                 schedule_omlx_restore(offload_res.get("method"))
 
     label = f"{'Draft' if meta['draft_preview'] else 'HQ'} {meta['mode'].upper()} ({meta['model']})"
@@ -1522,12 +1522,12 @@ def start_enhance_job(
         diagnosis_text = ""
 
         try:
-            # Stage 1: Qwen 4 Vision photo diagnosis (while oMLX is still online)
+            # Stage 1: Local vision LLM photo diagnosis (while oMLX is still online)
             if neural_engine == "zimage" and use_qwen_vision and not vision_prompt:
                 JOB_MANAGER._emit(
                     job_id,
                     "progress",
-                    {"progress": 6, "phase": "Stage 1/3 · Qwen 4 Vision inspecting photo…", "rate": "--"},
+                    {"progress": 6, "phase": "Stage 1/3 · Local vision LLM inspecting photo…", "rate": "--"},
                 )
                 diag = diagnose_photo_local(src_path, preset)
                 vision_prompt = str(diag.get("enhancement_prompt") or "").strip()
@@ -1556,7 +1556,7 @@ def start_enhance_job(
                         {"line": f"[AUTO-RAM] {offload_res['reason']} (free: {offload_res.get('available_gb', '--')} GB)"},
                     )
                     if offload_res.get("offloaded"):
-                        JOB_MANAGER._emit(job_id, "progress", {"progress": 10, "phase": "Auto-Offload Qwen 4…", "rate": "--"})
+                        JOB_MANAGER._emit(job_id, "progress", {"progress": 10, "phase": "Auto-Offload LLM…", "rate": "--"})
 
                 if neural_engine == "seedvr2":
                     from PIL import Image, ImageOps
@@ -1766,7 +1766,7 @@ def start_enhance_job(
             tmp_neural.unlink(missing_ok=True)
             tmp_metrics.unlink(missing_ok=True)
             if offload_res.get("offloaded") or offload_res.get("needs_restore"):
-                JOB_MANAGER._emit(job_id, "log", {"line": "[AUTO-RAM] Restoring local oMLX Qwen 4 in background…"})
+                JOB_MANAGER._emit(job_id, "log", {"line": "[AUTO-RAM] Restoring local oMLX LLM in background…"})
                 schedule_omlx_restore(offload_res.get("method"))
 
     summary = f"Enhance {scale_int}× ({mode_clean})"

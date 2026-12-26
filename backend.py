@@ -339,7 +339,7 @@ def api_update_config(req: ConfigUpdate) -> dict[str, Any]:
 
 @app.post("/api/omlx/offload")
 def api_omlx_offload() -> dict[str, Any]:
-    return offload_omlx_if_needed(required_gb=999.0, force=True)
+    return offload_omlx_if_needed(required_gb=999.0, force=True, keep_small_llm=False)
 
 
 @app.post("/api/omlx/restore")

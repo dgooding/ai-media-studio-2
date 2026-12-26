@@ -86,14 +86,17 @@ def get_machine_info() -> dict[str, Any]:
 
 
 def default_config() -> dict[str, Any]:
-    """Return optimal defaults tuned for 64GB Apple Silicon alongside oMLX Qwen 4."""
+    """Return optimal defaults tuned for 64GB Apple Silicon alongside a small oMLX LLM."""
     total_gb = detect_system_memory_gb()
-    # Reserve ample headroom for active oMLX + Qwen4 (~25-28 GB on 64 GB Mac)
+    # Small uncensored VLM (~6 GB resident) stays loaded next to image/video renders;
+    # only much larger oMLX models (e.g. 35B/95B) get force-offloaded.
     low_ram_default = total_gb <= 64
     return {
         "total_ram_gb": total_gb,
         "offline_lock": True,
         "omlx_base_url": "http://127.0.0.1:8000/v1",
+        "omlx_model": "Huihui-Qwen3.5-9B-abliterated-mlx-4bit",
+        "small_llm_max_gb": 12.0,
         "auto_offload_omlx": True,
         "omlx_admin_token": "",
         "ltx_default_quant": "q8",
