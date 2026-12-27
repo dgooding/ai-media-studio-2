@@ -84,6 +84,50 @@ class TestApiRoutes(unittest.TestCase):
             {"killed", "job_id", "cleared_queue", "ram_before_gb", "ram_after_gb", "available_gb"},
         )
 
+    def test_check_release_offline_gate_and_update_available(self) -> None:
+        with patch.object(backend, "load_config", return_value={"offline_lock": True}):
+            blocked = self.client.post("/api/app/check-release", json={})
+        self.assertEqual(blocked.status_code, 403)
+
+        class _FakeResp:
+            def raise_for_status(self) -> None:
+                pass
+
+            def json(self) -> dict:
+                return {
+                    "tag_name": "v1.2.0",
+                    "html_url": "https://github.com/dgooding/ai-media-studio-2/releases/tag/v1.2.0",
+                    "body": "Bug fixes and performance improvements.",
+                    "assets": [
+                        {
+                            "name": "AI-Media-Studio-1.2.0-arm64.dmg",
+                            "browser_download_url": "https://example.com/AI-Media-Studio-1.2.0-arm64.dmg",
+                        }
+                    ],
+                }
+
+        class _FakeClient:
+            def __init__(self, *args, **kwargs) -> None:
+                pass
+
+            def __enter__(self) -> "_FakeClient":
+                return self
+
+            def __exit__(self, *args) -> None:
+                pass
+
+            def get(self, url: str) -> _FakeResp:
+                return _FakeResp()
+
+        with patch.object(backend, "get_app_versions", return_value={"studio_version": "1.0.0"}), \
+             patch.object(backend.httpx, "Client", _FakeClient):
+            ok = self.client.post("/api/app/check-release", json={"allow_online_once": True})
+        self.assertEqual(ok.status_code, 200)
+        data = ok.json()
+        self.assertTrue(data["update_available"])
+        self.assertEqual(data["latest_version"], "1.2.0")
+        self.assertTrue(data["dmg_url"].endswith(".dmg"))
+
 
 if __name__ == "__main__":
     unittest.main()

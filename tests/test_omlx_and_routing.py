@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from studio_core import omlx, runner
+from studio_core import catalog, omlx, runner
 
 
 class TestOmlxAndRouting(unittest.TestCase):
@@ -73,6 +73,25 @@ class TestOmlxAndRouting(unittest.TestCase):
              patch.object(runner, "load_config", return_value={}), \
              patch.object(runner.JOB_MANAGER, "start_job", return_value="vid_stub"):
             self.assertEqual(runner.start_video_job(prompt="hi", model="x/y"), "vid_stub")
+
+    def test_catalog_license_metadata_and_fresh_mac_empty_cache(self) -> None:
+        empty_cache = {"downloaded": False, "incomplete": False, "disk_size_bytes": 0, "disk_size_human": "0 B", "local_path": None}
+        with patch.object(catalog, "_inspect_repo_cache", return_value=empty_cache), \
+             patch.object(catalog, "discover_local_models", return_value=[]):
+            models = catalog.scan_hf_cache(omlx_online=False)
+
+        self.assertGreater(len(models), 0)
+        by_id = {m["id"]: m for m in models}
+        for m in models:
+            self.assertFalse(m["downloaded"])
+            self.assertIn("license", m)
+            self.assertIn("commercial_ok", m)
+
+        self.assertEqual(by_id["AbstractFramework/z-image-turbo-8bit"]["license"], "Apache-2.0")
+        self.assertTrue(by_id["AbstractFramework/z-image-turbo-8bit"]["commercial_ok"])
+        self.assertEqual(by_id["apple/Sharp"]["license"], "Apple Research")
+        self.assertFalse(by_id["apple/Sharp"]["commercial_ok"])
+        self.assertFalse(by_id["darknight9121/FLUX.2-klein-base-9B-bucket-uncensored"]["commercial_ok"])
 
 
 if __name__ == "__main__":
