@@ -30,9 +30,12 @@
     activeJobId: null,
     activeJobLabel: '',
     activeSource: null,
+    queue: [],
     logs: [],
 
     models: [],
+    cacheSummary: null,
+    modelConfirmDelRepo: null,
     history: [],
     presets: { image: [], video: [] },
 
@@ -46,6 +49,8 @@
 
     // Image state
     imgQuality: 'draft',
+    imgAspect: '1:1',
+    imgBatch: 1,
     imgI2IPath: '',
     imgSelectedId: null,
     imgPromptPrev: null,
@@ -53,8 +58,10 @@
 
     // Video state
     vidQuality: 'draft',
+    vidAspect: 'auto',
     vidAudio: true,
     vidI2VPath: '',
+    vidEndPath: '',
     vidSelectedId: null,
     vidPromptPrev: null,
     vidQa: null,
@@ -331,10 +338,9 @@
       ['vid-prog-wrap', 'vid-prog-label', 'vid-prog-pct', 'vid-prog-fill', 'vid-gen-btn', 'vid-stop-btn'],
       ['enh-prog-wrap', 'enh-prog-label', 'enh-prog-pct', 'enh-prog-fill', 'enh-run-btn', 'enh-stop-btn']
     ];
-    sets.forEach(([wrapId, lblId, pctId, fillId, runId, stopId]) => {
+    sets.forEach(([wrapId, lblId, pctId, fillId, _runId, stopId]) => {
       $(wrapId).classList.toggle('hidden', !running);
       $(stopId).classList.toggle('hidden', !running);
-      $(runId).disabled = running;
       if (running) {
         $(lblId).textContent = label || 'Working...';
         const p = Math.max(0, Math.min(100, Math.round(pct)));
@@ -414,14 +420,65 @@
     };
   }
 
-  async function killActiveJob() {
+  function handleJobSubmission(res, label, onDone) {
+    if (res && res.queued) {
+      toast(`Queued (#${res.queue_length || state.queue.length + 1}): ${label}`, 'ok');
+      refreshStatus();
+      return;
+    }
+    attachJobStream(res.job_id, label, onDone);
+  }
+
+  function renderQueueUi() {
+    const wrap = $('footer-queue-wrap');
+    const badge = $('footer-queue-badge');
+    const n = Array.isArray(state.queue) ? state.queue.length : 0;
+    wrap.classList.toggle('hidden', n === 0);
+    badge.textContent = `QUEUE ${n}`;
+  }
+
+  const IMAGE_DIMS = {
+    draft: { '1:1': [512, 512], '16:9': [640, 352], '9:16': [352, 640], '4:3': [576, 448], '3:4': [448, 576] },
+    hq: { '1:1': [1024, 1024], '16:9': [1280, 704], '9:16': [704, 1280], '4:3': [1152, 864], '3:4': [864, 1152] }
+  };
+
+  function getImageTargetDims() {
+    const table = IMAGE_DIMS[state.imgQuality] || IMAGE_DIMS.draft;
+    return table[state.imgAspect] || table['1:1'];
+  }
+
+  function updateImageResReadout() {
+    const [w, h] = getImageTargetDims();
+    $('img-res-readout').textContent = `${w}×${h}`;
+  }
+
+  const VIDEO_DIMS = {
+    draft: { '16:9': [512, 288], '9:16': [288, 512], '1:1': [384, 384] },
+    hq: { '16:9': [1280, 704], '9:16': [704, 1280], '1:1': [768, 768] }
+  };
+
+  function getVideoTargetDims() {
+    if (state.vidAspect === 'auto') return [0, 0];
+    const table = VIDEO_DIMS[state.vidQuality] || VIDEO_DIMS.draft;
+    return table[state.vidAspect] || [0, 0];
+  }
+
+  function updateVideoResReadout() {
+    const [w, h] = getVideoTargetDims();
+    if (w > 0 && h > 0) $('vid-res-readout').textContent = `${w}×${h}`;
+    else if (state.vidI2VPath) $('vid-res-readout').textContent = 'Auto (Keyframe)';
+    else $('vid-res-readout').textContent = state.vidQuality === 'draft' ? '512×288' : '1280×704';
+  }
+
+  async function killActiveJob(clearQueue = false) {
     try {
-      const res = await api('/api/jobs/kill', { method: 'POST' });
+      const res = await api(`/api/jobs/kill${clearQueue ? '?clear_queue=true' : ''}`, { method: 'POST' });
       detachStream();
       state.activeJobId = null;
       setJobUi(false);
       addLog(`KILLED active job · RAM ${res.ram_after_gb ?? '--'} GB used`, 'error');
-      toast(res.killed ? `Stopped render. RAM available: ${res.available_gb ?? '--'} GB.` : 'No active render running.', res.killed ? 'danger' : 'default');
+      const clearedNote = res.cleared_queue ? ` Cleared ${res.cleared_queue} queued.` : '';
+      toast(res.killed ? `Stopped render.${clearedNote} RAM available: ${res.available_gb ?? '--'} GB.` : (clearedNote.trim() || 'No active render running.'), res.killed ? 'danger' : 'default');
       refreshStatus();
     } catch (err) {
       toast(`Stop failed: ${err.message}`, 'danger');
@@ -440,10 +497,10 @@
       state.omlxOnline = !!d.omlx?.online;
 
       const llmMem = d.omlx?.model_memory_gb;
-      $('topbar-llm-dot').className = state.omlxOnline ? 'sq-dot ok' : 'sq-dot danger';
+      $('topbar-llm-dot').className = state.omlxOnline ? 'sq-dot ok' : 'sq-dot';
       $('topbar-llm-text').textContent = state.omlxOnline
         ? `LLM ${llmMem != null ? llmMem.toFixed(1) + 'G' : 'ON'}`
-        : 'LLM OFF';
+        : 'LLM: Rules';
 
       const used = d.memory?.used_gb ?? 0;
       const total = d.memory?.total_gb ?? 0;
@@ -454,9 +511,12 @@
       fill.classList.toggle('high', pct >= 85);
 
       $('sys-machine-short').textContent = total ? `${total.toFixed(0)}GB ${state.machine.chip ? state.machine.chip.replace('Apple ', '') : ''}` : 'LOCAL';
-      $('sys-llm-model').textContent = d.omlx?.model_id || (state.omlxOnline ? 'Online' : 'Offline');
+      $('sys-llm-model').textContent = d.omlx?.model_id || (state.omlxOnline ? 'Online' : 'Built-in templates (oMLX optional)');
       $('sys-offline-switch').classList.toggle('on', !!state.config.offline_lock);
       $('sys-offload-switch').classList.toggle('on', !!state.config.auto_offload_omlx);
+
+      state.queue = Array.isArray(d.queue) ? d.queue : [];
+      renderQueueUi();
 
       const q = state.config.ltx_default_quant || 'q8';
       document.querySelectorAll('#sys-quant-seg button').forEach((b) => b.classList.toggle('active', b.dataset.quant === q));
@@ -483,6 +543,7 @@
     try {
       const d = await api('/api/models');
       state.models = Array.isArray(d.models) ? d.models : [];
+      state.cacheSummary = d.cache_summary || null;
       populateImageSelects();
       populateVideoSelects();
       renderEasyAutoLine();
@@ -580,12 +641,12 @@
   async function promoteToHQ(item) {
     if (!item) return;
     try {
-      const { job_id } = await api('/api/promote-hq', {
+      const res = await api('/api/promote-hq', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ history_id: item.id, use_seedvr2: true })
       });
-      attachJobStream(job_id, 'Rendering HQ version...', () => {
+      handleJobSubmission(res, 'Rendering HQ version...', () => {
         const newest = state.history[0];
         if (newest) {
           if (newest.media_type === 'video') state.vidSelectedId = newest.id;
@@ -603,12 +664,12 @@
   async function triggerDownloadModel(repoId) {
     if (!repoId) return;
     try {
-      const { job_id } = await api('/api/download', {
+      const res = await api('/api/download', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ repo_id: repoId })
       });
-      attachJobStream(job_id, `Downloading ${repoId}...`, () => {
+      handleJobSubmission(res, `Downloading ${repoId}...`, () => {
         toast(`Downloaded ${repoId}`, 'ok');
       });
     } catch (err) {
@@ -810,10 +871,6 @@
   }
 
   async function runEasyGenerate() {
-    if (state.activeJobId) {
-      toast('A render is already running. Stop it first.', 'danger');
-      return;
-    }
     const mode = state.easyMode;
     const best = pickBestModel(mode);
     if (!best) {
@@ -832,7 +889,6 @@
       return;
     }
 
-    $('easy-go-btn').disabled = true;
     try {
       if (mode === 'image') {
         if (state.omlxOnline) {
@@ -845,12 +901,12 @@
             if (e.enhanced_prompt) prompt = e.enhanced_prompt;
           } catch {}
         }
-        const { job_id } = await api('/api/generate/image', {
+        const res = await api('/api/generate/image', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ prompt, model: best.id, draft_preview: false, input_image: '' })
         });
-        attachJobStream(job_id, `Making image (${shortModelName(best.id)})...`, () => {
+        handleJobSubmission(res, `Making image (${shortModelName(best.id)})...`, () => {
           const newest = state.history.find((h) => h.media_type === 'image');
           if (newest) state.easySelectedId = newest.id;
           renderEasyStageAndStrip();
@@ -866,12 +922,12 @@
             if (e.enhanced_prompt) prompt = e.enhanced_prompt;
           } catch {}
         }
-        const { job_id } = await api('/api/generate/video', {
+        const res = await api('/api/generate/video', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ prompt, model: best.id, frames: 97, sync_audio: !!best.supports_audio, draft_preview: false, image_path: '' })
         });
-        attachJobStream(job_id, `Making video (${shortModelName(best.id)})...`, () => {
+        handleJobSubmission(res, `Making video (${shortModelName(best.id)})...`, () => {
           const newest = state.history.find((h) => h.media_type === 'video');
           if (newest) state.easySelectedId = newest.id;
           renderEasyStageAndStrip();
@@ -899,19 +955,18 @@
             if (e.enhanced_prompt) prompt = e.enhanced_prompt;
           } catch {}
         }
-        const { job_id } = await api('/api/generate/video', {
+        const res = await api('/api/generate/video', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ prompt, model: best.id, frames: 97, sync_audio: !!best.supports_audio, draft_preview: false, image_path: state.easyFramePath })
         });
-        attachJobStream(job_id, `Animating photo (${shortModelName(best.id)})...`, () => {
+        handleJobSubmission(res, `Animating photo (${shortModelName(best.id)})...`, () => {
           const newest = state.history.find((h) => h.media_type === 'video');
           if (newest) state.easySelectedId = newest.id;
           renderEasyStageAndStrip();
         });
       }
     } catch (err) {
-      $('easy-go-btn').disabled = false;
       toast(`Failed to start: ${err.message}`, 'danger');
     }
   }
@@ -1037,7 +1092,6 @@
   }
 
   async function runImageGenerate() {
-    if (state.activeJobId) { toast('A render is already running.', 'danger'); return; }
     const prompt = $('img-prompt').value.trim();
     if (!prompt) { toast('Enter a prompt first.', 'danger'); $('img-prompt').focus(); return; }
     const modelId = $('img-model-select').value;
@@ -1052,29 +1106,44 @@
     const imageStrength = parseFloat($('img-strength').value) || 0.75;
     const guidanceRaw = parseFloat($('img-guidance').value);
     const guidance = Number.isFinite(guidanceRaw) && guidanceRaw > 0 ? guidanceRaw : 0;
+    const [width, height] = getImageTargetDims();
+    const count = Math.max(1, state.imgBatch || 1);
 
     try {
-      const { job_id } = await api('/api/generate/image', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt,
-          model: modelId,
-          lora,
-          lora_scale: loraScale,
-          draft_preview: state.imgQuality === 'draft',
-          steps,
-          seed,
-          input_image: state.imgI2IPath || '',
-          image_strength: imageStrength,
-          guidance
-        })
-      });
-      attachJobStream(job_id, `Generating image (${shortModelName(modelId)})...`, () => {
-        const newest = state.history.find((h) => h.media_type === 'image');
-        if (newest) state.imgSelectedId = newest.id;
-        renderImageStageAndStrip();
-      });
+      let queuedCount = 0;
+      for (let i = 0; i < count; i++) {
+        const res = await api('/api/generate/image', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt,
+            model: modelId,
+            lora,
+            lora_scale: loraScale,
+            draft_preview: state.imgQuality === 'draft',
+            width,
+            height,
+            steps,
+            seed: seed >= 0 ? seed + i : -1,
+            input_image: state.imgI2IPath || '',
+            image_strength: imageStrength,
+            guidance
+          })
+        });
+        if (res.queued) {
+          queuedCount += 1;
+        } else {
+          attachJobStream(res.job_id, `Generating image (${shortModelName(modelId)})...`, () => {
+            const newest = state.history.find((h) => h.media_type === 'image');
+            if (newest) state.imgSelectedId = newest.id;
+            renderImageStageAndStrip();
+          });
+        }
+      }
+      if (queuedCount > 0) {
+        toast(count > 1 ? `Submitted ${count} images (${queuedCount} queued).` : `Queued (#${queuedCount}): ${shortModelName(modelId)}`, 'ok');
+        refreshStatus();
+      }
     } catch (err) {
       toast(`Image render failed: ${err.message}`, 'danger');
     }
@@ -1209,7 +1278,6 @@
   }
 
   async function runVideoGenerate() {
-    if (state.activeJobId) { toast('A render is already running.', 'danger'); return; }
     const prompt = $('vid-prompt').value.trim();
     if (!prompt) { toast('Enter a video or motion prompt first.', 'danger'); $('vid-prompt').focus(); return; }
     const modelId = $('vid-model-select').value;
@@ -1222,9 +1290,10 @@
     const strength = parseFloat($('vid-strength').value) || 0.75;
     const lora = $('vid-lora-select').value || '';
     const loraScale = parseFloat($('vid-lora-scale').value) || 0.8;
+    const [width, height] = getVideoTargetDims();
 
     try {
-      const { job_id } = await api('/api/generate/video', {
+      const res = await api('/api/generate/video', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1234,13 +1303,16 @@
           lora_scale: loraScale,
           sync_audio: !!state.vidAudio && !!m.supports_audio,
           draft_preview: state.vidQuality === 'draft',
+          width,
+          height,
           frames,
           strength,
           seed,
-          image_path: state.vidI2VPath || ''
+          image_path: state.vidI2VPath || '',
+          end_image_path: state.vidEndPath || ''
         })
       });
-      attachJobStream(job_id, `Generating video (${shortModelName(modelId)})...`, () => {
+      handleJobSubmission(res, `Generating video (${shortModelName(modelId)})...`, () => {
         const newest = state.history.find((h) => h.media_type === 'video');
         if (newest) state.vidSelectedId = newest.id;
         renderVideoStageAndStrip();
@@ -1444,10 +1516,9 @@
   }
 
   async function runEnhancePhoto() {
-    if (state.activeJobId) { toast('A render is already running.', 'danger'); return; }
     if (!state.enhSourcePath) { toast('Upload or select a photo first.', 'danger'); return; }
     try {
-      const { job_id } = await api('/api/enhance/photo', {
+      const res = await api('/api/enhance/photo', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1463,7 +1534,7 @@
           use_qwen_vision: state.enhVision
         })
       });
-      attachJobStream(job_id, `Enhancing photo (${state.enhScale}× ${state.enhMode})...`, () => {
+      handleJobSubmission(res, `Enhancing photo (${state.enhScale}× ${state.enhMode})...`, () => {
         const newest = state.history.find((h) => h.mode === 'enhance') || state.history.find((h) => h.media_type === 'image');
         if (newest) state.enhResult = newest;
         state.enhView = 'split';
@@ -1500,7 +1571,11 @@
       return String(a.name || '').localeCompare(String(b.name || ''));
     });
 
-    $('models-count').textContent = `${list.length} model${list.length === 1 ? '' : 's'}`;
+    const cs = state.cacheSummary;
+    const cacheText = cs && cs.cached_count != null
+      ? ` · Cache ${cs.total_human || '0 B'} (${cs.cached_count} cached${cs.incomplete_count ? `, ${cs.incomplete_count} partial` : ''})`
+      : '';
+    $('models-count').textContent = `${list.length} model${list.length === 1 ? '' : 's'}${cacheText}`;
     const grid = $('models-grid');
     if (!list.length) {
       grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1;">No models match the current filter.</div>';
@@ -1508,8 +1583,20 @@
     }
 
     grid.innerHTML = list.map((m) => {
+      const isPartial = !m.downloaded && !!m.incomplete;
+      const isDel = state.modelConfirmDelRepo === m.repo_id;
       const sizeTag = m.downloaded ? (m.disk_size_human || 'CACHED') : (m.est_ram_gb ? `~${m.est_ram_gb} GB` : 'REMOTE');
-      const thirdTag = m.gated && !m.hf_token_present ? '<span class="tag danger">GATED</span>' : (m.hw_fit === 'recommended' ? '<span class="tag">64GB FIT</span>' : (m.family ? `<span class="tag">${escapeHtml(String(m.family).toUpperCase())}</span>` : ''));
+      const thirdTag = isPartial
+        ? `<span class="tag danger">PARTIAL ${escapeHtml(m.partial_size_human || '')}</span>`
+        : (m.gated && !m.hf_token_present ? '<span class="tag danger">GATED</span>' : (m.hw_fit === 'recommended' ? '<span class="tag">64GB FIT</span>' : (m.family ? `<span class="tag">${escapeHtml(String(m.family).toUpperCase())}</span>` : '')));
+      let actionsHtml = '';
+      if (m.downloaded) {
+        actionsHtml = `<button class="btn btn-sm ${isDel ? 'btn-danger-solid' : 'btn-danger'}" type="button" data-del-cache="${escapeHtml(m.repo_id)}">${isDel ? 'Confirm?' : 'Delete'}</button>`;
+      } else if (isPartial) {
+        actionsHtml = `<div class="flex-row"><button class="btn btn-sm ${isDel ? 'btn-danger-solid' : 'btn-danger'}" type="button" data-del-cache="${escapeHtml(m.repo_id)}">${isDel ? 'Confirm?' : 'Clean Partial'}</button><button class="btn btn-sm btn-primary" type="button" data-dl-repo="${escapeHtml(m.repo_id)}">Resume</button></div>`;
+      } else {
+        actionsHtml = `<button class="btn btn-sm btn-primary" type="button" data-dl-repo="${escapeHtml(m.repo_id)}">Download</button>`;
+      }
       return `
         <div class="m-card">
           <div>
@@ -1518,7 +1605,7 @@
                 <div class="m-card-title">${escapeHtml(m.name || m.repo_id)}</div>
                 <div class="m-card-repo">${escapeHtml(m.repo_id)}</div>
               </div>
-              <span class="sq-dot ${m.downloaded ? 'ok' : ''}" title="${m.downloaded ? 'Cached' : 'Not cached'}"></span>
+              <span class="sq-dot ${m.downloaded ? 'ok' : (isPartial ? 'danger' : '')}" title="${m.downloaded ? 'Cached' : (isPartial ? 'Partial download' : 'Not cached')}"></span>
             </div>
             ${m.description ? `<div class="m-card-desc" style="margin-top:8px;">${escapeHtml(m.description)}</div>` : ''}
             <div class="m-card-tags" style="margin-top:9px;">
@@ -1528,10 +1615,8 @@
             </div>
           </div>
           <div class="m-card-foot">
-            <span class="mono dim" style="font-size:11px;">${m.downloaded ? 'CACHED' : 'REMOTE'}</span>
-            ${m.downloaded
-              ? '<span class="btn btn-sm" style="cursor:default;">Ready</span>'
-              : `<button class="btn btn-sm btn-primary" type="button" data-dl-repo="${escapeHtml(m.repo_id)}">Download</button>`}
+            <span class="mono dim" style="font-size:11px;">${m.downloaded ? 'CACHED' : (isPartial ? 'PARTIAL' : 'REMOTE')}</span>
+            ${actionsHtml}
           </div>
         </div>
       `;
@@ -1539,6 +1624,38 @@
 
     grid.querySelectorAll('[data-dl-repo]').forEach((b) => {
       b.addEventListener('click', () => triggerDownloadModel(b.dataset.dlRepo));
+    });
+    grid.querySelectorAll('[data-del-cache]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const repoId = b.dataset.delCache;
+        if (!repoId) return;
+        if (state.modelConfirmDelRepo !== repoId) {
+          state.modelConfirmDelRepo = repoId;
+          renderModelsView();
+          setTimeout(() => {
+            if (state.modelConfirmDelRepo === repoId) {
+              state.modelConfirmDelRepo = null;
+              if (state.tab === 'models') renderModelsView();
+            }
+          }, 3500);
+          return;
+        }
+        state.modelConfirmDelRepo = null;
+        try {
+          const res = await api(`/api/models/cache?repo_id=${encodeURIComponent(repoId)}`, { method: 'DELETE' });
+          state.models = Array.isArray(res.models) ? res.models : state.models;
+          state.cacheSummary = res.cache_summary || state.cacheSummary;
+          populateImageSelects();
+          populateVideoSelects();
+          renderEasyAutoLine();
+          renderEnhanceSeedvr2Row();
+          renderModelsView();
+          toast(`Deleted ${repoId} (freed ${res.deleted?.freed_human || 'cache'}).`, 'ok');
+        } catch (err) {
+          renderModelsView();
+          toast(`Delete failed: ${err.message}`, 'danger');
+        }
+      });
     });
   }
 
@@ -1781,9 +1898,16 @@
     });
     $('sys-kill-btn').addEventListener('click', () => {
       $('sys-popover').classList.add('hidden');
-      killActiveJob();
+      killActiveJob(true);
     });
-    $('topbar-stop-btn').addEventListener('click', killActiveJob);
+    $('topbar-stop-btn').addEventListener('click', () => killActiveJob(false));
+    $('footer-queue-clear').addEventListener('click', async () => {
+      try {
+        const res = await api('/api/jobs/queue/clear', { method: 'POST' });
+        toast(`Cleared ${res.cleared || 0} queued job${res.cleared === 1 ? '' : 's'}.`);
+        refreshStatus();
+      } catch (err) { toast(`Clear queue failed: ${err.message}`, 'danger'); }
+    });
 
     // Logs drawer
     $('logs-toggle-btn').addEventListener('click', () => { $('logs-drawer').classList.toggle('hidden'); renderLogs(); });
@@ -1815,7 +1939,7 @@
       renderEasyUploadState();
     });
     $('easy-go-btn').addEventListener('click', runEasyGenerate);
-    $('easy-stop-btn').addEventListener('click', killActiveJob);
+    $('easy-stop-btn').addEventListener('click', () => killActiveJob(false));
 
     // Image view events
     document.querySelectorAll('#img-level-seg button').forEach((b) => {
@@ -1835,8 +1959,23 @@
         document.querySelectorAll('#img-quality-seg button').forEach((x) => x.classList.remove('active'));
         b.classList.add('active');
         state.imgQuality = b.dataset.quality;
-        $('img-res-readout').textContent = state.imgQuality === 'draft' ? '512×512' : '1024×1024';
+        updateImageResReadout();
         syncImageModelMeta();
+      });
+    });
+    document.querySelectorAll('#img-aspect-seg button').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('#img-aspect-seg button').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        state.imgAspect = b.dataset.aspect;
+        updateImageResReadout();
+      });
+    });
+    document.querySelectorAll('#img-batch-seg button').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('#img-batch-seg button').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        state.imgBatch = Number(b.dataset.batch) || 1;
       });
     });
     wireDropzone($('img-i2i-drop'), $('img-i2i-input'), (d) => {
@@ -1861,7 +2000,7 @@
       if (state.imgPromptPrev !== null) { $('img-prompt').value = state.imgPromptPrev; state.imgPromptPrev = null; $('img-undo-btn').classList.add('hidden'); }
     });
     $('img-gen-btn').addEventListener('click', runImageGenerate);
-    $('img-stop-btn').addEventListener('click', killActiveJob);
+    $('img-stop-btn').addEventListener('click', () => killActiveJob(false));
 
     // Video view events
     document.querySelectorAll('#vid-level-seg button').forEach((b) => {
@@ -1878,7 +2017,15 @@
         document.querySelectorAll('#vid-quality-seg button').forEach((x) => x.classList.remove('active'));
         b.classList.add('active');
         state.vidQuality = b.dataset.quality;
-        $('vid-res-readout').textContent = state.vidQuality === 'draft' ? '512×288' : '1280×704';
+        updateVideoResReadout();
+      });
+    });
+    document.querySelectorAll('#vid-aspect-seg button').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('#vid-aspect-seg button').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        state.vidAspect = b.dataset.aspect;
+        updateVideoResReadout();
       });
     });
     $('vid-frames').addEventListener('input', (e) => {
@@ -1900,11 +2047,26 @@
       $('vid-i2v-thumb').src = d.url;
       $('vid-i2v-name').textContent = d.filename;
       $('vid-i2v-meta').textContent = `${d.width}×${d.height} · ${d.file_size_mb} MB`;
+      updateVideoResReadout();
     });
     $('vid-i2v-clear').addEventListener('click', () => {
       state.vidI2VPath = '';
       $('vid-i2v-card').classList.add('hidden');
       $('vid-i2v-drop').classList.remove('hidden');
+      updateVideoResReadout();
+    });
+    wireDropzone($('vid-end-drop'), $('vid-end-input'), (d) => {
+      state.vidEndPath = d.path;
+      $('vid-end-drop').classList.add('hidden');
+      $('vid-end-card').classList.remove('hidden');
+      $('vid-end-thumb').src = d.url;
+      $('vid-end-name').textContent = d.filename;
+      $('vid-end-meta').textContent = `${d.width}×${d.height} · ${d.file_size_mb} MB`;
+    });
+    $('vid-end-clear').addEventListener('click', () => {
+      state.vidEndPath = '';
+      $('vid-end-card').classList.add('hidden');
+      $('vid-end-drop').classList.remove('hidden');
     });
     $('vid-suggest-motion-btn').addEventListener('click', async () => {
       if (!state.vidI2VPath) return;
@@ -1926,7 +2088,7 @@
       if (state.vidPromptPrev !== null) { $('vid-prompt').value = state.vidPromptPrev; state.vidPromptPrev = null; $('vid-undo-btn').classList.add('hidden'); }
     });
     $('vid-gen-btn').addEventListener('click', runVideoGenerate);
-    $('vid-stop-btn').addEventListener('click', killActiveJob);
+    $('vid-stop-btn').addEventListener('click', () => killActiveJob(false));
 
     // Enhance view events
     wireDropzone($('enh-dropzone'), $('enh-file-input'), (d) => {
@@ -1999,7 +2161,7 @@
       });
     });
     $('enh-run-btn').addEventListener('click', runEnhancePhoto);
-    $('enh-stop-btn').addEventListener('click', killActiveJob);
+    $('enh-stop-btn').addEventListener('click', () => killActiveJob(false));
 
     // Interactive split drag
     let draggingSplit = false;

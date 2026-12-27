@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import struct
 from pathlib import Path
 from typing import Any
@@ -1213,8 +1214,26 @@ def _inspect_repo_cache(repo_id: str, is_lora: bool = False, preferred_file: str
     blobs_dir = hf_repo_dir / "blobs"
     if blobs_dir.is_dir() and any(blobs_dir.glob("*.incomplete")):
         # Download in progress/aborted: never advertise a partial snapshot as ready.
+        partial_bytes = 0
+        seen_inodes: set[tuple[int, int]] = set()
+        for item in hf_repo_dir.rglob("*"):
+            if item.is_file() or item.is_symlink():
+                try:
+                    resolved = item.resolve(strict=True)
+                    if not resolved.is_file():
+                        continue
+                    st = resolved.stat()
+                    key = (st.st_dev, st.st_ino)
+                    if key not in seen_inodes:
+                        seen_inodes.add(key)
+                        partial_bytes += st.st_size
+                except OSError:
+                    continue
         return {
             "downloaded": False,
+            "incomplete": True,
+            "partial_size_bytes": partial_bytes,
+            "partial_size_human": _human_size(partial_bytes),
             "disk_size_bytes": 0,
             "disk_size_human": "0 B",
             "local_path": None,
@@ -1247,6 +1266,9 @@ def _inspect_repo_cache(repo_id: str, is_lora: bool = False, preferred_file: str
                     chosen_lora_file = str(safetensors_files[0])
             return {
                 "downloaded": True,
+                "incomplete": False,
+                "partial_size_bytes": 0,
+                "partial_size_human": "0 B",
                 "disk_size_bytes": total_bytes,
                 "disk_size_human": _human_size(total_bytes),
                 "local_path": str(cand),
@@ -1255,10 +1277,87 @@ def _inspect_repo_cache(repo_id: str, is_lora: bool = False, preferred_file: str
 
     return {
         "downloaded": False,
+        "incomplete": False,
+        "partial_size_bytes": 0,
+        "partial_size_human": "0 B",
         "disk_size_bytes": 0,
         "disk_size_human": "0 B",
         "local_path": None,
         "lora_file_path": None,
+    }
+
+
+def _calc_dir_bytes(path: Path) -> int:
+    seen_inodes: set[tuple[int, int]] = set()
+    total = 0
+    for item in path.rglob("*"):
+        try:
+            if item.is_file() and not item.is_symlink():
+                st = item.stat()
+                key = (st.st_dev, st.st_ino)
+                if key not in seen_inodes:
+                    seen_inodes.add(key)
+                    total += st.st_size
+        except OSError:
+            continue
+    return total
+
+
+def get_cache_summary(models: list[dict[str, Any]]) -> dict[str, Any]:
+    """Aggregate deduplicated local cache disk usage across scanned model entries."""
+    seen_downloaded: dict[str, int] = {}
+    seen_incomplete: dict[str, int] = {}
+    for m in models:
+        rid = str(m.get("repo_id") or "")
+        if not rid:
+            continue
+        if m.get("downloaded"):
+            seen_downloaded[rid] = max(seen_downloaded.get(rid, 0), int(m.get("disk_size_bytes") or 0))
+        elif m.get("incomplete"):
+            seen_incomplete[rid] = max(seen_incomplete.get(rid, 0), int(m.get("partial_size_bytes") or 0))
+    total_bytes = sum(seen_downloaded.values()) + sum(seen_incomplete.values())
+    return {
+        "total_bytes": total_bytes,
+        "total_human": _human_size(total_bytes),
+        "cached_count": len(seen_downloaded),
+        "incomplete_count": len(seen_incomplete),
+    }
+
+
+def delete_model_cache(repo_id: str) -> dict[str, Any]:
+    """Safely remove a model's HF Hub cache and/or studio-local weights directory."""
+    rid = (repo_id or "").strip()
+    if not re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", rid) or ".." in rid.split("/"):
+        raise ValueError("Invalid repo_id format; expected 'owner/repo'.")
+
+    hf_root = HF_HUB_CACHE.resolve()
+    models_root = MODELS_DIR.resolve()
+    targets: list[Path] = []
+
+    hf_target = _hf_cache_dir_for_repo(rid).resolve()
+    if hf_target.parent == hf_root and hf_target.name.startswith("models--") and hf_target.exists():
+        targets.append(hf_target)
+
+    for leaf in (rid.split("/")[-1], rid.replace("/", "--")):
+        local_target = (MODELS_DIR / leaf).resolve()
+        if local_target.parent == models_root and local_target.exists() and local_target.is_dir():
+            targets.append(local_target)
+
+    if not targets:
+        raise FileNotFoundError(f"No cached files found for {rid}")
+
+    freed = 0
+    removed: list[str] = []
+    for t in targets:
+        freed += _calc_dir_bytes(t)
+        shutil.rmtree(t)
+        removed.append(str(t))
+
+    return {
+        "repo_id": rid,
+        "freed_bytes": freed,
+        "freed_human": _human_size(freed),
+        "removed": removed,
     }
 
 

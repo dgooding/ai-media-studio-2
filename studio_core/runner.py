@@ -576,13 +576,16 @@ class _ProgressTracker:
 
 
 class JobManager:
-    """Tracks the single active render/download subprocess with strict process-group cleanup."""
+    """Tracks the active render/download subprocess plus a thread-safe FIFO render queue."""
+
+    MAX_QUEUE = 20
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._jobs: dict[str, dict[str, Any]] = {}
         self._active_job_id: str | None = None
         self._active_proc: subprocess.Popen[str] | None = None
+        self._queue: list[tuple[str, Any]] = []
         self._subscribers: dict[str, list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]]] = {}
 
     def _emit(self, job_id: str, event_type: str, payload: dict[str, Any]) -> None:
@@ -628,7 +631,7 @@ class JobManager:
             if job:
                 for line in job["logs"][-100:]:
                     q.put_nowait({"type": "log", "job_id": job_id, "line": line})
-                if job["status"] == "running":
+                if job["status"] in ("running", "queued"):
                     q.put_nowait(
                         {
                             "type": "progress",
@@ -685,10 +688,103 @@ class JobManager:
             j = self._jobs.get(job_id)
             return dict(j) if j else None
 
-    def kill_active_job(self) -> dict[str, Any]:
+    def get_queue(self) -> list[dict[str, Any]]:
+        with self._lock:
+            out: list[dict[str, Any]] = []
+            for idx, (jid, _) in enumerate(self._queue, start=1):
+                j = self._jobs.get(jid)
+                if j and j.get("status") == "queued":
+                    out.append(
+                        {
+                            "id": j["id"],
+                            "kind": j["kind"],
+                            "summary": j.get("summary", ""),
+                            "position": idx,
+                            "phase": j.get("phase") or f"Queued (#{idx})…",
+                        }
+                    )
+            return out
+
+    def _renumber_queue_locked(self) -> None:
+        for idx, (jid, _) in enumerate(self._queue, start=1):
+            j = self._jobs.get(jid)
+            if j and j.get("status") == "queued":
+                j["phase"] = f"Queued (#{idx})…"
+
+    def _pop_next_queued_locked(self) -> tuple[str, Any] | None:
+        while self._queue:
+            next_id, next_fn = self._queue.pop(0)
+            j = self._jobs.get(next_id)
+            if j and j.get("status") == "queued":
+                j["status"] = "running"
+                j["started_at"] = time.time()
+                j["phase"] = "Starting local MLX job…"
+                self._active_job_id = next_id
+                self._renumber_queue_locked()
+                return next_id, next_fn
+        return None
+
+    def _launch_worker(self, job_id: str, fn: Any) -> None:
+        def _worker() -> None:
+            next_item: tuple[str, Any] | None = None
+            try:
+                fn(job_id)
+            except Exception as exc:
+                job = self._jobs.get(job_id)
+                if job and job.get("status") != "killed":
+                    self._emit(job_id, "error", {"error": str(exc)})
+            finally:
+                with self._lock:
+                    if self._active_job_id == job_id:
+                        self._active_proc = None
+                        self._active_job_id = None
+                    if self._active_job_id is None:
+                        next_item = self._pop_next_queued_locked()
+                if next_item is not None:
+                    next_id, next_fn = next_item
+                    self._emit(next_id, "progress", {"progress": 0, "phase": "Starting local MLX job…", "rate": ""})
+                    self._launch_worker(next_id, next_fn)
+
+        t = threading.Thread(target=_worker, daemon=True, name=f"studio-job-{job_id}")
+        t.start()
+
+    def cancel_queued_job(self, job_id: str) -> bool:
+        with self._lock:
+            before = len(self._queue)
+            self._queue = [(jid, fn) for (jid, fn) in self._queue if jid != job_id]
+            removed = len(self._queue) < before
+            if removed:
+                j = self._jobs.get(job_id)
+                if j and j.get("status") == "queued":
+                    j["status"] = "killed"
+                    j["finished_at"] = time.time()
+                    j["error"] = "Cancelled from queue"
+                self._renumber_queue_locked()
+        if removed:
+            self._emit(job_id, "killed", {"error": "Cancelled from queue"})
+        return removed
+
+    def clear_queue(self) -> int:
+        cancelled_ids: list[str] = []
+        with self._lock:
+            for jid, _ in self._queue:
+                j = self._jobs.get(jid)
+                if j and j.get("status") == "queued":
+                    j["status"] = "killed"
+                    j["finished_at"] = time.time()
+                    j["error"] = "Cleared from queue"
+                    cancelled_ids.append(jid)
+            self._queue.clear()
+        for jid in cancelled_ids:
+            self._emit(jid, "killed", {"error": "Cleared from queue"})
+        return len(cancelled_ids)
+
+    def kill_active_job(self, clear_queue: bool = False) -> dict[str, Any]:
         """Panic Flush: terminate active subprocess group immediately and free unified RAM."""
+        cleared_count = self.clear_queue() if clear_queue else 0
         ram_before = get_memory_telemetry()
         killed_id: str | None = None
+        next_item: tuple[str, Any] | None = None
         with self._lock:
             proc = self._active_proc
             killed_id = self._active_job_id
@@ -710,14 +806,19 @@ class JobManager:
                         pass
             self._active_proc = None
             self._active_job_id = None
+            if not killed_id and not clear_queue:
+                next_item = self._pop_next_queued_locked()
 
         if killed_id:
             self._emit(killed_id, "killed", {"error": "Killed by user (Panic Flush)"})
+        if next_item is not None:
+            self._launch_worker(*next_item)
         time.sleep(0.3)
         ram_after = get_memory_telemetry()
         return {
             "killed": bool(killed_id),
             "job_id": killed_id,
+            "cleared_queue": cleared_count,
             "ram_before_gb": ram_before["used_gb"],
             "ram_after_gb": ram_after["used_gb"],
             "available_gb": ram_after["available_gb"],
@@ -725,6 +826,10 @@ class JobManager:
 
     def _subprocess_env(self, allow_network: bool = False) -> dict[str, str]:
         env = os.environ.copy()
+        venv_bin = str(STUDIO_HOME / ".venv" / "bin")
+        cur_path = env.get("PATH", "")
+        if venv_bin not in cur_path.split(os.pathsep):
+            env["PATH"] = f"{venv_bin}{os.pathsep}{cur_path}" if cur_path else venv_bin
         cfg = load_config()
         if cfg.get("offline_lock", True) and not allow_network:
             env["HF_HUB_OFFLINE"] = "1"
@@ -797,14 +902,7 @@ class JobManager:
             tail = "\n".join((job or {}).get("logs", [])[-15:])
             raise RuntimeError(f"Subprocess exited with code {rc}.\n{tail}")
 
-        try:
-            result = post_hook() if post_hook else {"ok": True}
-        finally:
-            if emit_done:
-                with self._lock:
-                    if self._active_job_id == job_id:
-                        self._active_proc = None
-                        self._active_job_id = None
+        result = post_hook() if post_hook else {"ok": True}
 
         if emit_done:
             self._emit(
@@ -820,59 +918,72 @@ class JobManager:
         kind: str,
         summary: str,
         fn: Any,
+        *,
+        allow_queue: bool = True,
     ) -> str:
-        """Start an isolated background job; rejects if another heavy job is active."""
+        """Start an isolated background job or enqueue it FIFO if another job is active."""
+        queued = False
         with self._lock:
-            if self._active_job_id is not None:
-                active = self._jobs.get(self._active_job_id, {})
-                if active.get("status") == "running":
-                    raise RuntimeError(
-                        f"Another job is currently active ({active.get('kind')}: {active.get('summary')}). "
-                        "Wait for completion or click 'Kill Active Render & Free RAM'."
-                    )
-            # Keep bookkeeping bounded across long uptimes: drop the oldest finished jobs.
+            # Keep bookkeeping bounded across long uptimes: drop the oldest finished jobs only.
             finished = [jid for jid, j in self._jobs.items() if j.get("status") in ("done", "error", "killed")]
             for old_id in finished[:-40]:
                 self._jobs.pop(old_id, None)
             job_id = uuid.uuid4().hex[:12]
-            self._jobs[job_id] = {
-                "id": job_id,
-                "kind": kind,
-                "summary": summary,
-                "status": "running",
-                "progress": 0,
-                "phase": "Starting local MLX job…",
-                "rate": "",
-                "eta_sec": None,
-                "step": None,
-                "total_steps": None,
-                "started_at": time.time(),
-                "finished_at": None,
-                "logs": [],
-                "result": None,
-                "error": None,
-            }
-            self._active_job_id = job_id
+            busy = False
+            if self._active_job_id is not None:
+                active = self._jobs.get(self._active_job_id, {})
+                busy = active.get("status") == "running"
+            if busy:
+                if not allow_queue:
+                    active = self._jobs.get(self._active_job_id or "", {})
+                    raise RuntimeError(
+                        f"Another job is currently active ({active.get('kind')}: {active.get('summary')}). "
+                        "Wait for completion or click Stop."
+                    )
+                if len(self._queue) >= self.MAX_QUEUE:
+                    raise RuntimeError(f"Render queue is full (max {self.MAX_QUEUE} jobs).")
+                pos = len(self._queue) + 1
+                self._jobs[job_id] = {
+                    "id": job_id,
+                    "kind": kind,
+                    "summary": summary,
+                    "status": "queued",
+                    "progress": 0,
+                    "phase": f"Queued (#{pos})…",
+                    "rate": "",
+                    "eta_sec": None,
+                    "step": None,
+                    "total_steps": None,
+                    "started_at": None,
+                    "finished_at": None,
+                    "logs": [],
+                    "result": None,
+                    "error": None,
+                }
+                self._queue.append((job_id, fn))
+                queued = True
+            else:
+                self._jobs[job_id] = {
+                    "id": job_id,
+                    "kind": kind,
+                    "summary": summary,
+                    "status": "running",
+                    "progress": 0,
+                    "phase": "Starting local MLX job…",
+                    "rate": "",
+                    "eta_sec": None,
+                    "step": None,
+                    "total_steps": None,
+                    "started_at": time.time(),
+                    "finished_at": None,
+                    "logs": [],
+                    "result": None,
+                    "error": None,
+                }
+                self._active_job_id = job_id
 
-        def _worker() -> None:
-            try:
-                fn(job_id)
-            except Exception as exc:
-                with self._lock:
-                    if self._active_job_id == job_id:
-                        self._active_proc = None
-                        self._active_job_id = None
-                job = self._jobs.get(job_id)
-                if job and job.get("status") != "killed":
-                    self._emit(job_id, "error", {"error": str(exc)})
-            finally:
-                with self._lock:
-                    if self._active_job_id == job_id:
-                        self._active_proc = None
-                        self._active_job_id = None
-
-        t = threading.Thread(target=_worker, daemon=True, name=f"studio-job-{job_id}")
-        t.start()
+        if not queued:
+            self._launch_worker(job_id, fn)
         return job_id
 
     def wait_for_job(self, job_id: str, timeout: float = 1800.0) -> dict[str, Any]:
@@ -1065,6 +1176,7 @@ def build_video_job_args(
     frames: int = 0,
     seed: int = -1,
     image_path: str = "",
+    end_image_path: str = "",
     strength: float = 0.85,
     parent_id: str | None = None,
 ) -> tuple[list[str], dict[str, Any]]:
@@ -1151,6 +1263,9 @@ def build_video_job_args(
         if image_path:
             img_resolved = str(Path(image_path).expanduser().resolve())
             cmd.extend(["--image", img_resolved, "0", str(round(float(strength), 3)), "auto"])
+        if end_image_path:
+            end_resolved = str(Path(end_image_path).expanduser().resolve())
+            cmd.extend(["--image", end_resolved, "last", str(round(float(strength), 3)), "guide"])
         if lora.strip():
             lora_arg, _ = _resolve_lora_arg(lora.strip())
             cmd.extend(["--lora", lora_arg, str(round(float(lora_scale), 3))])
@@ -1209,7 +1324,8 @@ def build_video_job_args(
         "fps": fps,
         "seed": resolved_seed,
         "input_image": image_path or None,
-        "strength": float(strength) if image_path else None,
+        "end_image": end_image_path or None,
+        "strength": float(strength) if (image_path or end_image_path) else None,
         "output_path": str(out_path),
         "output_url": f"/outputs/{out_path.name}",
         "parent_id": parent_id,
@@ -1378,6 +1494,7 @@ def start_promote_hq_job(history_id: str, use_seedvr2: bool = True) -> str:
         frames=_snap_ltx_frames(draft_frames),
         seed=int(item["seed"]),
         image_path=item.get("input_image") or "",
+        end_image_path=item.get("end_image") or "",
         strength=float(item.get("strength") or 0.85),
         parent_id=item["id"],
     )
@@ -1868,4 +1985,4 @@ def start_app_update_job() -> str:
             progress_range=(5, 99),
         )
 
-    return JOB_MANAGER.start_job("update", "Update App & MLX Engines", _run)
+    return JOB_MANAGER.start_job("update", "Update App & MLX Engines", _run, allow_queue=False)

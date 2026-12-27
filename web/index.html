@@ -329,6 +329,24 @@
                 <span class="acc-chev mono">&gt;</span>
               </button>
               <div class="acc-body">
+                <div>
+                  <div class="field-label"><span>Aspect Ratio</span></div>
+                  <div class="seg seg-full seg-sm" id="img-aspect-seg">
+                    <button class="active" data-aspect="1:1" type="button">1:1</button>
+                    <button data-aspect="16:9" type="button">16:9</button>
+                    <button data-aspect="9:16" type="button">9:16</button>
+                    <button data-aspect="4:3" type="button">4:3</button>
+                    <button data-aspect="3:4" type="button">3:4</button>
+                  </div>
+                </div>
+                <div>
+                  <div class="field-label"><span>Batch (Queue Variations)</span></div>
+                  <div class="seg seg-full seg-sm" id="img-batch-seg">
+                    <button class="active" data-batch="1" type="button">1</button>
+                    <button data-batch="2" type="button">2</button>
+                    <button data-batch="4" type="button">4</button>
+                  </div>
+                </div>
                 <div class="row-2">
                   <div>
                     <div class="field-label"><span>Seed (-1 random)</span></div>
@@ -477,6 +495,24 @@
                     </div>
                   </div>
                 </div>
+                <div style="margin-top:8px;">
+                  <div class="field-label"><span class="k">End Frame (Last Keyframe · LTX-2)</span></div>
+                  <input type="file" id="vid-end-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
+                  <div class="dropzone" id="vid-end-drop" tabindex="0" role="button">
+                    <div>Optional end frame for transitions</div>
+                    <div class="dropzone-sub">PNG / JPG / WEBP</div>
+                  </div>
+                  <div class="source-card hidden" id="vid-end-card">
+                    <div class="source-thumb"><img id="vid-end-thumb" alt="End keyframe" /></div>
+                    <div class="source-meta">
+                      <div class="source-name" id="vid-end-name">end.png</div>
+                      <div class="source-sub" id="vid-end-meta">--</div>
+                      <div class="source-actions">
+                        <button class="btn btn-sm btn-ghost" type="button" id="vid-end-clear">Clear</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -500,6 +536,15 @@
                 <span class="acc-chev mono">&gt;</span>
               </button>
               <div class="acc-body">
+                <div>
+                  <div class="field-label"><span>Aspect Ratio</span></div>
+                  <div class="seg seg-full seg-sm" id="vid-aspect-seg">
+                    <button class="active" data-aspect="auto" type="button">Auto</button>
+                    <button data-aspect="16:9" type="button">16:9</button>
+                    <button data-aspect="9:16" type="button">9:16</button>
+                    <button data-aspect="1:1" type="button">1:1</button>
+                  </div>
+                </div>
                 <div class="slider-row">
                   <div class="slider-head"><span>Motion Strength</span><span id="vid-strength-val">0.75</span></div>
                   <input type="range" class="flat-range" id="vid-strength" min="0.1" max="1" step="0.05" value="0.75" />
@@ -852,10 +897,16 @@
       <span class="sq-dot ok" id="footer-dot"></span>
       <span id="footer-status" class="truncate">IDLE · Local MLX ready</span>
     </div>
-    <button class="bottom-bar-btn" id="logs-toggle-btn" type="button">
-      <span>Logs</span>
-      <span id="logs-count-badge">0</span>
-    </button>
+    <div class="flex-row" style="height:100%; gap:0;">
+      <div class="hidden" id="footer-queue-wrap" style="height:100%; display:inline-flex; align-items:center; gap:6px; padding-left:10px; border-left:1px solid var(--border);">
+        <span class="tag signal" id="footer-queue-badge">QUEUE 0</span>
+        <button class="bottom-bar-btn" id="footer-queue-clear" type="button" style="border-left:0; padding:0 10px;">Clear</button>
+      </div>
+      <button class="bottom-bar-btn" id="logs-toggle-btn" type="button">
+        <span>Logs</span>
+        <span id="logs-count-badge">0</span>
+      </button>
+    </div>
   </footer>
 
   <!-- Custom Repo / LoRA Modal -->

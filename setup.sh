@@ -14,13 +14,6 @@ if ! command -v uv >/dev/null 2>&1; then
   export PATH="$HOME/.local/bin:$PATH"
 fi
 
-for tool in ffmpeg git; do
-  if ! command -v "$tool" >/dev/null 2>&1; then
-    echo "Missing required tool: $tool (install via Homebrew: 'brew install $tool')"
-    exit 1
-  fi
-done
-
 mkdir -p models outputs engines
 
 if [ ! -x "$STUDIO_DIR/.venv/bin/python" ]; then
@@ -30,7 +23,15 @@ else
   echo "[1/3] Studio venv already present; ensuring packages..."
 fi
 uv pip install --python "$STUDIO_DIR/.venv/bin/python" \
-  fastapi uvicorn python-multipart huggingface_hub hf-xet mcp httpx psutil pillow
+  fastapi uvicorn python-multipart huggingface_hub hf-xet mcp httpx psutil pillow imageio-ffmpeg
+"$STUDIO_DIR/.venv/bin/python" - <<'PY'
+import os, pathlib, imageio_ffmpeg
+src = pathlib.Path(imageio_ffmpeg.get_ffmpeg_exe())
+dst = pathlib.Path(".venv/bin/ffmpeg")
+if dst.exists() or dst.is_symlink():
+    dst.unlink()
+os.symlink(src, dst)
+PY
 
 if [ ! -x "$STUDIO_DIR/.venv-mlxgen/bin/mlxgen" ]; then
   echo "[2/3] Creating isolated mlx-gen venv (.venv-mlxgen, Python 3.12)..."
@@ -43,9 +44,15 @@ else
   uv pip install --python "$STUDIO_DIR/.venv-mlxgen/bin/python" opencv-python-headless numpy pillow >/dev/null
 fi
 
-if [ ! -d "$STUDIO_DIR/engines/ltx-2-mlx/.git" ]; then
-  echo "[3/3] Cloning dgrauet/ltx-2-mlx into engines/ltx-2-mlx..."
-  git clone --depth 1 https://github.com/dgrauet/ltx-2-mlx.git "$STUDIO_DIR/engines/ltx-2-mlx"
+if [ ! -f "$STUDIO_DIR/engines/ltx-2-mlx/pyproject.toml" ]; then
+  echo "[3/3] Fetching dgrauet/ltx-2-mlx into engines/ltx-2-mlx..."
+  mkdir -p "$STUDIO_DIR/engines/ltx-2-mlx"
+  if command -v git >/dev/null 2>&1; then
+    git clone --depth 1 https://github.com/dgrauet/ltx-2-mlx.git "$STUDIO_DIR/engines/ltx-2-mlx"
+  else
+    curl -LsSf https://github.com/dgrauet/ltx-2-mlx/archive/refs/heads/main.tar.gz \
+      | tar -xz --strip-components=1 -C "$STUDIO_DIR/engines/ltx-2-mlx"
+  fi
 else
   echo "[3/3] ltx-2-mlx repo already present; syncing..."
 fi

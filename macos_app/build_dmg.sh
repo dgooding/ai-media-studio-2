@@ -32,8 +32,9 @@ Install
 First-Time Setup
 ----------------
 No AI models are bundled in this DMG to keep the download tiny.
-- On a new Mac, ensure Homebrew tools `ffmpeg` and `git` are installed:
-    brew install ffmpeg git
+- Zero Homebrew prerequisites needed (`ffmpeg` and `git` are NOT required).
+  The app installs a bundled static ARM64 `ffmpeg` via `imageio-ffmpeg` and
+  fetches `ltx-2-mlx` via tarball automatically when `git` is absent.
 - On first launch, the app automatically installs the isolated Python/MLX
   runtimes into:
     ~/Library/Application Support/AI Media Studio/

@@ -31,7 +31,15 @@ fi
 if [ -x "$STUDIO_DIR/.venv/bin/python" ]; then
   echo "[2/4] Updating studio backend packages..."
   uv pip install --python "$STUDIO_DIR/.venv/bin/python" -U \
-    fastapi uvicorn python-multipart huggingface_hub hf-xet mcp httpx psutil pillow
+    fastapi uvicorn python-multipart huggingface_hub hf-xet mcp httpx psutil pillow imageio-ffmpeg
+  "$STUDIO_DIR/.venv/bin/python" - <<'PY'
+import os, pathlib, imageio_ffmpeg
+src = pathlib.Path(imageio_ffmpeg.get_ffmpeg_exe())
+dst = pathlib.Path(".venv/bin/ffmpeg")
+if dst.exists() or dst.is_symlink():
+    dst.unlink()
+os.symlink(src, dst)
+PY
 else
   echo "[2/4] Studio venv missing; running setup.sh..."
   /bin/bash "$STUDIO_DIR/setup.sh"
@@ -56,6 +64,14 @@ if [ -d "$STUDIO_DIR/engines/ltx-2-mlx/.git" ]; then
       && git reset --hard FETCH_HEAD \
       && uv sync --python 3.12
   )
+elif [ -f "$STUDIO_DIR/engines/ltx-2-mlx/pyproject.toml" ]; then
+  echo "[4/4] Updating ltx-2-mlx engine from tarball (no git required)..."
+  TMP_LTX="$(mktemp -d)"
+  curl -LsSf https://github.com/dgrauet/ltx-2-mlx/archive/refs/heads/main.tar.gz \
+    | tar -xz --strip-components=1 -C "$TMP_LTX"
+  rsync -a --exclude='.venv' "$TMP_LTX/" "$STUDIO_DIR/engines/ltx-2-mlx/"
+  rm -rf "$TMP_LTX"
+  (cd "$STUDIO_DIR/engines/ltx-2-mlx" && uv sync --python 3.12)
 else
   echo "[4/4] ltx-2-mlx repo missing — skipping."
 fi

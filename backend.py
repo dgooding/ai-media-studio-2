@@ -20,13 +20,16 @@ from pydantic import BaseModel, Field
 
 from studio_core.catalog import (
     add_custom_model,
+    delete_model_cache,
     discover_hf_models,
+    get_cache_summary,
     import_discovered_model,
     scan_hf_cache,
 )
 from studio_core.config import (
     MODELS_DIR,
     OUTPUTS_DIR,
+    STUDIO_HOME,
     THUMBS_DIR,
     UPLOADS_DIR,
     WEB_DIR,
@@ -174,6 +177,7 @@ class VideoGenReq(BaseModel):
     frames: int = 0
     seed: int = -1
     image_path: str = ""
+    end_image_path: str = ""
     strength: float = Field(default=0.85, ge=0.0, le=1.0)
 
 
@@ -202,6 +206,30 @@ class EnhancePhotoReq(BaseModel):
 
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+
+
+def _find_ffmpeg() -> str:
+    venv_ffmpeg = STUDIO_HOME / ".venv" / "bin" / "ffmpeg"
+    if venv_ffmpeg.is_file() and venv_ffmpeg.stat().st_mode & 0o111:
+        return str(venv_ffmpeg)
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    hb_ffmpeg = Path("/opt/homebrew/bin/ffmpeg")
+    if hb_ffmpeg.is_file():
+        return str(hb_ffmpeg)
+    import imageio_ffmpeg
+
+    return imageio_ffmpeg.get_ffmpeg_exe()
+
+
+def _job_start_response(job_id: str) -> dict[str, Any]:
+    job = JOB_MANAGER.get_job(job_id) or {}
+    return {
+        "job_id": job_id,
+        "queued": job.get("status") == "queued",
+        "queue_length": len(JOB_MANAGER.get_queue()),
+    }
 
 
 def _resolve_studio_media_path(path_or_url: str) -> Path:
@@ -273,7 +301,7 @@ def serve_thumbnail(rel_path: str, w: int = Query(default=360, ge=64, le=1600)) 
         tmp_path = THUMBS_DIR / f".tmp_{src.stem}_{key}_{uuid.uuid4().hex[:6]}.jpg"
         try:
             if src.suffix.lower() in {".mp4", ".mov", ".webm", ".mkv"}:
-                ffmpeg_bin = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
+                ffmpeg_bin = _find_ffmpeg()
                 vf = f"scale='min(iw,{w})':-2"
                 res = subprocess.run(
                     [
@@ -343,6 +371,7 @@ def api_status() -> dict[str, Any]:
         "machine": get_machine_info(),
         "omlx": get_omlx_status(timeout=1.5),
         "active_job": JOB_MANAGER.get_active_job(),
+        "queue": JOB_MANAGER.get_queue(),
         "hf_token_present": check_hf_token(),
     }
 
@@ -379,7 +408,30 @@ def api_omlx_restore() -> dict[str, Any]:
 def api_models() -> dict[str, Any]:
     omlx_up = get_omlx_status(timeout=0.6).get("online", True)
     models = scan_hf_cache(omlx_online=omlx_up)
-    return {"models": models, "hf_token_present": check_hf_token()}
+    return {
+        "models": models,
+        "cache_summary": get_cache_summary(models),
+        "hf_token_present": check_hf_token(),
+    }
+
+
+@app.delete("/api/models/cache")
+def api_delete_model_cache(repo_id: str = Query(...)) -> dict[str, Any]:
+    if JOB_MANAGER.get_active_job():
+        raise HTTPException(status_code=409, detail="Stop the active render or download before deleting model cache.")
+    try:
+        deleted = delete_model_cache(repo_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    omlx_up = get_omlx_status(timeout=0.6).get("online", True)
+    models = scan_hf_cache(omlx_online=omlx_up)
+    return {
+        "deleted": deleted,
+        "models": models,
+        "cache_summary": get_cache_summary(models),
+    }
 
 
 @app.post("/api/models/custom")
@@ -424,7 +476,7 @@ def api_import_model(entry: dict[str, Any]) -> dict[str, Any]:
 def api_download(req: DownloadReq) -> dict[str, Any]:
     try:
         job_id = start_download_job(req.repo_id)
-        return {"job_id": job_id}
+        return _job_start_response(job_id)
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -489,7 +541,7 @@ def api_enhance_photo(req: EnhancePhotoReq) -> dict[str, Any]:
             use_qwen_vision=req.use_qwen_vision,
             seed=req.seed,
         )
-        return {"job_id": job_id}
+        return _job_start_response(job_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -555,7 +607,7 @@ def api_generate_image(req: ImageGenReq) -> dict[str, Any]:
             mlx_low_ram=req.mlx_low_ram,
             use_seedvr2_hq=req.use_seedvr2_hq,
         )
-        return {"job_id": job_id}
+        return _job_start_response(job_id)
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -564,6 +616,7 @@ def api_generate_image(req: ImageGenReq) -> dict[str, Any]:
 def api_generate_video(req: VideoGenReq) -> dict[str, Any]:
     try:
         input_img = str(_resolve_studio_media_path(req.image_path)) if req.image_path.strip() else ""
+        end_img = str(_resolve_studio_media_path(req.end_image_path)) if req.end_image_path.strip() else ""
         job_id = start_video_job(
             prompt=req.prompt,
             model=req.model,
@@ -577,9 +630,10 @@ def api_generate_video(req: VideoGenReq) -> dict[str, Any]:
             frames=req.frames,
             seed=req.seed,
             image_path=input_img,
+            end_image_path=end_img,
             strength=req.strength,
         )
-        return {"job_id": job_id}
+        return _job_start_response(job_id)
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -588,7 +642,7 @@ def api_generate_video(req: VideoGenReq) -> dict[str, Any]:
 def api_promote_hq(req: PromoteHQReq) -> dict[str, Any]:
     try:
         job_id = start_promote_hq_job(req.history_id, use_seedvr2=req.use_seedvr2)
-        return {"job_id": job_id}
+        return _job_start_response(job_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -596,8 +650,18 @@ def api_promote_hq(req: PromoteHQReq) -> dict[str, Any]:
 
 
 @app.post("/api/jobs/kill")
-def api_kill_active_job() -> dict[str, Any]:
-    return JOB_MANAGER.kill_active_job()
+def api_kill_active_job(clear_queue: bool = Query(default=False)) -> dict[str, Any]:
+    return JOB_MANAGER.kill_active_job(clear_queue=clear_queue)
+
+
+@app.post("/api/jobs/queue/clear")
+def api_clear_queue() -> dict[str, Any]:
+    return {"cleared": JOB_MANAGER.clear_queue()}
+
+
+@app.delete("/api/jobs/queue/{job_id}")
+def api_cancel_queued_job(job_id: str) -> dict[str, Any]:
+    return {"cancelled": JOB_MANAGER.cancel_queued_job(job_id)}
 
 
 @app.get("/api/jobs/{job_id}")
