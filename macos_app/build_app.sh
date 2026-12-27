@@ -3,10 +3,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 STUDIO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-VERSION="${APP_VERSION:-1.1.0}"
+VERSION="${APP_VERSION:-1.2.0}"
+BUILD_NUMBER="${BUILD_NUMBER:-$(git -C "$STUDIO_DIR" rev-list --count HEAD 2>/dev/null || echo 1)}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 RELEASE_BUILD="${RELEASE_BUILD:-0}"
-APP_PATH="/Applications/AI Media Studio.app"
+APP_PATH="${APP_PATH:-/Applications/AI Media Studio.app}"
 CONTENTS_DIR="$APP_PATH/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
@@ -135,7 +136,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key>
   <string>${VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>${BUILD_NUMBER}</string>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>LSMinimumSystemVersion</key>
@@ -150,11 +151,14 @@ ${DEV_CHECKOUT_PLIST}
 </plist>
 PLIST
 
-# 6. Sign the app bundle (ad-hoc by default, Developer ID + hardened runtime when supplied)
+# 6. Sign inner-out (executable first, then bundle; no deprecated --deep)
+ENTITLEMENTS="$SCRIPT_DIR/entitlements.plist"
 if [ "$SIGN_IDENTITY" = "-" ]; then
-  codesign --force --deep --sign - "$APP_PATH"
+  codesign --force --sign - "$MACOS_DIR/AIMediaStudio"
+  codesign --force --sign - "$APP_PATH"
 else
-  codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_PATH"
+  codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS" --sign "$SIGN_IDENTITY" "$MACOS_DIR/AIMediaStudio"
+  codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS" --sign "$SIGN_IDENTITY" "$APP_PATH"
 fi
 codesign --verify --deep --strict "$APP_PATH"
 

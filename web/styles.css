@@ -9,7 +9,7 @@
   --border-strong: #3A3A44;
   --ink: #F3F3F5;
   --ink-2: #A0A0AB;
-  --ink-3: #6C6C76;
+  --ink-3: #9494A3;
   --accent: #F3F3F5;
   --accent-ink: #0D0D0F;
   --accent-hover: #FFFFFF;
@@ -36,7 +36,7 @@
   --border-strong: #B8B8B2;
   --ink: #111113;
   --ink-2: #52525B;
-  --ink-3: #7A7A85;
+  --ink-3: #5E5E68;
   --accent: #111113;
   --accent-ink: #FFFFFF;
   --accent-hover: #27272A;
@@ -2676,7 +2676,7 @@ html[data-ui-mode="studio"] #simple-shell {
 .smp-card-top-controls {
   position: absolute;
   top: 8px;
-  left: 8px;
+  right: 8px;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -2725,6 +2725,16 @@ html[data-ui-mode="studio"] #simple-shell {
 }
 .smp-ram-warn-copy strong { display: block; font-size: 15px; }
 .smp-ram-warn-copy span { display: block; font-size: 13px; color: var(--ink-2); }
+
+/* Wave 4: Reduced Motion */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
 
 .smp-action-bar {
   display: flex;

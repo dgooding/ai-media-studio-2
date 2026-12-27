@@ -19,33 +19,33 @@
       <span class="brand-title">AI Media Studio</span>
     </div>
 
-    <nav class="top-nav" aria-label="Studio workspaces">
-      <button class="nav-tab active" data-tab="easy">Easy</button>
-      <button class="nav-tab" data-tab="image">
+    <nav class="top-nav" role="tablist" aria-label="Studio workspaces">
+      <button class="nav-tab active" role="tab" aria-selected="true" data-tab="easy">Easy</button>
+      <button class="nav-tab" role="tab" aria-selected="false" data-tab="image">
         <svg class="ico" viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="11"/><path d="M2 10.5l3.5-3.5 3 3 2.5-2.5 3 3"/></svg>
         Image
       </button>
-      <button class="nav-tab" data-tab="video">
+      <button class="nav-tab" role="tab" aria-selected="false" data-tab="video">
         <svg class="ico" viewBox="0 0 16 16"><rect x="1.5" y="3" width="9.5" height="10"/><path d="M11 6.5l3.5-2v7l-3.5-2"/></svg>
         Video
       </button>
-      <button class="nav-tab" data-tab="scene">
+      <button class="nav-tab" role="tab" aria-selected="false" data-tab="scene">
         <svg class="ico" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="4" height="11"/><rect x="6" y="2.5" width="4" height="11"/><rect x="10.5" y="2.5" width="4" height="11"/></svg>
         Scene
       </button>
-      <button class="nav-tab" data-tab="world">
+      <button class="nav-tab" role="tab" aria-selected="false" data-tab="world">
         <svg class="ico" viewBox="0 0 16 16"><path d="M8 1.5l6 3.5v6L8 14.5 2 11V5l6-3.5z"/><path d="M8 8v6.5M8 8l6-3M8 8L2 5"/></svg>
         3D
       </button>
-      <button class="nav-tab" data-tab="enhance">
+      <button class="nav-tab" role="tab" aria-selected="false" data-tab="enhance">
         <svg class="ico" viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10"/><path d="M8 1v14M1 8h14" stroke-opacity="0.45"/></svg>
         Enhance
       </button>
-      <button class="nav-tab" data-tab="models">
+      <button class="nav-tab" role="tab" aria-selected="false" data-tab="models">
         <svg class="ico" viewBox="0 0 16 16"><path d="M2 5l6-3 6 3-6 3-6-3zM2 8.5l6 3 6-3M2 12l6 3 6-3"/></svg>
         Models
       </button>
-      <button class="nav-tab" data-tab="gallery">
+      <button class="nav-tab" role="tab" aria-selected="false" data-tab="gallery">
         <svg class="ico" viewBox="0 0 16 16"><rect x="2" y="2" width="5" height="5"/><rect x="9" y="2" width="5" height="5"/><rect x="2" y="9" width="5" height="5"/><rect x="9" y="9" width="5" height="5"/></svg>
         Gallery
       </button>
@@ -147,9 +147,11 @@
         <div style="display:flex; flex-direction:column; gap:6px; padding-top:6px; border-top:1px solid var(--border);">
           <div class="sys-row-sub" id="sys-app-versions" style="text-align:center;">v1.2.0</div>
           <a class="btn btn-sm btn-signal btn-full hidden" id="sys-release-link" href="#" target="_blank" rel="noopener">Download Update</a>
+          <button class="btn btn-sm btn-primary btn-full hidden" id="sys-release-download-btn" type="button">Download &amp; Verify Update</button>
           <button class="btn btn-sm btn-easy-return btn-full" id="sys-easy-mode-btn" type="button">&larr; Switch to Easy Mode</button>
           <button class="btn btn-sm btn-full" id="sys-check-release-btn" type="button">Check for App Release Update</button>
           <button class="btn btn-sm btn-full" id="sys-update-btn" type="button">Update App &amp; Engines</button>
+          <button class="btn btn-sm btn-full" id="sys-copy-diag-btn" type="button">Copy Diagnostics</button>
           <button class="btn btn-sm btn-full" id="sys-open-logs-btn" type="button">Open Runner Logs</button>
           <button class="btn btn-sm btn-danger btn-full" id="sys-kill-btn" type="button">Kill Active Render &amp; Free RAM</button>
         </div>
@@ -1394,7 +1396,7 @@
         </div>
 
         <footer class="smp-footer" id="smp-footer">
-          AI Media Studio <span id="smp-version-label">v1.1.0</span> · 100% On-Device · Press &#8984;&#8679;E for Studio Mode
+          AI Media Studio <span id="smp-version-label">v1.2.0</span> · 100% On-Device · Press &#8984;&#8679;E for Studio Mode
         </footer>
       </section>
 

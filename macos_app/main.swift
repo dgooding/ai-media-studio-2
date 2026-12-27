@@ -55,7 +55,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             .filter { $0.processIdentifier != myPID }
         if let existing = others.first {
             isDuplicateInstance = true
-            existing.activate(options: [.activateIgnoringOtherApps, .activateAllWindows])
+            if #available(macOS 14.0, *) {
+                existing.activate()
+            } else {
+                existing.activate(options: [.activateIgnoringOtherApps, .activateAllWindows])
+            }
             NSApp.terminate(nil)
             return
         }

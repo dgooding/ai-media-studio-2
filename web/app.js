@@ -416,7 +416,11 @@
     if (!VALID_TABS.includes(name)) name = 'easy';
     state.tab = name;
     LS.set('studio_tab', name);
-    document.querySelectorAll('.nav-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
+    document.querySelectorAll('.nav-tab').forEach((b) => {
+      const isAct = b.dataset.tab === name;
+      b.classList.toggle('active', isAct);
+      b.setAttribute('aria-selected', String(isAct));
+    });
     document.querySelectorAll('.view-pane').forEach((p) => p.classList.toggle('active', p.id === 'pane-' + name));
     $('sys-popover').classList.add('hidden');
     $('sys-toggle-btn').setAttribute('aria-expanded', 'false');
@@ -4223,6 +4227,39 @@
       $('sys-popover').classList.add('hidden');
       triggerInstallEngine('all', null);
     });
+    $('sys-copy-diag-btn')?.addEventListener('click', async () => {
+      $('sys-popover').classList.add('hidden');
+      try {
+        const diag = await api('/api/diagnostics');
+        await navigator.clipboard.writeText(JSON.stringify(diag, null, 2));
+        toast('Sanitized diagnostics copied to clipboard.', 'ok');
+      } catch (err) { toast(`Diagnostics copy failed: ${err.message}`, 'danger'); }
+    });
+    $('sys-release-download-btn')?.addEventListener('click', async () => {
+      const btn = $('sys-release-download-btn');
+      const dmgUrl = btn?.dataset.dmgUrl;
+      const shaUrl = btn?.dataset.shaUrl || null;
+      if (!dmgUrl) return;
+      const allowed = await confirmOnlineAction({
+        action: 'Download & verify latest release DMG',
+        target: 'github.com'
+      });
+      if (!allowed) return;
+      btn.disabled = true;
+      toast('Downloading release DMG and verifying SHA-256…');
+      try {
+        const res = await api('/api/app/download-release', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ allow_online_once: true, dmg_url: dmgUrl, sha256_url: shaUrl, reveal: true })
+        });
+        toast(`Update downloaded${res.verified ? ' & SHA-256 verified' : ''}! Revealed in Finder.`, 'ok', 6000);
+      } catch (err) {
+        toast(`Update download failed: ${err.message}`, 'danger', 6000);
+      } finally {
+        btn.disabled = false;
+      }
+    });
     $('sys-check-release-btn')?.addEventListener('click', () => {
       $('sys-popover').classList.add('hidden');
       checkForReleaseUpdate();
@@ -4843,6 +4880,56 @@
       toast('Prompt loaded.', 'ok');
     });
 
+    // Modal focus trap & Escape restore
+    let _lastFocusedEl = null;
+    const _getActiveModal = () => document.querySelector('.modal-backdrop:not(.hidden)');
+    const _focusableSel = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    const _modalObserver = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        if (m.type !== 'attributes' || m.attributeName !== 'class') continue;
+        const el = m.target;
+        const nowHidden = el.classList.contains('hidden');
+        if (!nowHidden) {
+          if (!_lastFocusedEl && document.activeElement instanceof HTMLElement) {
+            _lastFocusedEl = document.activeElement;
+          }
+          const first = el.querySelector(_focusableSel);
+          if (first) setTimeout(() => first.focus(), 0);
+        } else if (!document.querySelector('.modal-backdrop:not(.hidden)') && _lastFocusedEl) {
+          const toRestore = _lastFocusedEl;
+          _lastFocusedEl = null;
+          setTimeout(() => { try { toRestore.focus(); } catch {} }, 0);
+        }
+      }
+    });
+    document.querySelectorAll('.modal-backdrop').forEach((bd) => {
+      _modalObserver.observe(bd, { attributes: true, attributeFilter: ['class'] });
+    });
+    document.addEventListener('keydown', (e) => {
+      const modal = _getActiveModal();
+      if (!modal) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (modal.id === 'online-confirm-modal') resolveOnlineConfirm(false);
+        else if (modal.id === 'lightbox-modal') closeLightbox();
+        else modal.classList.add('hidden');
+        return;
+      }
+      if (e.key === 'Tab') {
+        const items = Array.from(modal.querySelectorAll(_focusableSel)).filter((n) => n.offsetParent !== null);
+        if (!items.length) return;
+        const first = items[0];
+        const last = items[items.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    });
+
     // Online confirmation modal events
     $('oc-close-btn').addEventListener('click', () => resolveOnlineConfirm(false));
     $('oc-cancel-btn').addEventListener('click', () => resolveOnlineConfirm(false));
@@ -5011,11 +5098,18 @@
         body: JSON.stringify({ allow_online_once: true })
       });
       const link = $('sys-release-link');
+      const dlBtn = $('sys-release-download-btn');
       if (res.update_available) {
         if (link) {
           link.href = res.dmg_url || res.release_url || '#';
           link.textContent = `Download v${res.latest_version}`;
           link.classList.remove('hidden');
+        }
+        if (dlBtn && res.dmg_url) {
+          dlBtn.dataset.dmgUrl = res.dmg_url;
+          dlBtn.dataset.shaUrl = res.sha256_url || '';
+          dlBtn.textContent = `Download & Verify v${res.latest_version}`;
+          dlBtn.classList.remove('hidden');
         }
         if (state.uiMode === 'studio') {
           $('sys-popover').classList.remove('hidden');

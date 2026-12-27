@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import uuid
@@ -247,6 +248,13 @@ class DownloadReq(BaseModel):
 
 class AppUpdateReq(BaseModel):
     allow_online_once: bool = False
+
+
+class DownloadReleaseReq(BaseModel):
+    allow_online_once: bool = False
+    dmg_url: str
+    sha256_url: str | None = None
+    reveal: bool = True
 
 
 def _require_online_permission(allow_online_once: bool, action: str) -> None:
@@ -561,10 +569,79 @@ def _parse_semver_tuple(version: str) -> tuple[int, ...]:
     return tuple(nums) or (0,)
 
 
+_ALLOWED_RELEASE_HOSTS = {
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+}
+
+
+def _validate_release_url(url: str) -> str:
+    parsed = urlparse((url or "").strip())
+    if parsed.scheme != "https":
+        raise ValueError("Release URL must use https://")
+    host = (parsed.hostname or "").lower()
+    if host not in _ALLOWED_RELEASE_HOSTS:
+        raise ValueError(f"Untrusted release host: {host}")
+    if host == "github.com" and not parsed.path.startswith("/dgooding/ai-media-studio-2/releases/"):
+        raise ValueError("GitHub release URL must belong to dgooding/ai-media-studio-2.")
+    return parsed.geturl()
+
+
+def _scrub_diagnostics_text(text: str) -> str:
+    out = re.sub(r"/Users/[^/\s\"']+", "~", text)
+    out = re.sub(r"hf_[A-Za-z0-9_]+", "hf_***", out)
+    out = re.sub(r"(Bearer\s+)\S+", r"\1***", out, flags=re.IGNORECASE)
+    return out
+
+
+def _tail_log_scrubbed(log_path: Path, lines: int = 40) -> list[str]:
+    if not log_path.is_file():
+        return []
+    try:
+        raw = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        return [_scrub_diagnostics_text(ln) for ln in raw[-lines:]]
+    except Exception:
+        return []
+
+
+@app.get("/api/diagnostics")
+def api_diagnostics() -> dict[str, Any]:
+    cfg = load_config()
+    cached = [
+        {
+            "id": m.get("id"),
+            "license": m.get("license"),
+            "commercial_ok": bool(m.get("commercial_ok", False)),
+            "disk_size_human": m.get("disk_size_human"),
+        }
+        for m in scan_hf_cache(omlx_online=False)
+        if m.get("downloaded")
+    ]
+    disk_info = dict(get_disk_space_info())
+    if "path" in disk_info and isinstance(disk_info["path"], str):
+        disk_info["path"] = _scrub_diagnostics_text(disk_info["path"])
+    return {
+        "versions": get_app_versions(),
+        "machine": get_machine_info(),
+        "memory": get_memory_telemetry(),
+        "disk": disk_info,
+        "runtimes": get_runtimes_status(),
+        "active_port": get_active_port(cfg),
+        "offline_lock": bool(cfg.get("offline_lock", True)),
+        "commercial_only": bool(cfg.get("commercial_only", False)),
+        "cached_models": cached,
+        "logs": {
+            "studio_app": _tail_log_scrubbed(OUTPUTS_DIR / "studio_app.log", 40),
+            "setup": _tail_log_scrubbed(OUTPUTS_DIR / "setup.log", 40),
+        },
+    }
+
+
 @app.post("/api/app/check-release")
 def api_app_check_release(req: AppUpdateReq | None = None) -> dict[str, Any]:
     _require_online_permission(bool(req and req.allow_online_once), "check GitHub Releases for a newer app version")
-    current = str(get_app_versions().get("studio_version") or "1.1.0")
+    current = str(get_app_versions().get("studio_version") or "1.2.0")
     url = "https://api.github.com/repos/dgooding/ai-media-studio-2/releases/latest"
     try:
         with httpx.Client(
@@ -580,17 +657,87 @@ def api_app_check_release(req: AppUpdateReq | None = None) -> dict[str, Any]:
 
     latest = str(payload.get("tag_name") or "").strip().lstrip("vV") or current
     dmg_url = None
+    sha256_url = None
     for asset in payload.get("assets") or []:
-        if str(asset.get("name") or "").lower().endswith(".dmg"):
+        name_low = str(asset.get("name") or "").lower()
+        if name_low.endswith(".dmg") and not dmg_url:
             dmg_url = asset.get("browser_download_url")
-            break
+        elif (name_low.endswith(".dmg.sha256") or name_low.endswith(".sha256")) and not sha256_url:
+            sha256_url = asset.get("browser_download_url")
     return {
         "current_version": current,
         "latest_version": latest,
         "update_available": _parse_semver_tuple(latest) > _parse_semver_tuple(current),
         "release_url": payload.get("html_url") or "",
         "dmg_url": dmg_url,
+        "sha256_url": sha256_url,
         "release_notes": str(payload.get("body") or "")[:600],
+    }
+
+
+@app.post("/api/app/download-release")
+def api_app_download_release(req: DownloadReleaseReq) -> dict[str, Any]:
+    _require_online_permission(req.allow_online_once, "download verified app release DMG from GitHub")
+    try:
+        dmg_url = _validate_release_url(req.dmg_url)
+        sha_url = _validate_release_url(req.sha256_url) if req.sha256_url else None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    updates_dir = OUTPUTS_DIR / "updates"
+    updates_dir.mkdir(parents=True, exist_ok=True)
+    raw_name = Path(urlparse(dmg_url).path).name or "AI-Media-Studio-update.dmg"
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", raw_name)
+    if not safe_name.lower().endswith(".dmg"):
+        safe_name += ".dmg"
+    dest = updates_dir / safe_name
+    tmp = updates_dir / f".{safe_name}.{uuid.uuid4().hex[:8]}.part"
+
+    digest = hashlib.sha256()
+    size_bytes = 0
+    verified = False
+    try:
+        with httpx.Client(timeout=60.0, follow_redirects=True, trust_env=False) as client:
+            expected_sha = ""
+            if sha_url:
+                sr = client.get(sha_url)
+                sr.raise_for_status()
+                expected_sha = sr.text.strip().split()[0].lower() if sr.text.strip() else ""
+            with client.stream("GET", dmg_url) as r:
+                r.raise_for_status()
+                with tmp.open("wb") as fh:
+                    for chunk in r.iter_bytes(chunk_size=1024 * 256):
+                        if not chunk:
+                            continue
+                        size_bytes += len(chunk)
+                        if size_bytes > 250 * 1024 * 1024:
+                            raise HTTPException(status_code=413, detail="Release DMG exceeds 250 MB safety limit.")
+                        digest.update(chunk)
+                        fh.write(chunk)
+        actual_sha = digest.hexdigest().lower()
+        if expected_sha:
+            if actual_sha != expected_sha:
+                tmp.unlink(missing_ok=True)
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"SHA-256 verification failed (expected {expected_sha[:12]}…, got {actual_sha[:12]}…).",
+                )
+            verified = True
+        os.replace(tmp, dest)
+    except HTTPException:
+        tmp.unlink(missing_ok=True)
+        raise
+    except Exception as exc:
+        tmp.unlink(missing_ok=True)
+        raise HTTPException(status_code=502, detail=f"Release download failed: {exc}") from exc
+
+    if req.reveal and dest.is_file():
+        subprocess.Popen(["open", "-R", str(dest)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return {
+        "path": str(dest),
+        "sha256": actual_sha,
+        "verified": verified,
+        "size_bytes": size_bytes,
     }
 
 

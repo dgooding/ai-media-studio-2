@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main, studio-ui]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install core dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install fastapi uvicorn python-multipart huggingface_hub hf-xet mcp httpx psutil pillow imageio-ffmpeg
+
+      - name: Python compile & JS/Shell syntax checks
+        run: |
+          python -m py_compile backend.py studio_core/*.py tests/*.py
+          node --check web/theme.js web/splat_viewer.js web/app.js
+          bash -n setup.sh macos_app/update_app.sh macos_app/build_app.sh macos_app/build_dmg.sh
+
+      - name: Run offline unittest suite
+        run: python -W default -m unittest discover -s tests -v
