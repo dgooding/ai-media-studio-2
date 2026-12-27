@@ -186,6 +186,15 @@
     runtimes: null,
     disk: null,
     activeDownload: null,
+    hfTokenPresent: false,
+    pendingGatedDownload: null,
+    customPresets: [],
+    smpCreationsSearch: '',
+    smpCreationsSort: 'newest',
+    smpSelectedIds: new Set(),
+    smpPicRefPath: '',
+    smpPicRefUrl: '',
+    smpPicRefStrength: 0.60,
 
     // Lightbox & Specs
     lbItems: [],
@@ -307,9 +316,13 @@
   }
 
   function pickBestModel(mode, opts = {}) {
-    const commercialFirst = !!opts.commercialFirst;
+    const commercialOnly = !!(state.config && state.config.commercial_only);
+    const commercialFirst = !!opts.commercialFirst || commercialOnly;
     const totalRam = (state.machine && state.machine.ram_gb) || 64;
-    const cached = state.models.filter((m) => m.downloaded && m.role === 'checkpoint' && supportsMode(m, mode));
+    const cached = state.models.filter((m) => (
+      m.downloaded && m.role === 'checkpoint' && supportsMode(m, mode)
+      && (!commercialOnly || !!m.commercial_ok)
+    ));
     if (!cached.length) return null;
     cached.sort((a, b) => {
       if (commercialFirst) {
@@ -329,9 +342,13 @@
   }
 
   function pickRecommendedUncached(mode, opts = {}) {
-    const commercialFirst = !!opts.commercialFirst;
+    const commercialOnly = !!(state.config && state.config.commercial_only);
+    const commercialFirst = !!opts.commercialFirst || commercialOnly;
     const totalRam = (state.machine && state.machine.ram_gb) || 64;
-    const candidates = state.models.filter((m) => !m.downloaded && !m.gated && m.role === 'checkpoint' && supportsMode(m, mode));
+    const candidates = state.models.filter((m) => (
+      !m.downloaded && !m.gated && m.role === 'checkpoint' && supportsMode(m, mode)
+      && (!commercialOnly || !!m.commercial_ok)
+    ));
     candidates.sort((a, b) => {
       if (commercialFirst) {
         if (!!a.commercial_ok !== !!b.commercial_ok) return a.commercial_ok ? -1 : 1;
@@ -734,6 +751,7 @@
       state.machine = d.machine || {};
       state.runtimes = d.runtimes || null;
       state.disk = d.disk || null;
+      state.hfTokenPresent = !!d.hf_token_present;
       state.omlxOnline = !!d.omlx?.online;
       renderSystemRuntimes();
 
@@ -755,6 +773,7 @@
       $('sys-llm-model').textContent = d.omlx?.model_id || (state.omlxOnline ? 'Online' : 'Built-in templates (oMLX optional)');
       $('sys-offline-switch').classList.toggle('on', !!state.config.offline_lock);
       $('sys-offload-switch').classList.toggle('on', !!state.config.auto_offload_omlx);
+      $('sys-commercial-switch')?.classList.toggle('on', !!state.config.commercial_only);
 
       state.queue = Array.isArray(d.queue) ? d.queue : [];
       renderQueueUi();
@@ -1003,8 +1022,126 @@
     }
   }
 
+  async function revealInFinder(path) {
+    if (!path) return;
+    try {
+      await api('/api/outputs/reveal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path })
+      });
+    } catch (err) {
+      toast(`Could not reveal file: ${err.message}`, 'danger');
+    }
+  }
+
+  async function copyImageToClipboard(url) {
+    if (!url) return;
+    try {
+      const resp = await fetch(url);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      const pngBlob = blob.type === 'image/png' ? blob : await new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => {
+          const c = document.createElement('canvas');
+          c.width = img.naturalWidth;
+          c.height = img.naturalHeight;
+          c.getContext('2d').drawImage(img, 0, 0);
+          c.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG conversion failed'))), 'image/png');
+        };
+        img.onerror = () => reject(new Error('Image load failed'));
+        img.src = URL.createObjectURL(blob);
+      });
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+      toast('Image copied to clipboard.', 'ok');
+    } catch (err) {
+      toast(`Copy image failed: ${err.message}`, 'danger');
+    }
+  }
+
+  async function copyTextToClipboard(text, label = 'Prompt') {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(`${label} copied.`, 'ok');
+    } catch (err) {
+      toast(`Copy failed: ${err.message}`, 'danger');
+    }
+  }
+
+  async function refreshCustomPresets() {
+    try {
+      const d = await api('/api/presets/custom');
+      state.customPresets = Array.isArray(d.presets) ? d.presets : [];
+      renderCustomLooks();
+    } catch {}
+  }
+
+  function renderCustomLooks() {
+    const host = $('smp-my-looks');
+    if (!host) return;
+    host.innerHTML = state.customPresets.map((p) => `
+      <span class="smp-look-pill${state.smpPicLook === p.style_prompt ? ' active' : ''}" data-look-id="${escapeHtml(p.id)}" data-look-style="${escapeHtml(p.style_prompt)}" role="button" tabindex="0">
+        <span>${escapeHtml(p.name)}</span>
+        <button class="smp-look-del" type="button" data-look-del="${escapeHtml(p.id)}" title="Delete look" aria-label="Delete ${escapeHtml(p.name)}">&times;</button>
+      </span>
+    `).join('');
+    host.querySelectorAll('.smp-look-pill').forEach((pill) => {
+      const select = () => {
+        document.querySelectorAll('#smp-pic-looks button').forEach((x) => x.classList.remove('active'));
+        state.smpPicLook = pill.dataset.lookStyle || state.smpPicLook;
+        renderCustomLooks();
+      };
+      pill.addEventListener('click', (e) => {
+        if (e.target.closest('[data-look-del]')) return;
+        select();
+      });
+      pill.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(); }
+      });
+    });
+    host.querySelectorAll('[data-look-del]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        try {
+          const d = await api(`/api/presets/custom/${encodeURIComponent(btn.dataset.lookDel)}`, { method: 'DELETE' });
+          state.customPresets = Array.isArray(d.presets) ? d.presets : [];
+          renderCustomLooks();
+          toast('Look removed.');
+        } catch (err) { toast(`Delete failed: ${err.message}`, 'danger'); }
+      });
+    });
+  }
+
+  function openCompareModal(itemA, itemB) {
+    if (!itemA || !itemB) return;
+    const setSide = (prefix, it) => {
+      $(`cmp-${prefix}-label`).textContent = it.prompt ? it.prompt.slice(0, 60) : simpleItemKind(it);
+      $(`cmp-${prefix}-img`).src = it.media_type === 'world_3d' ? (it.source_url || '') : (it.output_url || '');
+      const parts = [simpleItemKind(it)];
+      if (it.model) parts.push(shortModelName(it.model));
+      if (it.width && it.height) parts.push(`${it.width}×${it.height}`);
+      if (it.file_size_mb != null) parts.push(`${it.file_size_mb} MB`);
+      if (it.seed != null) parts.push(`seed ${it.seed}`);
+      $(`cmp-${prefix}-meta`).textContent = parts.join(' · ');
+    };
+    setSide('a', itemA);
+    setSide('b', itemB);
+    $('compare-modal').classList.remove('hidden');
+  }
+
   async function triggerDownloadModel(repoId, boxKey = null) {
     if (!repoId) return;
+    const entry = state.models.find((m) => m.id === repoId || m.repo_id === repoId);
+    if (entry && entry.gated && !state.hfTokenPresent) {
+      state.pendingGatedDownload = { repoId, boxKey };
+      $('hf-token-err')?.classList.add('hidden');
+      $('hf-token-input').value = '';
+      $('hf-token-modal').classList.remove('hidden');
+      $('hf-token-input').focus();
+      return;
+    }
     const allowed = await confirmOnlineAction({
       action: `Download model ${repoId}`,
       target: 'huggingface.co'
@@ -3296,19 +3433,49 @@
     const cGrid = $('smp-creations-grid');
     if (!cGrid) return;
     const f = state.smpCreationsFilter;
-    const filtered = items.filter((h) => f === 'all' ? true : h.media_type === f);
+    const q = (state.smpCreationsSearch || '').trim().toLowerCase();
+    const sortMode = state.smpCreationsSort || 'newest';
+    const filtered = items.filter((h) => {
+      if (f === 'favorites' && !h.favorite) return false;
+      if (f !== 'all' && f !== 'favorites' && h.media_type !== f) return false;
+      if (q) {
+        const hay = `${h.prompt || ''} ${h.model || ''} ${h.media_type || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    if (sortMode === 'oldest') {
+      filtered.reverse();
+    } else if (sortMode === 'largest') {
+      filtered.sort((a, b) => (b.file_size_bytes || 0) - (a.file_size_bytes || 0));
+    }
+
+    const batchBar = $('smp-batch-bar');
+    const selCount = state.smpSelectedIds.size;
+    if (batchBar) {
+      batchBar.classList.toggle('hidden', selCount === 0);
+      $('smp-batch-count').textContent = `${selCount} selected`;
+      $('smp-batch-compare-btn')?.classList.toggle('hidden', selCount !== 2);
+    }
+
     $('smp-creations-count').textContent = `${filtered.length} ${filtered.length === 1 ? 'item' : 'items'}`;
     if (!filtered.length) {
-      cGrid.innerHTML = '<div class="smp-empty">Nothing saved here yet. Go back Home to create your first photo, video, or 3D scene.</div>';
+      cGrid.innerHTML = '<div class="smp-empty">No saved creations match this filter yet.</div>';
       return;
     }
     cGrid.innerHTML = filtered.map((item) => {
       const src = simpleItemThumb(item);
       const kind = simpleItemKind(item);
       const title = item.prompt || (kind === '3D' ? '3D Photo' : 'Saved Creation');
+      const isFav = !!item.favorite;
+      const isSel = state.smpSelectedIds.has(item.id);
       return `
         <div class="smp-creation-card">
           <div class="smp-creation-art">
+            <div class="smp-card-top-controls">
+              <input type="checkbox" class="smp-card-sel" data-smp-sel="${escapeHtml(item.id)}"${isSel ? ' checked' : ''} aria-label="Select creation" />
+              <button class="smp-fav-btn${isFav ? ' is-fav' : ''}" type="button" data-smp-fav="${escapeHtml(item.id)}" title="Toggle favorite" aria-label="Toggle favorite">${isFav ? '&#9733;' : '&#9734;'}</button>
+            </div>
             ${src ? `<img src="${escapeHtml(src)}" loading="lazy" alt="" />` : `<span class="mono muted">${kind}</span>`}
             <span class="smp-mini-kind">${kind}</span>
           </div>
@@ -3316,7 +3483,8 @@
             <div class="smp-creation-title">${escapeHtml(title)}</div>
             <div class="smp-creation-actions">
               <button class="btn smp-btn-md btn-primary" type="button" data-smp-copen="${escapeHtml(item.id)}">Open</button>
-              <a class="btn smp-btn-md" href="${escapeHtml(item.output_url)}" download>Save Copy</a>
+              <a class="btn smp-btn-md" href="${escapeHtml(item.output_url)}" download>Save</a>
+              <button class="btn smp-btn-md" type="button" data-smp-reveal="${escapeHtml(item.output_path || '')}">Finder</button>
             </div>
           </div>
         </div>
@@ -3326,6 +3494,29 @@
       b.addEventListener('click', () => {
         const picked = filtered.find((x) => x.id === b.dataset.smpCopen);
         openSimpleHistoryItem(picked);
+      });
+    });
+    cGrid.querySelectorAll('[data-smp-reveal]').forEach((b) => {
+      b.addEventListener('click', () => revealInFinder(b.dataset.smpReveal));
+    });
+    cGrid.querySelectorAll('[data-smp-fav]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        try {
+          await api(`/api/history/${encodeURIComponent(b.dataset.smpFav)}/favorite`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({})
+          });
+          await refreshHistory();
+        } catch (err) { toast(`Favorite failed: ${err.message}`, 'danger'); }
+      });
+    });
+    cGrid.querySelectorAll('[data-smp-sel]').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        const id = cb.dataset.smpSel;
+        if (cb.checked) state.smpSelectedIds.add(id);
+        else state.smpSelectedIds.delete(id);
+        renderSimpleRecentAndCreations();
       });
     });
   }
@@ -3533,7 +3724,13 @@
       const res = await api('/api/generate/image', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt, model: best.id, draft_preview: false, input_image: '' })
+        body: JSON.stringify({
+          prompt,
+          model: best.id,
+          draft_preview: false,
+          input_image: state.smpPicRefPath || '',
+          image_strength: state.smpPicRefPath ? Number(state.smpPicRefStrength || 0.6) : 0.75
+        })
       });
       handleJobSubmission(res, 'Making your picture…', () => {
         const newest = state.history.find((h) => h.media_type === 'image');
@@ -3587,7 +3784,7 @@
       b.addEventListener('click', () => openSimpleView('task', b.dataset.smpGo));
     });
 
-    // Creations filter
+    // Creations filter, search, sort & batch actions
     document.querySelectorAll('#smp-creations-filter button').forEach((b) => {
       b.addEventListener('click', () => {
         document.querySelectorAll('#smp-creations-filter button').forEach((x) => x.classList.remove('active'));
@@ -3595,6 +3792,50 @@
         state.smpCreationsFilter = b.dataset.smpFilter;
         renderSimpleRecentAndCreations();
       });
+    });
+    $('smp-creations-search')?.addEventListener('input', (e) => {
+      state.smpCreationsSearch = e.target.value || '';
+      renderSimpleRecentAndCreations();
+    });
+    $('smp-creations-sort')?.addEventListener('change', (e) => {
+      state.smpCreationsSort = e.target.value || 'newest';
+      renderSimpleRecentAndCreations();
+    });
+    $('smp-batch-clear-btn')?.addEventListener('click', () => {
+      state.smpSelectedIds.clear();
+      renderSimpleRecentAndCreations();
+    });
+    $('smp-batch-compare-btn')?.addEventListener('click', () => {
+      const ids = Array.from(state.smpSelectedIds);
+      if (ids.length !== 2) return;
+      const a = state.history.find((h) => h.id === ids[0]);
+      const b = state.history.find((h) => h.id === ids[1]);
+      openCompareModal(a, b);
+    });
+    $('smp-batch-zip-btn')?.addEventListener('click', async () => {
+      const ids = Array.from(state.smpSelectedIds);
+      if (!ids.length) return;
+      try {
+        const resp = await fetch('/api/history/export-zip', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ids, include_license_sidecar: true })
+        });
+        if (!resp.ok) {
+          const d = await resp.json().catch(() => ({}));
+          throw new Error(d.detail || `HTTP ${resp.status}`);
+        }
+        const blob = await resp.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `ai-media-studio-export-${ids.length}.zip`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        toast(`Exported ${ids.length} items with license sidecars.`, 'ok');
+      } catch (err) { toast(`ZIP export failed: ${err.message}`, 'danger'); }
     });
 
     // Fix a Photo
@@ -3619,6 +3860,7 @@
       });
     });
     $('smp-fix-go').addEventListener('click', runSimpleFixPhoto);
+    $('smp-fix-reveal')?.addEventListener('click', () => revealInFinder(state.smpFixResult?.output_path));
     $('smp-fix-again').addEventListener('click', () => {
       state.smpFixPath = ''; state.smpFixUrl = ''; state.smpFixName = ''; state.smpFixMeta = '';
       $('smp-fix-result').classList.add('hidden');
@@ -3677,6 +3919,7 @@
     });
     $('smp-3d-reset').addEventListener('click', () => state.smp3dViewer?.resetCamera());
     $('smp-3d-export').addEventListener('click', exportSimple3dVideo);
+    $('smp-3d-reveal')?.addEventListener('click', () => revealInFinder(state.smp3dItem?.output_path));
 
     // Bring a Photo to Life
     wireDlBox('anim', '');
@@ -3707,6 +3950,7 @@
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSmpAudio(); }
     });
     $('smp-anim-go').addEventListener('click', runSimpleAnimatePhoto);
+    $('smp-anim-reveal')?.addEventListener('click', () => revealInFinder(state.smpAnimResult?.output_path));
     $('smp-anim-again').addEventListener('click', () => {
       $('smp-anim-video').pause();
       $('smp-anim-result').classList.add('hidden');
@@ -3726,7 +3970,88 @@
         document.querySelectorAll('#smp-pic-looks button').forEach((x) => x.classList.remove('active'));
         b.classList.add('active');
         state.smpPicLook = b.dataset.look || state.smpPicLook;
+        renderCustomLooks();
       });
+    });
+    // Custom Looks ("My Looks")
+    $('smp-save-look-btn')?.addEventListener('click', () => {
+      $('smp-save-look-form')?.classList.toggle('hidden');
+      $('smp-look-style-input').value = state.smpPicLook || '';
+      $('smp-look-name-input')?.focus();
+    });
+    $('smp-look-save-cancel')?.addEventListener('click', () => $('smp-save-look-form')?.classList.add('hidden'));
+    $('smp-look-save-confirm')?.addEventListener('click', async () => {
+      const name = $('smp-look-name-input').value.trim();
+      const style_prompt = $('smp-look-style-input').value.trim();
+      if (!name || !style_prompt) { toast('Enter a look name and style keywords.', 'danger'); return; }
+      try {
+        const d = await api('/api/presets/custom', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, style_prompt })
+        });
+        state.customPresets = Array.isArray(d.presets) ? d.presets : [];
+        $('smp-look-name-input').value = '';
+        $('smp-save-look-form')?.classList.add('hidden');
+        renderCustomLooks();
+        toast(`Saved look "${name}".`, 'ok');
+      } catch (err) { toast(`Could not save look: ${err.message}`, 'danger'); }
+    });
+    // Remix / Variations loop
+    $('smp-pic-remix')?.addEventListener('click', () => {
+      const it = state.smpPicResult;
+      if (!it || !it.output_path) return;
+      state.smpPicRefPath = it.output_path;
+      state.smpPicRefUrl = it.output_url || '';
+      $('smp-pic-ref-thumb').src = state.smpPicRefUrl;
+      $('smp-pic-ref-banner').classList.remove('hidden');
+      $('smp-pic-prompt').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      toast('Remixing from your picture — adjust strength and click Make My Picture.');
+    });
+    $('smp-pic-ref-strength')?.addEventListener('input', (e) => {
+      state.smpPicRefStrength = parseFloat(e.target.value) || 0.6;
+      $('smp-pic-ref-val').textContent = `${Math.round(state.smpPicRefStrength * 100)}%`;
+    });
+    $('smp-pic-ref-clear')?.addEventListener('click', () => {
+      state.smpPicRefPath = '';
+      state.smpPicRefUrl = '';
+      $('smp-pic-ref-banner')?.classList.add('hidden');
+    });
+    $('smp-pic-copy-img')?.addEventListener('click', () => copyImageToClipboard(state.smpPicResult?.output_url));
+    $('smp-pic-copy-prompt')?.addEventListener('click', () => copyTextToClipboard(state.smpPicResult?.prompt || $('smp-pic-prompt').value, 'Prompt'));
+    $('smp-pic-reveal')?.addEventListener('click', () => revealInFinder(state.smpPicResult?.output_path));
+    // Lightbox quick actions
+    $('lb-copy-img')?.addEventListener('click', () => copyImageToClipboard(state.lbItems[state.lbIndex]?.output_url));
+    $('lb-copy-prompt')?.addEventListener('click', () => copyTextToClipboard(state.lbItems[state.lbIndex]?.prompt, 'Prompt'));
+    $('lb-reveal-btn')?.addEventListener('click', () => revealInFinder(state.lbItems[state.lbIndex]?.output_path));
+    // HF Token modal
+    $('hf-token-save-btn')?.addEventListener('click', async () => {
+      const token = $('hf-token-input').value.trim();
+      const errEl = $('hf-token-err');
+      try {
+        await api('/api/hf-token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token })
+        });
+        state.hfTokenPresent = true;
+        errEl?.classList.add('hidden');
+        $('hf-token-modal').classList.add('hidden');
+        toast('Hugging Face token saved (0600).', 'ok');
+        const pending = state.pendingGatedDownload;
+        state.pendingGatedDownload = null;
+        if (pending) triggerDownloadModel(pending.repoId, pending.boxKey);
+      } catch (err) {
+        if (errEl) { errEl.textContent = err.message; errEl.classList.remove('hidden'); }
+      }
+    });
+    $('hf-token-remove-btn')?.addEventListener('click', async () => {
+      try {
+        await api('/api/hf-token', { method: 'DELETE' });
+        state.hfTokenPresent = false;
+        $('hf-token-input').value = '';
+        toast('Saved token removed.');
+      } catch (err) { toast(`Remove failed: ${err.message}`, 'danger'); }
     });
     $('smp-pic-go').addEventListener('click', runSimpleMakePicture);
     $('smp-pic-again').addEventListener('click', () => {
@@ -3797,6 +4122,16 @@
         await api('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ auto_offload_omlx: next }) });
         await refreshStatus();
         toast(`Auto-Offload LLM ${next ? 'enabled' : 'disabled'}.`);
+      } catch (err) { toast(`Config error: ${err.message}`, 'danger'); }
+    });
+    $('sys-commercial-switch')?.addEventListener('click', async () => {
+      const next = !state.config.commercial_only;
+      try {
+        await api('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ commercial_only: next }) });
+        await refreshStatus();
+        renderSimpleDownloadBoxes();
+        renderSimpleOnboardingAndBadges();
+        toast(`Commercial-Only Mode ${next ? 'enabled' : 'disabled'}.`, 'ok');
       } catch (err) { toast(`Config error: ${err.message}`, 'danger'); }
     });
     document.querySelectorAll('#sys-quant-seg button').forEach((btn) => {
@@ -4664,7 +4999,7 @@
     // Render initial mode & tab immediately
     applyUiMode(state.uiMode);
 
-    await Promise.allSettled([refreshStatus(), refreshModels(), refreshPresets(), refreshHistory(), refreshAppVersions()]);
+    await Promise.allSettled([refreshStatus(), refreshModels(), refreshPresets(), refreshCustomPresets(), refreshHistory(), refreshAppVersions()]);
     renderEasyAutoLine();
     renderSimpleDownloadBoxes();
     renderSimpleOnboardingAndBadges();

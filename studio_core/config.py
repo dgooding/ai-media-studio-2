@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import functools
 import json
 import os
@@ -9,6 +10,7 @@ import platform
 import shutil
 import socket
 import subprocess
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +25,7 @@ WEB_DIR = STUDIO_HOME / "web"
 
 CONFIG_PATH = STUDIO_HOME / "config.json"
 MODELS_JSON_PATH = STUDIO_HOME / "models.json"
+CUSTOM_PRESETS_PATH = STUDIO_HOME / "custom_presets.json"
 HISTORY_PATH = OUTPUTS_DIR / "history.json"
 
 STUDIO_PYTHON = STUDIO_HOME / ".venv" / "bin" / "python"
@@ -107,6 +110,7 @@ def default_config() -> dict[str, Any]:
         "ltx_low_ram": low_ram_default,
         "mlx_low_ram": True,
         "mlx_cache_limit_gb": 4 if total_gb <= 64 else 8,
+        "commercial_only": False,
         "host": "127.0.0.1",
         "port": 7860,
     }
@@ -129,14 +133,107 @@ def load_config() -> dict[str, Any]:
         return defaults
 
 
+def atomic_write_json(path: Path, data: Any, *, mode: int | None = None) -> None:
+    """Atomically write JSON with flock + unique tmp file + fsync + optional chmod."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(f".{path.name}.lock")
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    payload = json.dumps(data, indent=2) + "\n"
+    with lock_path.open("a+", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        try:
+            with tmp_path.open("w", encoding="utf-8") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            if mode is not None:
+                os.chmod(tmp_path, mode)
+            os.replace(tmp_path, path)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
+        finally:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+
+
 def save_config(cfg: dict[str, Any]) -> dict[str, Any]:
     """Persist config.json atomically with owner-only permissions (0600)."""
-    STUDIO_HOME.mkdir(parents=True, exist_ok=True)
-    tmp_path = CONFIG_PATH.with_suffix(".tmp")
-    tmp_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
-    os.chmod(tmp_path, 0o600)
-    os.replace(tmp_path, CONFIG_PATH)
+    atomic_write_json(CONFIG_PATH, cfg, mode=0o600)
     return cfg
+
+
+def load_custom_presets() -> list[dict[str, Any]]:
+    """Load user-saved Easy Mode looks from custom_presets.json."""
+    if not CUSTOM_PRESETS_PATH.exists():
+        return []
+    try:
+        data = json.loads(CUSTOM_PRESETS_PATH.read_text(encoding="utf-8"))
+        if not isinstance(data, list):
+            return []
+        return [
+            p for p in data
+            if isinstance(p, dict) and p.get("id") and p.get("name") and p.get("style_prompt")
+        ]
+    except Exception:
+        return []
+
+
+def add_custom_preset(name: str, style_prompt: str) -> dict[str, Any]:
+    """Validate and save a custom Easy Mode look."""
+    clean_name = (name or "").strip()[:48]
+    clean_style = (style_prompt or "").strip()[:400]
+    if not clean_name:
+        raise ValueError("Preset name is required.")
+    if not clean_style:
+        raise ValueError("Style prompt is required.")
+    presets = load_custom_presets()
+    item = {
+        "id": f"look_{uuid.uuid4().hex[:8]}",
+        "name": clean_name,
+        "style_prompt": clean_style,
+    }
+    presets.append(item)
+    presets = presets[-30:]
+    atomic_write_json(CUSTOM_PRESETS_PATH, presets)
+    return item
+
+
+def delete_custom_preset(preset_id: str) -> bool:
+    """Remove a custom Easy Mode look by id."""
+    presets = load_custom_presets()
+    remaining = [p for p in presets if p.get("id") != preset_id]
+    if len(remaining) == len(presets):
+        return False
+    atomic_write_json(CUSTOM_PRESETS_PATH, remaining)
+    return True
+
+
+def save_hf_token(token: str) -> bool:
+    """Persist a Hugging Face access token atomically with owner-only permissions (0600)."""
+    clean = (token or "").strip()
+    if not clean.startswith("hf_") or len(clean) < 10 or any(ch.isspace() for ch in clean):
+        raise ValueError("Token must start with 'hf_' and be at least 10 characters with no spaces.")
+    HF_TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = HF_TOKEN_FILE.with_name(f".{HF_TOKEN_FILE.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        with tmp.open("w", encoding="utf-8") as fh:
+            fh.write(clean + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, HF_TOKEN_FILE)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    return check_hf_token()
+
+
+def delete_hf_token() -> bool:
+    """Remove the saved local Hugging Face token file if present."""
+    if HF_TOKEN_FILE.exists():
+        HF_TOKEN_FILE.unlink(missing_ok=True)
+        return True
+    return False
 
 
 def get_memory_telemetry() -> dict[str, Any]:

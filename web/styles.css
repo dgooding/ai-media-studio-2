@@ -2575,6 +2575,143 @@ html[data-ui-mode="studio"] #simple-shell {
   color: var(--ink);
 }
 
+/* Wave 2: Custom Looks, Remix Banner, Creations Toolbar, Batch & Compare */
+.smp-my-looks-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.smp-my-looks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.smp-look-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  padding: 4px 10px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.smp-look-pill.active {
+  border-color: var(--signal);
+  background: var(--signal-soft);
+}
+.smp-look-del {
+  background: transparent;
+  border: 0;
+  color: var(--ink-2);
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 14px;
+  line-height: 1;
+}
+.smp-look-del:hover { color: var(--danger); }
+.smp-save-look-form {
+  display: grid;
+  grid-template-columns: 1fr 2fr auto auto;
+  gap: 8px;
+  margin-top: 10px;
+}
+@media (max-width: 720px) {
+  .smp-save-look-form { grid-template-columns: 1fr; }
+}
+.smp-ref-banner {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--signal);
+  background: var(--signal-soft);
+  margin-bottom: 10px;
+}
+.smp-ref-banner img {
+  width: 56px;
+  height: 56px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+}
+.smp-ref-meta {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.smp-ref-slider-label {
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.smp-creations-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.smp-search-input {
+  flex: 1;
+  min-width: 200px;
+  height: 40px;
+}
+.smp-sort-select {
+  width: auto;
+  min-width: 150px;
+  height: 40px;
+}
+.smp-batch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border: 1px solid var(--signal);
+  background: var(--signal-soft);
+}
+.smp-card-top-controls {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  z-index: 2;
+}
+.smp-card-sel {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--signal);
+  cursor: pointer;
+}
+.smp-fav-btn {
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--border-strong);
+  background: var(--chip-bg);
+  color: var(--ink-2);
+  font-size: 15px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.smp-fav-btn.is-fav {
+  color: #F5B942;
+  border-color: #F5B942;
+}
+.smp-creation-art { position: relative; }
+.cmp-meta {
+  font-size: 11px;
+  margin-top: 6px;
+  word-break: break-word;
+}
+
 .smp-action-bar {
   display: flex;
   gap: 12px;

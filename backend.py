@@ -46,7 +46,10 @@ from studio_core.config import (
     THUMBS_DIR,
     UPLOADS_DIR,
     WEB_DIR,
+    add_custom_preset,
     check_hf_token,
+    delete_custom_preset,
+    delete_hf_token,
     find_available_port,
     find_ffmpeg_bin,
     get_active_port,
@@ -55,7 +58,9 @@ from studio_core.config import (
     get_memory_telemetry,
     get_runtimes_status,
     load_config,
+    load_custom_presets,
     save_config,
+    save_hf_token,
 )
 from studio_core.omlx import (
     diagnose_photo_local,
@@ -73,6 +78,7 @@ from studio_core.presets import get_presets_grouped
 from studio_core.runner import (
     JOB_MANAGER,
     InsufficientDiskSpaceError,
+    build_history_export_zip,
     delete_history_item,
     export_world_flythrough_mp4,
     get_app_versions,
@@ -86,6 +92,7 @@ from studio_core.runner import (
     start_scene_cuts_job,
     start_video_job,
     start_world_3d_job,
+    toggle_history_favorite,
 )
 
 OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -174,6 +181,29 @@ class ConfigUpdate(BaseModel):
     ltx_low_ram: bool | None = None
     mlx_low_ram: bool | None = None
     mlx_cache_limit_gb: int | None = None
+    commercial_only: bool | None = None
+
+
+class RevealOutputReq(BaseModel):
+    path: str
+
+
+class HistoryFavoriteReq(BaseModel):
+    favorite: bool | None = None
+
+
+class HistoryExportZipReq(BaseModel):
+    ids: list[str]
+    include_license_sidecar: bool = True
+
+
+class HfTokenReq(BaseModel):
+    token: str
+
+
+class CustomPresetReq(BaseModel):
+    name: str
+    style_prompt: str
 
 
 class CustomModelReq(BaseModel):
@@ -593,6 +623,8 @@ def api_update_config(req: ConfigUpdate) -> dict[str, Any]:
         cfg["mlx_low_ram"] = bool(req.mlx_low_ram)
     if req.mlx_cache_limit_gb is not None:
         cfg["mlx_cache_limit_gb"] = max(1, min(32, int(req.mlx_cache_limit_gb)))
+    if req.commercial_only is not None:
+        cfg["commercial_only"] = bool(req.commercial_only)
     return {"config": save_config(cfg)}
 
 
@@ -716,6 +748,54 @@ def api_download(req: DownloadReq) -> dict[str, Any]:
 @app.get("/api/presets")
 def api_presets() -> dict[str, Any]:
     return get_presets_grouped()
+
+
+@app.get("/api/presets/custom")
+def api_custom_presets() -> dict[str, Any]:
+    return {"presets": load_custom_presets()}
+
+
+@app.post("/api/presets/custom")
+def api_add_custom_preset(req: CustomPresetReq) -> dict[str, Any]:
+    try:
+        item = add_custom_preset(req.name, req.style_prompt)
+        return {"item": item, "presets": load_custom_presets()}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/presets/custom/{preset_id}")
+def api_delete_custom_preset(preset_id: str) -> dict[str, Any]:
+    deleted = delete_custom_preset(preset_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Custom look not found")
+    return {"deleted": True, "presets": load_custom_presets()}
+
+
+@app.post("/api/hf-token")
+def api_save_hf_token(req: HfTokenReq) -> dict[str, Any]:
+    try:
+        present = save_hf_token(req.token)
+        return {"hf_token_present": present}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/hf-token")
+def api_delete_hf_token() -> dict[str, Any]:
+    delete_hf_token()
+    return {"hf_token_present": check_hf_token()}
+
+
+@app.post("/api/outputs/reveal")
+def api_reveal_output(req: RevealOutputReq) -> dict[str, Any]:
+    resolved = _resolve_studio_media_path(req.path)
+    p = Path(resolved).expanduser().resolve()
+    outputs_root = OUTPUTS_DIR.resolve()
+    if outputs_root not in p.parents or not p.is_file():
+        raise HTTPException(status_code=400, detail="Path must be an existing file inside outputs/.")
+    subprocess.Popen(["open", "-R", str(p)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return {"revealed": True, "path": str(p)}
 
 
 @app.post("/api/enhance")
@@ -967,6 +1047,8 @@ def api_generate_image(req: ImageGenReq) -> dict[str, Any]:
         return _job_start_response(job_id)
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/generate/video")
@@ -1072,6 +1154,30 @@ async def api_job_events(job_id: str) -> StreamingResponse:
 @app.get("/api/history")
 def api_history() -> dict[str, Any]:
     return {"items": load_history()}
+
+
+@app.post("/api/history/{history_id}/favorite")
+def api_toggle_history_favorite(history_id: str, req: HistoryFavoriteReq | None = None) -> dict[str, Any]:
+    try:
+        updated = toggle_history_favorite(history_id, favorite=(req.favorite if req else None))
+        return {"item": updated}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/history/export-zip")
+def api_export_history_zip(req: HistoryExportZipReq) -> Response:
+    try:
+        zip_bytes, filename = build_history_export_zip(
+            req.ids, include_license_sidecar=req.include_license_sidecar
+        )
+        return Response(
+            content=zip_bytes,
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.delete("/api/history/{history_id}")

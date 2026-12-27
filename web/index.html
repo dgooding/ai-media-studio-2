@@ -104,6 +104,14 @@
           <button class="switch on" id="sys-offload-switch" aria-label="Toggle Auto-Offload LLM"></button>
         </div>
 
+        <div class="sys-row">
+          <div>
+            <div class="sys-row-title">Commercial-Only Mode</div>
+            <div class="sys-row-sub">Allow only commercially cleared models</div>
+          </div>
+          <button class="switch" id="sys-commercial-switch" aria-label="Toggle Commercial-Only Mode"></button>
+        </div>
+
         <div class="sys-row" style="flex-direction:column; align-items:stretch; gap:6px; padding-top:6px; border-top:1px solid var(--border);">
           <div class="sys-row-title">LTX Default Quantization</div>
           <div class="seg seg-sm seg-full" id="sys-quant-seg">
@@ -1436,6 +1444,7 @@
             </div>
             <div class="smp-btn-row smp-result-actions">
               <a class="btn btn-primary smp-btn-lg" id="smp-fix-save" href="#" download>Save Fixed Photo</a>
+              <button class="btn smp-btn-lg" id="smp-fix-reveal" type="button">Show in Finder</button>
               <button class="btn smp-btn-lg" id="smp-fix-to-3d" type="button">Turn Into 3D Photo</button>
               <button class="btn smp-btn-lg" id="smp-fix-again" type="button">Try Another Photo</button>
             </div>
@@ -1517,6 +1526,7 @@
             <div class="smp-btn-row smp-result-actions">
               <button class="btn btn-primary smp-btn-lg" id="smp-3d-export" type="button">Save as Video (MP4)</button>
               <a class="btn smp-btn-lg" id="smp-3d-download" href="#" download>Download 3D File</a>
+              <button class="btn smp-btn-lg" id="smp-3d-reveal" type="button">Show in Finder</button>
             </div>
           </div>
         </div>
@@ -1605,6 +1615,7 @@
             </div>
             <div class="smp-btn-row smp-result-actions">
               <a class="btn btn-primary smp-btn-lg" id="smp-anim-save" href="#" download>Save Video</a>
+              <button class="btn smp-btn-lg" id="smp-anim-reveal" type="button">Show in Finder</button>
               <button class="btn smp-btn-lg" id="smp-anim-again" type="button">Make Another</button>
             </div>
           </div>
@@ -1670,10 +1681,31 @@
                 <span>Clear, bright, flattering close-up.</span>
               </button>
             </div>
+            <div class="smp-my-looks-wrap" id="smp-my-looks-wrap">
+              <div class="smp-my-looks" id="smp-my-looks"></div>
+              <button class="btn smp-btn-md btn-ghost" id="smp-save-look-btn" type="button">+ Save Look</button>
+            </div>
+            <div class="smp-save-look-form hidden" id="smp-save-look-form">
+              <input type="text" class="input" id="smp-look-name-input" placeholder="Look name (e.g. Moody Film)" maxlength="48" />
+              <input type="text" class="input" id="smp-look-style-input" placeholder="Style keywords (e.g. 35mm Kodak Portra, soft grain)" maxlength="400" />
+              <button class="btn btn-primary smp-btn-md" id="smp-look-save-confirm" type="button">Save</button>
+              <button class="btn smp-btn-md" id="smp-look-save-cancel" type="button">Cancel</button>
+            </div>
           </div>
 
           <div class="smp-step">
             <div class="smp-step-label">3. Describe your picture</div>
+            <div class="smp-ref-banner hidden" id="smp-pic-ref-banner">
+              <img id="smp-pic-ref-thumb" alt="Remix source" />
+              <div class="smp-ref-meta">
+                <strong>Remixing from your picture</strong>
+                <label class="smp-ref-slider-label" for="smp-pic-ref-strength">
+                  Variation strength: <span id="smp-pic-ref-val">60%</span>
+                </label>
+                <input type="range" id="smp-pic-ref-strength" min="0.35" max="0.85" step="0.05" value="0.60" />
+              </div>
+              <button class="btn smp-btn-md" id="smp-pic-ref-clear" type="button">Clear</button>
+            </div>
             <textarea class="textarea smp-textarea" id="smp-pic-prompt" placeholder="Example: A quiet mountain lake at sunrise with mist over the water..."></textarea>
           </div>
 
@@ -1691,6 +1723,10 @@
             </div>
             <div class="smp-btn-row smp-result-actions">
               <a class="btn btn-primary smp-btn-lg" id="smp-pic-save" href="#" download>Save Picture</a>
+              <button class="btn smp-btn-lg" id="smp-pic-remix" type="button">Remix / Variations</button>
+              <button class="btn smp-btn-lg" id="smp-pic-copy-img" type="button">Copy Image</button>
+              <button class="btn smp-btn-lg" id="smp-pic-copy-prompt" type="button">Copy Prompt</button>
+              <button class="btn smp-btn-lg" id="smp-pic-reveal" type="button">Show in Finder</button>
               <button class="btn smp-btn-lg" id="smp-pic-again" type="button">Make Another</button>
               <button class="btn smp-btn-lg" id="smp-pic-to-3d" type="button">Turn Into 3D Photo</button>
               <button class="btn smp-btn-lg" id="smp-pic-to-anim" type="button">Bring to Life</button>
@@ -1713,6 +1749,25 @@
             <button type="button" data-smp-filter="image">Photos</button>
             <button type="button" data-smp-filter="video">Videos</button>
             <button type="button" data-smp-filter="world_3d">3D Photos</button>
+            <button type="button" data-smp-filter="favorites">&#9733; Favorites</button>
+          </div>
+        </div>
+
+        <div class="smp-creations-toolbar">
+          <input type="search" class="input smp-search-input" id="smp-creations-search" placeholder="Search prompts or models…" aria-label="Search saved creations" />
+          <select class="select smp-sort-select" id="smp-creations-sort" aria-label="Sort creations">
+            <option value="newest">Newest first</option>
+            <option value="oldest">Oldest first</option>
+            <option value="largest">Largest file</option>
+          </select>
+        </div>
+
+        <div class="smp-batch-bar hidden" id="smp-batch-bar">
+          <span class="mono" id="smp-batch-count">0 selected</span>
+          <div class="smp-btn-row">
+            <button class="btn btn-primary smp-btn-md" id="smp-batch-zip-btn" type="button">Export Selected (ZIP)</button>
+            <button class="btn smp-btn-md hidden" id="smp-batch-compare-btn" type="button">Compare A/B</button>
+            <button class="btn smp-btn-md btn-ghost" id="smp-batch-clear-btn" type="button">Clear</button>
           </div>
         </div>
 
@@ -1812,6 +1867,9 @@
           <button class="btn btn-sm hidden" id="lb-hq-btn" type="button">Render HQ</button>
           <button class="btn btn-sm hidden" id="lb-enh-btn" type="button">Enhance</button>
           <button class="btn btn-sm hidden" id="lb-anim-btn" type="button">Animate</button>
+          <button class="btn btn-sm" id="lb-copy-img" type="button">Copy Image</button>
+          <button class="btn btn-sm" id="lb-copy-prompt" type="button">Copy Prompt</button>
+          <button class="btn btn-sm" id="lb-reveal-btn" type="button">Finder</button>
           <a class="btn btn-sm" id="lb-raw-link" href="#" target="_blank" rel="noopener">Open Raw</a>
           <button class="btn btn-sm" data-close-modal="lightbox-modal" type="button">Close</button>
         </div>
@@ -1851,6 +1909,55 @@
       <div class="modal-foot">
         <button class="btn" id="oc-cancel-btn" type="button">Cancel</button>
         <button class="btn btn-primary" id="oc-confirm-btn" type="button">Allow Once</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Hugging Face Gated Model Token Modal -->
+  <div class="modal-backdrop hidden" id="hf-token-modal" role="dialog" aria-modal="true" aria-label="Unlock Gated Model">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span class="modal-title">Unlock Gated Hugging Face Model</span>
+        <button class="btn btn-sm" data-close-modal="hf-token-modal" type="button">Close</button>
+      </div>
+      <div class="modal-body">
+        <div class="muted" style="font-size:13px; line-height:1.5;">
+          This model requires a free Hugging Face access token after accepting its license on huggingface.co. Your token is saved locally with owner-only permissions (0600).
+        </div>
+        <div>
+          <div class="field-label"><span class="k">Hugging Face Token (hf_…)</span></div>
+          <input type="password" class="input mono" id="hf-token-input" placeholder="hf_xxxxxxxxxxxxxxxxxxxx" autocomplete="off" />
+        </div>
+        <div class="smp-dl-err hidden" id="hf-token-err"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" id="hf-token-remove-btn" type="button">Remove Saved Token</button>
+        <button class="btn" data-close-modal="hf-token-modal" type="button">Cancel</button>
+        <button class="btn btn-primary" id="hf-token-save-btn" type="button">Save &amp; Continue</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Side-by-Side A/B Compare Modal -->
+  <div class="modal-backdrop hidden" id="compare-modal" role="dialog" aria-modal="true" aria-label="Compare Creations Side by Side">
+    <div class="lb-card">
+      <div class="modal-head">
+        <span class="modal-title">Compare A / B</span>
+        <button class="btn btn-sm" data-close-modal="compare-modal" type="button">Close</button>
+      </div>
+      <div class="modal-body" style="overflow:auto;">
+        <div class="smp-compare-grid">
+          <div class="smp-compare-card">
+            <div class="smp-compare-label" id="cmp-a-label">A</div>
+            <img id="cmp-a-img" alt="Creation A" />
+            <div class="mono muted cmp-meta" id="cmp-a-meta"></div>
+          </div>
+          <div class="smp-compare-card is-after">
+            <div class="smp-compare-label" id="cmp-b-label">B</div>
+            <img id="cmp-b-img" alt="Creation B" />
+            <div class="mono muted cmp-meta" id="cmp-b-meta"></div>
+          </div>
+        </div>
       </div>
     </div>
   </div>

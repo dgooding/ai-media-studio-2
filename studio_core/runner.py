@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import codecs
 import glob
+import io
 import json
 import os
 import random
@@ -15,6 +16,7 @@ import subprocess
 import threading
 import time
 import uuid
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -33,6 +35,7 @@ from .config import (
     STUDIO_HOME,
     STUDIO_PYTHON,
     THUMBS_DIR,
+    atomic_write_json,
     find_ffmpeg_bin,
     get_disk_space_info,
     get_machine_info,
@@ -160,6 +163,58 @@ def load_history() -> list[dict[str, Any]]:
         return []
 
 
+def _license_sidecar_path(output_path: Path) -> Path:
+    return output_path.with_name(f"{output_path.name}.license.json")
+
+
+def write_license_sidecar(item: dict[str, Any]) -> Path | None:
+    """Write a provenance/license JSON sidecar next to an output inside OUTPUTS_DIR."""
+    raw_path = (item.get("output_path") or "").strip()
+    if not raw_path:
+        return None
+    try:
+        outputs_root = OUTPUTS_DIR.resolve()
+        p = Path(raw_path).expanduser().resolve()
+        if outputs_root not in p.parents or not p.is_file():
+            return None
+        model_id = str(item.get("model") or "")
+        entry = get_model_entry(model_id) if model_id else None
+        payload = {
+            "id": item.get("id"),
+            "file": p.name,
+            "model": model_id,
+            "repo_id": (entry or {}).get("repo_id") or model_id,
+            "license": (entry or {}).get("license") or item.get("license") or "Unknown",
+            "commercial_ok": bool((entry or {}).get("commercial_ok", False)),
+            "prompt": item.get("prompt") or "",
+            "seed": item.get("seed"),
+            "width": item.get("width"),
+            "height": item.get("height"),
+            "created_at": item.get("created_at"),
+            "generator": "AI Media Studio",
+            "version": "1.2.0",
+        }
+        sidecar = _license_sidecar_path(p)
+        atomic_write_json(sidecar, payload)
+        return sidecar
+    except Exception:
+        return None
+
+
+def enforce_commercial_only(model_id: str) -> None:
+    """Block non-commercial models when config['commercial_only'] is enabled."""
+    if not load_config().get("commercial_only", False):
+        return
+    if not model_id:
+        return
+    entry = get_model_entry(model_id)
+    if entry and not entry.get("commercial_ok", False):
+        lic = entry.get("license") or "non-commercial"
+        raise ValueError(
+            f"Commercial-Only Mode is active: '{model_id}' ({lic}) is not cleared for commercial use."
+        )
+
+
 def save_history_item(item: dict[str, Any]) -> dict[str, Any]:
     """Prepend a completed output record into outputs/history.json."""
     _attach_file_size(item)
@@ -169,10 +224,58 @@ def save_history_item(item: dict[str, Any]) -> dict[str, Any]:
         items = [x for x in items if x.get("id") != item.get("id")]
         items.insert(0, item)
         items = items[:200]
-        tmp_hist = HISTORY_PATH.with_suffix(".tmp")
-        tmp_hist.write_text(json.dumps(items, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp_hist, HISTORY_PATH)
+        atomic_write_json(HISTORY_PATH, items)
+    write_license_sidecar(item)
     return item
+
+
+def toggle_history_favorite(history_id: str, favorite: bool | None = None) -> dict[str, Any]:
+    """Toggle or set favorite flag on a saved history item."""
+    with _HISTORY_LOCK:
+        items = load_history()
+        target = next((x for x in items if x.get("id") == history_id), None)
+        if not target:
+            raise ValueError(f"History item not found: {history_id}")
+        new_val = (not bool(target.get("favorite"))) if favorite is None else bool(favorite)
+        target["favorite"] = new_val
+        atomic_write_json(HISTORY_PATH, items)
+        return dict(target)
+
+
+def build_history_export_zip(ids: list[str], include_license_sidecar: bool = True) -> tuple[bytes, str]:
+    """Bundle selected OUTPUTS_DIR creations (plus license sidecars) into a ZIP buffer."""
+    wanted = {str(i).strip() for i in (ids or []) if str(i).strip()}
+    if not wanted:
+        raise ValueError("Select at least one creation to export.")
+    items = [x for x in load_history() if x.get("id") in wanted]
+    outputs_root = OUTPUTS_DIR.resolve()
+    buf = io.BytesIO()
+    added = 0
+    used_names: set[str] = set()
+    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_STORED) as zf:
+        for item in items:
+            raw = (item.get("output_path") or "").strip()
+            if not raw:
+                continue
+            p = Path(raw).expanduser().resolve()
+            if outputs_root not in p.parents or not p.is_file():
+                continue
+            arc_name = p.name
+            if arc_name in used_names:
+                arc_name = f"{p.stem}_{item.get('id', added)}{p.suffix}"
+            used_names.add(arc_name)
+            zf.write(p, arcname=arc_name)
+            added += 1
+            if include_license_sidecar:
+                sidecar = _license_sidecar_path(p)
+                if not sidecar.is_file():
+                    write_license_sidecar(item)
+                if sidecar.is_file():
+                    zf.write(sidecar, arcname=f"{arc_name}.license.json")
+    if added == 0:
+        raise ValueError("No valid output files found for the selected items.")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    return buf.getvalue(), f"ai-media-studio-export-{stamp}.zip"
 
 
 def delete_history_item(history_id: str) -> dict[str, Any]:
@@ -183,10 +286,7 @@ def delete_history_item(history_id: str) -> dict[str, Any]:
         if not target:
             raise ValueError(f"History item not found: {history_id}")
         remaining = [x for x in items if x.get("id") != history_id]
-        OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
-        tmp_hist = HISTORY_PATH.with_suffix(".tmp")
-        tmp_hist.write_text(json.dumps(remaining, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp_hist, HISTORY_PATH)
+        atomic_write_json(HISTORY_PATH, remaining)
 
     deleted_file: str | None = None
     bytes_freed = 0
@@ -212,6 +312,7 @@ def delete_history_item(history_id: str) -> dict[str, Any]:
         ):
             bytes_freed = p.stat().st_size
             p.unlink(missing_ok=True)
+            _license_sidecar_path(p).unlink(missing_ok=True)
             deleted_file = str(p)
             if THUMBS_DIR.is_dir():
                 for tfile in THUMBS_DIR.glob(f"{glob.escape(p.stem)}_*.jpg"):
@@ -1508,6 +1609,7 @@ def build_video_job_args(
 
 
 def start_image_job(**kwargs: Any) -> str:
+    enforce_commercial_only(str(kwargs.get("model") or "AbstractFramework/z-image-turbo-8bit"))
     if not (MLXGEN_BIN.is_file() and os.access(MLXGEN_BIN, os.X_OK)):
         raise RuntimeError("mlx-gen runtime is not installed yet. Click Install Engine in Easy Mode or System.")
     cmd, meta = build_image_job_args(**kwargs)
@@ -1586,6 +1688,7 @@ def start_image_job(**kwargs: Any) -> str:
 
 def start_video_job(**kwargs: Any) -> str:
     cmd, meta = build_video_job_args(**kwargs)
+    enforce_commercial_only(str(meta.get("model") or ""))
     engine = meta.get("engine") or "ltx-2-mlx"
     if engine == "ltx-2-mlx" and not (LTX_BIN.is_file() and os.access(LTX_BIN, os.X_OK)):
         raise RuntimeError("ltx-2-mlx runtime is not installed yet. Click Install Engine in Easy Mode or System.")
@@ -1697,6 +1800,7 @@ def start_scene_cuts_job(
     seed: int = -1,
 ) -> str:
     """Render pairwise I2V shot cuts and stitch them offline via bundled ffmpeg."""
+    enforce_commercial_only(model)
     clean_kfs = [kf for kf in keyframes if isinstance(kf, dict) and str(kf.get("path") or "").strip()]
     if len(clean_kfs) < 2:
         raise ValueError("Scene cuts require at least 2 keyframe images.")
@@ -2456,6 +2560,7 @@ def _parse_ply_vertex_count(ply_path: Path) -> int:
 
 def start_world_3d_job(input_image: str, device: str = "mps") -> str:
     """Run Apple SHARP 3D Gaussian Splatting offline on a single input photo."""
+    enforce_commercial_only("apple/Sharp")
     if not SHARP_PYTHON.is_file():
         raise RuntimeError("ml-sharp runtime is not installed yet. Run System -> Update App & Engines or setup.sh.")
     if not SHARP_SCRIPT.is_file():
