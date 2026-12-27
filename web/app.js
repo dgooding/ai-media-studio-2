@@ -306,6 +306,7 @@
     $('theme-toggle-btn').textContent = label;
     const smpBtn = $('smp-theme-btn');
     if (smpBtn) smpBtn.textContent = label;
+    try { window.webkit?.messageHandlers?.studioHost?.postMessage(`theme:${state.theme}`); } catch {}
   }
 
   /* ---------------- Uncensored-First Model Selection ---------------- */

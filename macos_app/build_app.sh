@@ -35,7 +35,7 @@ pad = 64
 draw.rectangle([pad, pad, master_size - pad, master_size - pad], fill=(13, 13, 15, 255), outline=(58, 58, 68, 255), width=14)
 inset = 108
 draw.rectangle([inset, inset, master_size - inset, master_size - inset], fill=(20, 20, 23, 255), outline=(39, 39, 45, 255), width=4)
-draw.rectangle([master_size - inset - 210, inset, master_size - inset, inset + 42], fill=(224, 90, 43, 255))
+draw.rectangle([master_size - inset - 210, inset, master_size - inset, inset + 42], fill=(10, 132, 255, 255))
 
 font_paths = [
     "/System/Library/Fonts/SFNSMono.ttf",

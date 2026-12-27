@@ -200,9 +200,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         )
         window.title = "AI Media Studio"
         window.minSize = NSSize(width: 960, height: 640)
-        window.backgroundColor = NSColor(srgbRed: 0x0D / 255.0, green: 0x0D / 255.0, blue: 0x0F / 255.0, alpha: 1.0)
+        window.backgroundColor = NSColor.black
         window.appearance = NSAppearance(named: .darkAqua)
         window.titlebarAppearsTransparent = false
+        window.titlebarSeparatorStyle = .line
         window.contentView = webView
         window.center()
         window.setFrameAutosaveName("AIMediaStudioMainWindow")
@@ -504,8 +505,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             openActiveLog()
         case "cancelSetup":
             cancelFirstTimeSetup()
+        case "theme:light":
+            applyNativeAppearance(light: true)
+        case "theme:dark":
+            applyNativeAppearance(light: false)
         default:
             break
+        }
+    }
+
+    private func applyNativeAppearance(light: Bool) {
+        DispatchQueue.main.async {
+            let appearance = NSAppearance(named: light ? .aqua : .darkAqua)
+            NSApp.appearance = appearance
+            self.window?.appearance = appearance
+            self.window?.backgroundColor = light
+                ? NSColor(srgbRed: 0xF5 / 255.0, green: 0xF5 / 255.0, blue: 0xF7 / 255.0, alpha: 1.0)
+                : NSColor.black
         }
     }
 
