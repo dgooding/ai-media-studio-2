@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 STUDIO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-VERSION="${APP_VERSION:-1.0.0}"
+VERSION="${APP_VERSION:-1.1.0}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 RELEASE_BUILD="${RELEASE_BUILD:-0}"
 APP_PATH="/Applications/AI Media Studio.app"

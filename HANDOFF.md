@@ -1,6 +1,6 @@
 # AI Media Studio — Model Handoff
 
-> Generated: 2026-12-26T19:12:52-07:00
+> Generated: 2026-12-26T22:10:00-07:00
 
 ---
 
@@ -8,14 +8,14 @@
 
 - **Repo:** `/Users/aiserver/ai-media-studio`
 - **GitHub repo:** https://github.com/dgooding/ai-media-studio-2 (remote `studio2`, branch `main`; stale remote `origin` no longer exists)
-- **GitHub Release:** https://github.com/dgooding/ai-media-studio-2/releases/tag/v1.0.0 (asset: `AI-Media-Studio-1.0.0-arm64.dmg`, 467 KB, zero bundled weights)
+- **GitHub Release:** https://github.com/dgooding/ai-media-studio-2/releases/tag/v1.1.0 (asset: `AI-Media-Studio-1.1.0-arm64.dmg`, 515 KB, zero bundled weights, zero personal paths)
 - **Raw Handoff URL (for external AIs):** https://raw.githubusercontent.com/dgooding/ai-media-studio-2/main/HANDOFF.md
 - **Branch:** `studio-ui`
-- **Latest feature/showcase commit:** `33bfe1b` — `Add flagship app showcase screenshots and redesigned download README` (HEAD updated with this handoff refresh)
+- **Notable additions in v1.1.0:** Commercial Easy Mode + effortless `← Easy Mode` (`⌘⇧E`) switching across topbar/footer/System/View menu, model license metadata (`license`, `commercial_ok`) + `z-image-turbo-8bit` commercial default, opt-in GitHub Release checker (`POST /api/app/check-release`), hardened native Swift host + notarization guide (`docs/RELEASE_SIGNING.md`), `JobManager`/`oMLX`/`upload` reliability fixes, and offline `unittest` regression suite (`tests/`, 15 tests).
 - **Working tree:** clean (synced with `studio2/main`)
 - **Git rule:** Commit locally on `studio-ui`; only push to `studio2` (`git push studio2 studio-ui:main`) when explicitly requested by the user.
 - **Packaged app:** `/Applications/AI Media Studio.app` (signed, `codesign --verify --deep --strict` PASS)
-- **Distributable DMG:** `/Users/aiserver/ai-media-studio/dist/AI-Media-Studio-1.0.0-arm64.dmg` (467K, `hdiutil verify` VALID, zero bundled model weights)
+- **Distributable DMG:** `/Users/aiserver/ai-media-studio/dist/AI-Media-Studio-1.1.0-arm64.dmg` (515K, `hdiutil verify` VALID, zero bundled model weights)
 - **Live services:**
   - App UI / API: `http://127.0.0.1:7860/` (FastAPI/Uvicorn launched by the native app)
   - Local LLM/VLM (oMLX): `http://127.0.0.1:8000/v1` (`Huihui-Qwen3.5-9B-abliterated-mlx-4bit`, `omlx: true`)

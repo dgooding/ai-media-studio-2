@@ -919,20 +919,25 @@ class JobManager:
             if not aborted:
                 self._active_proc = proc
         if aborted:
+            if proc.stdout is not None:
+                proc.stdout.close()
             self._terminate_proc(proc)
             raise RuntimeError("Job was killed by user.")
 
         assert proc.stdout is not None
-        for raw_line in proc.stdout:
-            line = raw_line.rstrip("\r\n")
-            if not line:
-                continue
-            prog_update = tracker.parse_line(line)
-            if prog_update is not None:
-                prog_update["started_at"] = tracker.started_at
-                self._emit(job_id, "progress", prog_update)
-            if not tracker.is_noisy_bar_line(line):
-                self._emit(job_id, "log", {"line": line})
+        try:
+            for raw_line in proc.stdout:
+                line = raw_line.rstrip("\r\n")
+                if not line:
+                    continue
+                prog_update = tracker.parse_line(line)
+                if prog_update is not None:
+                    prog_update["started_at"] = tracker.started_at
+                    self._emit(job_id, "progress", prog_update)
+                if not tracker.is_noisy_bar_line(line):
+                    self._emit(job_id, "log", {"line": line})
+        finally:
+            proc.stdout.close()
 
         rc = proc.wait()
         with self._lock:
@@ -2185,7 +2190,7 @@ def get_app_versions() -> dict[str, Any]:
             ltx_ver = m.group(1)
 
     return {
-        "studio_version": "1.0.0",
+        "studio_version": "1.1.0",
         "studio_commit": studio_commit,
         "mlx_gen": mlx_gen_ver,
         "ltx_2_mlx": ltx_ver,

@@ -86,7 +86,7 @@ OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 THUMBS_DIR.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="AI Media Studio", version="1.0.0")
+app = FastAPI(title="AI Media Studio", version="1.1.0")
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "::1"])
 
 
@@ -504,7 +504,7 @@ def _parse_semver_tuple(version: str) -> tuple[int, ...]:
 @app.post("/api/app/check-release")
 def api_app_check_release(req: AppUpdateReq | None = None) -> dict[str, Any]:
     _require_online_permission(bool(req and req.allow_online_once), "check GitHub Releases for a newer app version")
-    current = str(get_app_versions().get("studio_version") or "1.0.0")
+    current = str(get_app_versions().get("studio_version") or "1.1.0")
     url = "https://api.github.com/repos/dgooding/ai-media-studio-2/releases/latest"
     try:
         with httpx.Client(

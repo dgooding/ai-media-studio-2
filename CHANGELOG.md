@@ -4,6 +4,28 @@ All notable changes to **AI Media Studio** on the active **Beta** development br
 
 ---
 
+## v1.1.0 (2026-12-26) — Commercial Easy Mode & Reliability Release
+
+### Easy Mode & Effortless Studio-to-Easy Switching
+- **One-click return from anywhere in Studio:** Added high-contrast **`← Easy Mode`** buttons in the Studio topbar (`#open-simple-btn`), Studio bottom status bar (`#footer-easy-btn`), `System` popover (`#sys-easy-mode-btn`), macOS **View → Switch to Easy Mode / Studio Mode** menu items, and a global **`⌘⇧E`** shortcut.
+- **First-run onboarding & readiness badges:** Added `#smp-onboarding-card` (auto-hidden once models are cached, showing real unified memory and a commercial-safe starter download CTA), readiness pills (`Ready Now` / `Ready` / `1-click setup`) on all 4 Easy Mode cards, `Easy Mode` pill, `Private · On-Device` privacy badge, and product footer.
+
+### Model Licensing & Opt-In Release Updates
+- **License metadata & commercial default:** Added `_infer_model_license()` in `studio_core/catalog.py` (`license` + `commercial_ok` tags in the Models tab alongside dynamic `${ramGb}GB FIT`), switched fallback API/runner default image model to `AbstractFramework/z-image-turbo-8bit` (Apache-2.0), and enabled commercial-first model selection in Easy Mode.
+- **Opt-in GitHub Release check:** Added `POST /api/app/check-release` (strict offline `403` gate requiring `allow_online_once: true`), **Check for App Release Update** button in `System` popover with actionable **Download vX.Y.Z** link, and native **Check for Updates…** App menu wiring (external browser opens tightly scoped to `github.com/dgooding/ai-media-studio-2/releases/`).
+
+### Native macOS Host & Release Packaging
+- Removed all hardcoded developer paths from `macos_app/main.swift` (uses `AI_MEDIA_STUDIO_HOME`, dev-only `StudioDevCheckoutPath`, or `~/Library/Application Support/AI Media Studio`).
+- Added `NSLock` state safety, atomic source sync with non-destructive `models.json` merge, 4-runtime setup check with `[1/4]..[4/4]` progress + 4 GB disk preflight + Cancel/Open Log actions, 20s startup deadline, post-startup crash watchdog, clean `proc.terminate()` shutdown, `blob:` URL support, download filename sanitization, main-thread Finder reveal, and **File** menu (`Open Outputs Folder`, `View Engine Log`, `Restart Local Engine`).
+- Updated `build_app.sh` and `build_dmg.sh` for Developer ID signing, hardened runtime, `notarytool` notarization + stapling, stripping dev checkout paths from the staged DMG, and added `docs/RELEASE_SIGNING.md`.
+
+### Core Reliability, Security & Tests
+- Guarded `JobManager._emit` with `self._lock`, prevented late `"done"`/`"error"` from overwriting `"killed"`, copied `logs` in `get_job`, fixed kill/`Popen` and dying-worker drain queue races, and deterministically closed subprocess `stdout` pipes (zero `ResourceWarning`s).
+- Preserved `needs_restore` on `offload_omlx_if_needed` failure returns, unified `find_ffmpeg_bin()` in `studio_core/config.py`, added engine allowlist validation, hardened `/api/models/import` and `/api/upload` (unlink invalid uploads, `FileNotFoundError` guards), and applied frontend queue/SSE/error/brief fixes.
+- Added offline `unittest` regression suite in `tests/` (15 tests).
+
+---
+
 ## Beta (`studio-ui` branch)
 
 ### Fast Cached Thumbnails, Lazy View Rendering & Socket Relief

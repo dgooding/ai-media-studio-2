@@ -183,7 +183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     @objc private func checkForUpdates() {
-        webView.evaluateJavaScript("window.triggerStudioUpdate && window.triggerStudioUpdate()", completionHandler: nil)
+        webView.evaluateJavaScript("window.checkForReleaseUpdate ? window.checkForReleaseUpdate() : (window.triggerStudioUpdate && window.triggerStudioUpdate())", completionHandler: nil)
     }
 
     @objc private func zoomReset() {
@@ -1062,8 +1062,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        if let url = navigationAction.request.url, isAllowedLocalURL(url) {
-            NSWorkspace.shared.open(url)
+        if let url = navigationAction.request.url {
+            let isReleaseLink = url.scheme == "https" && url.absoluteString.hasPrefix("https://github.com/dgooding/ai-media-studio-2/releases/")
+            if isAllowedLocalURL(url) || isReleaseLink {
+                NSWorkspace.shared.open(url)
+            }
         }
         return nil
     }

@@ -4349,6 +4349,8 @@
       const v = await api('/api/app/version');
       const commit = v.studio_commit ? ` (${v.studio_commit})` : '';
       $('sys-app-versions').textContent = `v${v.studio_version}${commit} · mlx-gen ${v.mlx_gen} · ltx ${v.ltx_2_mlx}`;
+      const smpVer = $('smp-version-label');
+      if (smpVer && v.studio_version) smpVer.textContent = `v${v.studio_version}`;
     } catch {}
   }
 
@@ -4364,15 +4366,27 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ allow_online_once: true })
       });
+      const link = $('sys-release-link');
       if (res.update_available) {
+        if (link) {
+          link.href = res.dmg_url || res.release_url || '#';
+          link.textContent = `Download v${res.latest_version}`;
+          link.classList.remove('hidden');
+        }
+        if (state.uiMode === 'studio') {
+          $('sys-popover').classList.remove('hidden');
+          $('sys-toggle-btn').setAttribute('aria-expanded', 'true');
+        }
         toast(`Update available: v${res.latest_version} (current v${res.current_version})`, 'ok', 6000);
       } else {
+        if (link) link.classList.add('hidden');
         toast(`You are up to date (v${res.current_version})`, 'ok', 3500);
       }
     } catch (err) {
       toast(`Release check failed: ${err.message}`, 'danger');
     }
   }
+  window.checkForReleaseUpdate = checkForReleaseUpdate;
 
   async function triggerStudioUpdate() {
     if (state.activeJobId) {

@@ -9,15 +9,15 @@ A 100% local, offline-first native macOS app for Apple Silicon. Generate images,
 <p>
   <img src="https://img.shields.io/badge/macOS-Apple%20Silicon%20(arm64)-111317?style=flat-square&logo=apple&logoColor=white" alt="macOS Apple Silicon" />
   <img src="https://img.shields.io/badge/Offline-Air--Gap%20Locked-1f6f4a?style=flat-square" alt="100% Offline" />
-  <img src="https://img.shields.io/badge/Installer-467%20KB%20DMG-E05A2B?style=flat-square" alt="467 KB DMG" />
+  <img src="https://img.shields.io/badge/Installer-515%20KB%20DMG-E05A2B?style=flat-square" alt="515 KB DMG" />
   <img src="https://img.shields.io/badge/Telemetry-Zero-24292f?style=flat-square" alt="Zero Telemetry" />
   <img src="https://img.shields.io/badge/License-MIT-444?style=flat-square" alt="MIT License" />
 </p>
 
-### [**Download AI Media Studio v1.0.0 for Apple Silicon (.dmg · 467 KB)**](https://github.com/dgooding/ai-media-studio-2/releases/download/v1.0.0/AI-Media-Studio-1.0.0-arm64.dmg)
+### [**Download AI Media Studio v1.1.0 for Apple Silicon (.dmg · 515 KB)**](https://github.com/dgooding/ai-media-studio-2/releases/download/v1.1.0/AI-Media-Studio-1.1.0-arm64.dmg)
 
 <sub>
-  <a href="https://github.com/dgooding/ai-media-studio-2/releases/tag/v1.0.0">Release Notes</a> ·
+  <a href="https://github.com/dgooding/ai-media-studio-2/releases/tag/v1.1.0">Release Notes</a> ·
   No Homebrew required · Zero bundled weights · Downloads models only when you approve · Built-in updater
 </sub>
 
@@ -31,7 +31,7 @@ A 100% local, offline-first native macOS app for Apple Silicon. Generate images,
 
 ## Two Modes, One Native App
 
-Start in **Simple Mode** — large, calm cards anyone can use in seconds — or switch to **Studio Mode** whenever you want full pro control over all 8 creative tabs.
+Start in **Easy Mode** — large, calm cards anyone can use in seconds — or switch to **Studio Mode** whenever you want full pro control over all 8 creative tabs. Return to **Easy Mode** in one click from the topbar, bottom bar, System menu, macOS **View** menu, or **`⌘⇧E`** anytime.
 
 | Simple Mode · Dark | Simple Mode · Daylight |
 | :---: | :---: |
@@ -109,7 +109,7 @@ See exactly what fits in your Mac's unified memory (`64GB FIT`, `CACHED`, `REMOT
 ## Install & Quick Start
 
 ### Option 1 — Download the Native macOS App (Recommended)
-1. Download [**`AI-Media-Studio-1.0.0-arm64.dmg`** (467 KB)](https://github.com/dgooding/ai-media-studio-2/releases/download/v1.0.0/AI-Media-Studio-1.0.0-arm64.dmg).
+1. Download [**`AI-Media-Studio-1.1.0-arm64.dmg`** (515 KB)](https://github.com/dgooding/ai-media-studio-2/releases/download/v1.1.0/AI-Media-Studio-1.1.0-arm64.dmg).
 2. Open the DMG and drag **AI Media Studio** into **Applications**.
 3. Launch the app — no terminal or Homebrew required. First time you pick a task, the app asks once before downloading the local open-weight model you choose.
 
