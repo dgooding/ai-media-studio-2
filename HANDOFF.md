@@ -8,8 +8,10 @@
 
 - **Repo:** `/Users/aiserver/ai-media-studio`
 - **GitHub repo:** https://github.com/dgooding/ai-media-studio-2 (remote `studio2`, branch `main`; stale remote `origin` no longer exists)
+- **GitHub Release:** https://github.com/dgooding/ai-media-studio-2/releases/tag/v1.0.0 (asset: `AI-Media-Studio-1.0.0-arm64.dmg`, 467 KB, zero bundled weights)
+- **Raw Handoff URL (for external AIs):** https://raw.githubusercontent.com/dgooding/ai-media-studio-2/main/HANDOFF.md
 - **Branch:** `studio-ui`
-- **HEAD:** `73ec438` — `Add senior-friendly Simple Mode default frontend with Studio Mode toggle`
+- **Latest feature/showcase commit:** `33bfe1b` — `Add flagship app showcase screenshots and redesigned download README` (HEAD updated with this handoff refresh)
 - **Working tree:** clean (synced with `studio2/main`)
 - **Git rule:** Commit locally on `studio-ui`; only push to `studio2` (`git push studio2 studio-ui:main`) when explicitly requested by the user.
 - **Packaged app:** `/Applications/AI Media Studio.app` (signed, `codesign --verify --deep --strict` PASS)
@@ -71,13 +73,15 @@
 - `b1b5924` & `192bc37` — Scene tab multi-keyframe consistent character/dynamic video (`FLUX.2` multi-ref + `LTX-2.3`) + 1-click Quick Character Angles (`POST /api/scene/angles-from-photo`).
 - `3df3a19` — Offline 3D tab with Apple SHARP 3DGS + local 120 FPS WebGL2 splat viewer (`web/splat_viewer.js`).
 - `6271bd9` & `d8c2c28` — 1280px header breakpoint & preset select chevron width polish.
-- `73ec438` (HEAD) — **Simple Mode** senior/non-technical default frontend with 1-click `Studio Mode` toggle:
+- `73ec438` — **Simple Mode** senior/non-technical default frontend with 1-click `Studio Mode` toggle:
   - `web/theme.js` sets `data-ui-mode="simple"` by default (or `studio` from `localStorage.studio_ui_mode`) before first paint.
   - `#simple-shell` in `web/index.html` shares `#online-confirm-modal`, `#lightbox-modal`, and `#toast-stack` with Studio Mode:
     - Home (`"What would you like to do?"`) with 2×2 large cards: **Fix a Photo**, **Make a 3D Photo**, **Bring a Photo to Life**, **Make a Picture**, plus recent items and **My Creations** (`All | Photos | Videos | 3D Photos`).
     - Topbar (`56px`) with `Private · Offline` pill, `My Creations`, `Light`/`Dark`, and `Studio Mode` (`#open-studio-btn`); Studio Mode topbar has `Simple` (`#open-simple-btn`).
     - All 4 flows call existing backend endpoints (`/api/enhance/photo` with `ai_strength: 0.25`, `/api/world/generate`, `/api/world/export-video`, `/api/generate/video`, `/api/generate/image`, `/api/download` via `#online-confirm-modal`).
     - WebGL2 lifecycle: `applyUiMode()` and `openSimpleView()` call `destroy()` on the inactive `SplatViewer` (`smp3dViewer` vs `w3dViewer`) so only one WebGL2 context runs at a time.
+- `0793f6a` — Added `HANDOFF.md` and pushed `studio-ui` to `studio2/main`, plus published GitHub Release `v1.0.0` (`AI-Media-Studio-1.0.0-arm64.dmg`).
+- `33bfe1b` — Replaced all legacy `docs/screenshots/*` with 9 freshly generated/captured showcase PNGs (`00-hero-showcase.png`..`08-showcase-outputs.png`, **zero user gallery images, zero personal paths, zero auto-discovered checkpoints**), redesigned `README.md` as a flagship macOS download page, and updated Release `v1.0.0` notes.
 
 ---
 
