@@ -117,7 +117,8 @@ def load_config() -> dict[str, Any]:
         return defaults
     try:
         data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-        merged = {**defaults, **data}
+        cleaned = {k: v for k, v in data.items() if v is not None} if isinstance(data, dict) else {}
+        merged = {**defaults, **cleaned}
         merged["total_ram_gb"] = defaults["total_ram_gb"]
         return merged
     except Exception:
@@ -126,9 +127,11 @@ def load_config() -> dict[str, Any]:
 
 
 def save_config(cfg: dict[str, Any]) -> dict[str, Any]:
-    """Persist config.json cleanly."""
+    """Persist config.json atomically."""
     STUDIO_HOME.mkdir(parents=True, exist_ok=True)
-    CONFIG_PATH.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    tmp_path = CONFIG_PATH.with_suffix(".tmp")
+    tmp_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp_path, CONFIG_PATH)
     return cfg
 
 

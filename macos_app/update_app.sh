@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+STUDIO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$STUDIO_DIR"
+
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+echo "=== Updating AI Media Studio & MLX Engines ==="
+
+if ! command -v uv >/dev/null 2>&1; then
+  echo "Installing uv..."
+  curl -LsSf https://astral.sh/uv/install.sh | sh
+  export PATH="$HOME/.local/bin:$PATH"
+fi
+
+# [1/4] App source (only fast-forward when clean)
+if [ -d "$STUDIO_DIR/.git" ]; then
+  if git diff --quiet && git diff --cached --quiet; then
+    echo "[1/4] Pulling latest app source..."
+    git pull --ff-only || echo "Warning: git pull skipped (offline or diverged branch)."
+  else
+    echo "[1/4] Local edits detected — skipping git pull (engines will still update)."
+  fi
+else
+  echo "[1/4] Portable install — keeping bundled app source."
+fi
+
+# [2/4] Studio backend venv
+if [ -x "$STUDIO_DIR/.venv/bin/python" ]; then
+  echo "[2/4] Updating studio backend packages..."
+  uv pip install --python "$STUDIO_DIR/.venv/bin/python" -U \
+    fastapi uvicorn python-multipart huggingface_hub hf-xet mcp httpx psutil pillow
+else
+  echo "[2/4] Studio venv missing; running setup.sh..."
+  /bin/bash "$STUDIO_DIR/setup.sh"
+  exit 0
+fi
+
+# [3/4] mlx-gen engine
+if [ -x "$STUDIO_DIR/.venv-mlxgen/bin/python" ]; then
+  echo "[3/4] Updating mlx-gen engine..."
+  uv pip install --python "$STUDIO_DIR/.venv-mlxgen/bin/python" -U \
+    mlx-gen opencv-python-headless numpy pillow
+else
+  echo "[3/4] mlx-gen venv missing — skipping."
+fi
+
+# [4/4] ltx-2-mlx engine
+if [ -d "$STUDIO_DIR/engines/ltx-2-mlx/.git" ]; then
+  echo "[4/4] Updating ltx-2-mlx engine..."
+  (
+    cd "$STUDIO_DIR/engines/ltx-2-mlx" \
+      && git fetch --depth 1 origin main \
+      && git reset --hard FETCH_HEAD \
+      && uv sync --python 3.12
+  )
+else
+  echo "[4/4] ltx-2-mlx repo missing — skipping."
+fi
+
+echo ""
+"$STUDIO_DIR/.venv-mlxgen/bin/python" -c "import importlib.metadata as m; print('mlx-gen:', m.version('mlx-gen'), '| mlx:', m.version('mlx'))" 2>/dev/null || true
+grep -m1 '^version' "$STUDIO_DIR/engines/ltx-2-mlx/pyproject.toml" 2>/dev/null | sed 's/^/ltx-2-mlx /' || true
+echo "Update complete. Restart AI Media Studio to apply any app updates."

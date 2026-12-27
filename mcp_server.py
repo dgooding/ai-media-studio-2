@@ -1,4 +1,4 @@
-"""On-demand stdio MCP server for AI Media Studio (100% local MLX + oMLX Qwen 4)."""
+"""On-demand stdio MCP server for AI Media Studio (100% local MLX + local VLM)."""
 
 from __future__ import annotations
 
@@ -118,7 +118,7 @@ def discover_new_models(preset: str = "unfiltered_video", query: str = "") -> di
 @mcp.tool()
 def generate_image(
     prompt: str,
-    model: str = "AbstractFramework/z-image-turbo-8bit",
+    model: str = "darknight9121/FLUX.2-klein-base-9B-bucket-uncensored",
     lora: str = "",
     lora_scale: float = 0.8,
     draft_preview: bool = True,
@@ -143,7 +143,7 @@ def generate_image(
 @mcp.tool()
 def generate_video(
     prompt: str,
-    model: str = "dgrauet/ltx-2.3-mlx-q8",
+    model: str = "MLXBits/ltx-2.3-10eros-v1.3-dmd-mlx-q4",
     lora: str = "",
     lora_scale: float = 0.8,
     sync_audio: bool = True,
@@ -169,7 +169,7 @@ def generate_video(
 def image_to_video(
     image_path: str,
     prompt: str,
-    model: str = "dgrauet/ltx-2.3-mlx-q8",
+    model: str = "MLXBits/ltx-2.3-10eros-v1.3-dmd-mlx-q4",
     lora: str = "",
     lora_scale: float = 0.8,
     sync_audio: bool = True,
@@ -203,7 +203,7 @@ def promote_to_hq(history_id: str) -> dict[str, Any]:
 
 @mcp.tool()
 def launch_studio_ui() -> dict[str, Any]:
-    """Start the local Daylight Studio web UI at http://127.0.0.1:7860 if not running and open it in the browser."""
+    """Start the local AI Media Studio web UI at http://127.0.0.1:7860 if not running and open it in the browser."""
     cfg = load_config()
     host = cfg.get("host", "127.0.0.1")
     port = int(cfg.get("port", 7860))
@@ -218,22 +218,25 @@ def launch_studio_ui() -> dict[str, Any]:
 
     pid = None
     if not already_running:
-        log_file = (STUDIO_HOME / "outputs" / "studio_server.log").open("a", encoding="utf-8")
-        proc = subprocess.Popen(
-            [str(STUDIO_PYTHON), "-m", "uvicorn", "backend:app", "--host", host, "--port", str(port)],
-            cwd=str(STUDIO_HOME),
-            stdout=log_file,
-            stderr=log_file,
-            start_new_session=True,
-        )
-        pid = proc.pid
+        outputs_dir = STUDIO_HOME / "outputs"
+        outputs_dir.mkdir(parents=True, exist_ok=True)
+        with (outputs_dir / "studio_server.log").open("a", encoding="utf-8") as log_file:
+            proc = subprocess.Popen(
+                [str(STUDIO_PYTHON), "-m", "uvicorn", "backend:app", "--host", host, "--port", str(port)],
+                cwd=str(STUDIO_HOME),
+                stdout=log_file,
+                stderr=log_file,
+                start_new_session=True,
+            )
+            pid = proc.pid
         for _ in range(25):
             try:
                 r = httpx.get(f"{url}/api/status", timeout=1.0)
                 if r.status_code == 200:
                     break
             except Exception:
-                time.sleep(0.3)
+                pass
+            time.sleep(0.3)
 
     subprocess.run(["open", url], check=False)
     return {"url": url, "already_running": already_running, "pid": pid}

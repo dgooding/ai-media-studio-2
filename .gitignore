@@ -6,8 +6,10 @@ engines/
 # Local models, generated media, logs & user config
 models/
 outputs/
+dist/
 config.json
 *.log
+*.backup
 
 # Python & OS artifacts
 __pycache__/

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import glob
 import json
 import os
 import random
@@ -114,10 +115,9 @@ def load_history() -> list[dict[str, Any]]:
         data = json.loads(HISTORY_PATH.read_text(encoding="utf-8"))
         if not isinstance(data, list):
             return []
+        data = [item for item in data if isinstance(item, dict)]
         outputs_root = OUTPUTS_DIR.resolve()
         for item in data:
-            if not isinstance(item, dict):
-                continue
             if item.get("file_size_bytes") is None or item.get("file_size_mb") is None:
                 _attach_file_size(item)
             src_img = (item.get("source_image") or "").strip()
@@ -142,7 +142,9 @@ def save_history_item(item: dict[str, Any]) -> dict[str, Any]:
         items = [x for x in items if x.get("id") != item.get("id")]
         items.insert(0, item)
         items = items[:200]
-        HISTORY_PATH.write_text(json.dumps(items, indent=2) + "\n", encoding="utf-8")
+        tmp_hist = HISTORY_PATH.with_suffix(".tmp")
+        tmp_hist.write_text(json.dumps(items, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp_hist, HISTORY_PATH)
     return item
 
 
@@ -155,7 +157,9 @@ def delete_history_item(history_id: str) -> dict[str, Any]:
             raise ValueError(f"History item not found: {history_id}")
         remaining = [x for x in items if x.get("id") != history_id]
         OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
-        HISTORY_PATH.write_text(json.dumps(remaining, indent=2) + "\n", encoding="utf-8")
+        tmp_hist = HISTORY_PATH.with_suffix(".tmp")
+        tmp_hist.write_text(json.dumps(remaining, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp_hist, HISTORY_PATH)
 
     deleted_file: str | None = None
     bytes_freed = 0
@@ -183,7 +187,7 @@ def delete_history_item(history_id: str) -> dict[str, Any]:
             p.unlink(missing_ok=True)
             deleted_file = str(p)
             if THUMBS_DIR.is_dir():
-                for tfile in THUMBS_DIR.glob(f"{p.stem}_*.jpg"):
+                for tfile in THUMBS_DIR.glob(f"{glob.escape(p.stem)}_*.jpg"):
                     tfile.unlink(missing_ok=True)
 
     return {
@@ -907,7 +911,7 @@ def _ensure_model_available(model_id: str) -> dict[str, Any] | None:
 def build_image_job_args(
     *,
     prompt: str,
-    model: str = "AbstractFramework/z-image-turbo-8bit",
+    model: str = "darknight9121/FLUX.2-klein-base-9B-bucket-uncensored",
     lora: str = "",
     lora_scale: float = 0.8,
     draft_preview: bool = True,
@@ -1050,7 +1054,7 @@ def build_image_job_args(
 def build_video_job_args(
     *,
     prompt: str,
-    model: str = "dgrauet/ltx-2.3-mlx-q8",
+    model: str = "MLXBits/ltx-2.3-10eros-v1.3-dmd-mlx-q4",
     lora: str = "",
     lora_scale: float = 0.8,
     sync_audio: bool = True,
@@ -1385,8 +1389,36 @@ def start_download_job(repo_id: str) -> str:
     actual_repo = entry["repo_id"] if entry else repo_id
     engine = entry.get("engine") if entry else "hf"
     role = entry.get("role") if entry else "checkpoint"
+    family = (entry.get("family") if entry else "") or ""
 
-    if engine == "mlx-gen" and role in ("checkpoint", "upscaler"):
+    if actual_repo == "darknight9121/FLUX.2-klein-base-9B-bucket-uncensored":
+        py_code = (
+            "from huggingface_hub import snapshot_download; "
+            f"path = snapshot_download(repo_id={actual_repo!r}, "
+            "ignore_patterns=['flux-2-klein-base-9b.safetensors', '*.jpg']); "
+            "print('Downloaded snapshot to:', path)"
+        )
+        cmd = [str(STUDIO_PYTHON), "-c", py_code]
+    elif family == "ltx-2.3" and role == "checkpoint":
+        from .catalog import _hf_cache_dir_for_repo
+
+        gemma_snaps = _hf_cache_dir_for_repo("mlx-community/gemma-3-12b-it-4bit") / "snapshots"
+        need_gemma = not (gemma_snaps.is_dir() and any(p.is_dir() for p in gemma_snaps.iterdir()))
+        gemma_snippet = (
+            "; print('Also downloading Gemma 3 12B text encoder for offline LTX-2.3...'); "
+            "gpath = snapshot_download(repo_id='mlx-community/gemma-3-12b-it-4bit'); "
+            "print('Downloaded Gemma snapshot to:', gpath)"
+            if need_gemma
+            else ""
+        )
+        py_code = (
+            "from huggingface_hub import snapshot_download; "
+            f"path = snapshot_download(repo_id={actual_repo!r}); "
+            "print('Downloaded snapshot to:', path)"
+            + gemma_snippet
+        )
+        cmd = [str(STUDIO_PYTHON), "-c", py_code]
+    elif engine == "mlx-gen" and role in ("checkpoint", "upscaler"):
         cmd = [str(MLXGEN_BIN), "download", "--model", actual_repo]
     else:
         py_code = (
@@ -1771,3 +1803,69 @@ def start_enhance_job(
 
     summary = f"Enhance {scale_int}× ({mode_clean})"
     return JOB_MANAGER.start_job("enhance", summary, _run)
+
+
+def get_app_versions() -> dict[str, Any]:
+    """Read local studio, mlx-gen, and ltx-2-mlx versions without network calls."""
+    cfg = load_config()
+    studio_commit = ""
+    if (STUDIO_HOME / ".git").exists():
+        try:
+            r = subprocess.run(
+                ["git", "-C", str(STUDIO_HOME), "rev-parse", "--short", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            if r.returncode == 0:
+                studio_commit = r.stdout.strip()
+        except Exception:
+            pass
+
+    mlx_gen_ver = "unknown"
+    try:
+        r = subprocess.run(
+            [str(MLXGEN_PYTHON), "-c", "import importlib.metadata as m; print(m.version('mlx-gen'))"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if r.returncode == 0 and r.stdout.strip():
+            mlx_gen_ver = r.stdout.strip()
+    except Exception:
+        pass
+
+    ltx_ver = "unknown"
+    ltx_toml = STUDIO_HOME / "engines" / "ltx-2-mlx" / "pyproject.toml"
+    if ltx_toml.is_file():
+        m = re.search(r'^version\s*=\s*"([^"]+)"', ltx_toml.read_text(encoding="utf-8", errors="ignore"), re.M)
+        if m:
+            ltx_ver = m.group(1)
+
+    return {
+        "studio_version": "1.0.0",
+        "studio_commit": studio_commit,
+        "mlx_gen": mlx_gen_ver,
+        "ltx_2_mlx": ltx_ver,
+        "offline_lock": bool(cfg.get("offline_lock", True)),
+    }
+
+
+def start_app_update_job() -> str:
+    """Run macos_app/update_app.sh as an isolated streaming job (network allowed)."""
+    updater = STUDIO_HOME / "macos_app" / "update_app.sh"
+    if not updater.is_file():
+        updater = STUDIO_HOME / "setup.sh"
+    cmd = ["/bin/bash", str(updater)]
+
+    def _run(job_id: str) -> None:
+        JOB_MANAGER._run_subprocess(
+            job_id,
+            cmd,
+            allow_network=True,
+            post_hook=get_app_versions,
+            emit_done=True,
+            progress_range=(5, 99),
+        )
+
+    return JOB_MANAGER.start_job("update", "Update App & MLX Engines", _run)

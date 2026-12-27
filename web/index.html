@@ -1,713 +1,973 @@
-<!doctype html>
-<html lang="en">
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>AI Media Studio · 100% Local MLX</title>
-  <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/styles.css?v=17" />
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AI Media Studio</title>
+<link rel="icon" href="/favicon.ico" />
+<script>(function(){try{var t=localStorage.getItem('studio_theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="stylesheet" href="/styles.css" />
 </head>
-<body class="mode-simple">
+<body>
+
+<div id="studio-app">
+
+  <!-- Fixed 48px Single-Row Header -->
   <header class="topbar">
     <div class="brand">
       <div class="brand-mark">MLX</div>
-      <div>
-        <h1>AI Media Studio</h1>
-        <div class="subtitle">Apple Silicon · Subprocess Isolated · 0 GB Idle Footprint</div>
-      </div>
+      <span class="brand-title">AI Media Studio</span>
     </div>
 
-    <div class="view-switch" role="tablist" aria-label="Studio Mode">
-      <button class="view-btn active" id="view-mode-simple">Simple</button>
-      <button class="view-btn" id="view-mode-advanced">Advanced</button>
-      <button class="view-btn" id="view-mode-enhance">✦ Enhance</button>
-    </div>
-
-    <div class="topbar-controls">
-      <button id="offline-lock-pill" class="pill olive clickable" title="Toggle Air-Gap Offline Lock (only explicit Download Now bypasses)">
-        <span id="offline-lock-text">100% LOCAL · ZERO CLOUD</span>
+    <nav class="top-nav" aria-label="Studio workspaces">
+      <button class="nav-tab active" data-tab="easy">Easy</button>
+      <button class="nav-tab" data-tab="image">
+        <svg class="ico" viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="11"/><path d="M2 10.5l3.5-3.5 3 3 2.5-2.5 3 3"/></svg>
+        Image
       </button>
-
-      <button id="auto-offload-pill" class="pill olive clickable" title="Auto-offloads the local LLM when heavy renders need headroom, then restores it">
-        <span id="auto-offload-text">Auto-Offload LLM: ON</span>
+      <button class="nav-tab" data-tab="video">
+        <svg class="ico" viewBox="0 0 16 16"><rect x="1.5" y="3" width="9.5" height="10"/><path d="M11 6.5l3.5-2v7l-3.5-2"/></svg>
+        Video
       </button>
+      <button class="nav-tab" data-tab="enhance">
+        <svg class="ico" viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10"/><path d="M8 1v14M1 8h14" stroke-opacity="0.45"/></svg>
+        Enhance
+      </button>
+      <button class="nav-tab" data-tab="models">
+        <svg class="ico" viewBox="0 0 16 16"><path d="M2 5l6-3 6 3-6 3-6-3zM2 8.5l6 3 6-3M2 12l6 3 6-3"/></svg>
+        Models
+      </button>
+      <button class="nav-tab" data-tab="gallery">
+        <svg class="ico" viewBox="0 0 16 16"><rect x="2" y="2" width="5" height="5"/><rect x="9" y="2" width="5" height="5"/><rect x="2" y="9" width="5" height="5"/><rect x="9" y="9" width="5" height="5"/></svg>
+        Gallery
+      </button>
+    </nav>
 
-      <span id="omlx-pill" class="pill" title="Local oMLX Vision/Language Server">
-        LLM: Checking…
-      </span>
-
-      <select id="quant-switch" class="mono advanced-only" style="width:auto;padding:4px 8px;font-size:12px;" title="LTX Default Quantization">
-        <option value="q8">LTX Default: int8 (--low-ram)</option>
-        <option value="q4">LTX Fallback: int4 (Low-RAM)</option>
-      </select>
-
-      <div class="ram-widget">
-        <span id="ram-text">RAM -- / -- GB</span>
-        <div class="ram-bar"><div id="ram-fill" class="ram-fill" style="width:0%"></div></div>
+    <div class="top-right">
+      <div class="status-readout hide-md" id="topbar-llm" title="Local oMLX status">
+        <span class="sq-dot" id="topbar-llm-dot"></span>
+        <span id="topbar-llm-text">LLM --</span>
+      </div>
+      <div class="status-readout hide-lg" id="topbar-ram" title="Unified memory usage">
+        <span id="topbar-ram-text">RAM --</span>
+        <div class="ram-meter"><div class="ram-fill" id="topbar-ram-fill"></div></div>
       </div>
 
-      <div id="topbar-active-job" class="topbar-job-pill hidden">
-        <span id="topbar-job-text">Working…</span>
-        <button type="button" id="topbar-stop-btn" class="btn-stop">Stop</button>
-      </div>
+      <button class="btn btn-sm btn-danger-solid hidden" id="topbar-stop-btn" title="Stop active render">Stop</button>
 
-      <button id="panic-kill-btn" class="btn btn-sm btn-danger advanced-only">Kill Active Render &amp; Free RAM</button>
+      <button class="btn btn-sm" id="theme-toggle-btn" title="Switch Dark / Light theme">Light</button>
+
+      <button class="btn btn-sm" id="sys-toggle-btn" aria-expanded="false" aria-controls="sys-popover">
+        <svg class="ico ico-sm" viewBox="0 0 16 16"><path d="M2 4h12M2 8h12M2 12h12"/><rect x="4" y="2.5" width="2.5" height="3" fill="currentColor"/><rect x="9.5" y="6.5" width="2.5" height="3" fill="currentColor"/><rect x="6" y="10.5" width="2.5" height="3" fill="currentColor"/></svg>
+        System
+      </button>
+
+      <!-- System Popover -->
+      <div class="sys-popover hidden" id="sys-popover" role="dialog" aria-label="System Controls">
+        <div class="sys-head">
+          <span>System Controls</span>
+          <span class="mono" id="sys-machine-short">LOCAL</span>
+        </div>
+
+        <div class="sys-row">
+          <div>
+            <div class="sys-row-title">Offline Lock</div>
+            <div class="sys-row-sub">Block Hugging Face calls</div>
+          </div>
+          <button class="switch on" id="sys-offline-switch" aria-label="Toggle Offline Lock"></button>
+        </div>
+
+        <div class="sys-row" style="flex-direction:column; align-items:flex-start; gap:2px; padding-bottom:6px; border-bottom:1px solid var(--border);">
+          <div class="sys-row-title">Active Local VLM</div>
+          <div class="sys-row-sub" id="sys-llm-model" style="word-break:break-all;">--</div>
+        </div>
+
+        <div class="sys-row">
+          <div>
+            <div class="sys-row-title">Auto-Offload LLM</div>
+            <div class="sys-row-sub">Offload big LLMs (&gt;12 GB); small VLM stays loaded</div>
+          </div>
+          <button class="switch on" id="sys-offload-switch" aria-label="Toggle Auto-Offload LLM"></button>
+        </div>
+
+        <div class="sys-row" style="flex-direction:column; align-items:stretch; gap:6px; padding-top:6px; border-top:1px solid var(--border);">
+          <div class="sys-row-title">LTX Default Quantization</div>
+          <div class="seg seg-sm seg-full" id="sys-quant-seg">
+            <button data-quant="q4">Q4 (Low RAM)</button>
+            <button data-quant="q8">Q8 (HQ)</button>
+          </div>
+        </div>
+
+        <div style="display:flex; flex-direction:column; gap:6px; padding-top:6px; border-top:1px solid var(--border);">
+          <div class="sys-row-sub" id="sys-app-versions" style="text-align:center;">v1.0.0</div>
+          <button class="btn btn-sm btn-full" id="sys-update-btn" type="button">Update App &amp; Engines</button>
+          <button class="btn btn-sm btn-full" id="sys-open-logs-btn" type="button">Open Runner Logs</button>
+          <button class="btn btn-sm btn-danger btn-full" id="sys-kill-btn" type="button">Kill Active Render &amp; Free RAM</button>
+        </div>
+      </div>
     </div>
   </header>
 
-  <!-- SIMPLE VIEW WORKSPACE (4-EDGE DOCKABLE) -->
-  <section id="simple-workspace" class="simple-only workspace dock-left">
-    <aside id="control-dock" class="control-dock">
-      <div class="dock-header">
-        <div id="dock-drag-handle" class="drag-handle" title="Drag toward any edge (Left, Right, Top, Bottom) to snap">
-          ⋮⋮ Dock Controls
-        </div>
-        <div class="snap-group" id="dock-snap-group" title="Snap controls to any edge">
-          <button type="button" class="snap-btn active" data-pos="left">Left</button>
-          <button type="button" class="snap-btn" data-pos="right">Right</button>
-          <button type="button" class="snap-btn" data-pos="top">Top</button>
-          <button type="button" class="snap-btn" data-pos="bottom">Bottom</button>
-        </div>
-      </div>
+  <!-- Main Workspace Host -->
+  <div class="workspace-host">
 
-      <div class="dock-body">
-        <div class="dock-col">
-          <div class="pill-bar">
-            <div class="pill-group" id="simple-media-group">
-              <button type="button" class="chip-opt active" data-media="image">🖼 Image</button>
-              <button type="button" class="chip-opt" data-media="video" title="Video + 48kHz Sync Audio">🎬 Video</button>
-              <button type="button" class="chip-opt" data-media="i2v">🎞 I2V</button>
-            </div>
-            <div class="pill-group" id="simple-style-group">
-              <button type="button" class="chip-opt" data-style="standard">Standard</button>
-              <button type="button" class="chip-opt active-unfiltered" data-style="unfiltered">Unfiltered</button>
-            </div>
-            <div class="pill-group" id="simple-quality-group">
-              <button type="button" class="chip-opt active" data-quality="draft">⚡ Draft</button>
-              <button type="button" class="chip-opt" data-quality="hq">✦ HD</button>
-            </div>
+    <!-- ==================== VIEW 1: EASY (DEFAULT) ==================== -->
+    <section class="view-pane active" id="pane-easy">
+      <div class="studio-split">
+        <aside class="rail">
+          <div class="rail-head">
+            <span class="rail-title">Easy</span>
+            <span class="mono dim" style="font-size:11px;">BEST · UNCENSORED</span>
           </div>
 
-          <div id="simple-length-wrap" class="simple-bar-group hidden">
-            <div class="length-slider-head">
-              <label for="simple-length-slider" class="mono dock-field-label">Video Length</label>
-              <span id="simple-length-val" class="mono length-slider-val">2s (49f)</span>
+          <div class="rail-body">
+            <!-- 3 Simple Mode Buttons -->
+            <div class="easy-modes" id="easy-mode-group">
+              <button class="easy-mode-btn active" data-easy-mode="image" type="button">
+                <span class="easy-mode-left">
+                  <svg class="ico" viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="11"/><path d="M2 10.5l3.5-3.5 3 3 2.5-2.5 3 3"/></svg>
+                  Make Image
+                </span>
+                <span class="easy-mode-hint">PHOTO</span>
+              </button>
+              <button class="easy-mode-btn" data-easy-mode="video" type="button">
+                <span class="easy-mode-left">
+                  <svg class="ico" viewBox="0 0 16 16"><rect x="1.5" y="3" width="9.5" height="10"/><path d="M11 6.5l3.5-2v7l-3.5-2"/></svg>
+                  Make Video
+                </span>
+                <span class="easy-mode-hint">CLIP + AUDIO</span>
+              </button>
+              <button class="easy-mode-btn" data-easy-mode="i2v" type="button">
+                <span class="easy-mode-left">
+                  <svg class="ico" viewBox="0 0 16 16"><rect x="1.5" y="3" width="8" height="10"/><path d="M9.5 8h5M12.5 6l2 2-2 2"/></svg>
+                  Image to Video
+                </span>
+                <span class="easy-mode-hint">ANIMATE</span>
+              </button>
             </div>
-            <input id="simple-length-slider" class="length-slider" type="range" min="1" max="15" step="1" value="2" />
-            <div class="length-slider-ticks mono">
-              <span>1s</span>
-              <span>5s</span>
-              <span>10s</span>
-              <span>15s</span>
-            </div>
-          </div>
 
-          <div class="simple-bar-group">
-            <div class="field-lbl">
-              <label for="simple-model-select">Downloaded Model</label>
-              <span class="mono" id="simple-model-meta">--</span>
-            </div>
-            <select id="simple-model-select"></select>
-            <button id="simple-download-rec-btn" class="btn btn-sm btn-cobalt hidden">Download Recommended</button>
-          </div>
-
-          <div class="simple-bar-group">
-            <div class="field-lbl">
-              <label for="simple-preset-select">Prompt Style</label>
-            </div>
-            <div class="field-row">
-              <select id="simple-preset-select"></select>
-              <button type="button" id="simple-rewrite-btn" class="btn btn-sm btn-olive" style="white-space:nowrap;" title="Rewrite your description into an advanced prompt using the local LLM">✨ Rewrite</button>
-              <button type="button" id="simple-undo-btn" class="btn btn-sm hidden" title="Restore original prompt">↩ Undo</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="dock-col">
-          <div class="simple-bar-group">
-            <div class="field-lbl">
-              <label for="simple-prompt">Prompt</label>
-              <div class="dock-inline-actions">
-                <button type="button" class="toggle-chip" id="simple-attach-btn" title="Attach start frame for Animate / Image-to-Video">+ Frame</button>
-                <input id="simple-frame-file" type="file" accept="image/*" class="hidden" />
-                <button type="button" class="toggle-chip on" id="simple-enhance-chip">✨ LLM Enhance: ON</button>
+            <!-- Photo upload (ONLY visible in Image to Video) -->
+            <div id="easy-upload-section" class="hidden">
+              <div class="field-label"><span class="k">Starting Photo</span></div>
+              <input type="file" id="easy-file-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
+              <div class="dropzone" id="easy-dropzone" tabindex="0" role="button">
+                <div>Drop a photo here or click to choose</div>
+                <div class="dropzone-sub">PNG / JPG / WEBP · or paste with ⌘V</div>
+              </div>
+              <div class="source-card hidden" id="easy-source-card">
+                <div class="source-thumb"><img id="easy-source-img" alt="Selected photo" /></div>
+                <div class="source-meta">
+                  <div class="source-name" id="easy-source-name">photo.png</div>
+                  <div class="source-sub" id="easy-source-meta">--</div>
+                  <div class="source-actions">
+                    <button class="btn btn-sm" type="button" id="easy-replace-btn">Replace</button>
+                    <button class="btn btn-sm btn-ghost" type="button" id="easy-clear-btn">Clear</button>
+                  </div>
+                </div>
               </div>
             </div>
 
-            <div id="simple-keyframe-chip" class="keyframe-mini hidden">
-              <img id="simple-keyframe-img" src="" alt="Start frame" />
-              <span>Start Frame</span>
-              <button type="button" id="simple-clear-frame-btn" style="border:none;background:none;cursor:pointer;color:var(--cobalt);font-weight:700;margin-left:auto;">×</button>
-            </div>
-
-            <div class="field-row prompt-input-row" style="align-items:stretch;">
-              <textarea id="simple-prompt" class="simple-prompt-input" rows="3" placeholder="Describe what you want to create, or drop an image to animate…"></textarea>
-              <button type="button" id="simple-create-btn" class="btn btn-primary create-btn">Create</button>
-            </div>
-          </div>
-
-          <div id="simple-hero-actions" class="hero-actions hidden">
-            <button type="button" id="simple-upgrade-btn" class="btn btn-sm btn-primary">⬆ Upgrade to HD</button>
-            <button type="button" id="simple-enhance-photo-btn" class="btn btn-sm btn-primary">✦ Enhance</button>
-            <button type="button" id="simple-edit-btn" class="btn btn-sm">✏ Edit This</button>
-            <button type="button" id="simple-animate-btn" class="btn btn-sm btn-cobalt">▶ Animate This</button>
-            <button type="button" id="simple-qa-btn" class="btn btn-sm btn-olive">✨ LLM QA</button>
-          </div>
-
-          <!-- COMPACT SINGLE-STRIP LIVE RENDER PROGRESS & ETA BAR -->
-          <div id="simple-progress-strip" class="compact-progress hidden">
-            <div class="cp-top">
-              <span class="cp-phase" id="simple-progress-phase">Working…</span>
-              <span class="cp-pct" id="simple-progress-pct">0%</span>
-            </div>
-            <div class="cp-track"><div id="simple-progress-bar" class="cp-fill"></div></div>
-            <div class="cp-meta">
-              <span id="simple-progress-time">0:00 elapsed</span>
-              <span id="simple-progress-rate">--</span>
-              <button type="button" id="simple-stop-btn" class="btn-stop">Stop</button>
-            </div>
-          </div>
-
-          <div class="dock-footer">
-            <span id="simple-routing-summary">Checking downloaded local models…</span>
-            <span class="mono" id="simple-audio-note">100% Offline · Zero Cloud</span>
-          </div>
-        </div>
-      </div>
-    </aside>
-
-    <!-- FULL-HEIGHT UNCROPPED PREVIEW STAGE + RECENT FILMSTRIP -->
-    <section class="stage-panel">
-      <div class="stage-head">
-        <div class="stage-title-row">
-          <strong class="stage-label">Preview Stage</strong>
-          <span class="mono stage-meta" id="simple-hero-meta">Ready</span>
-        </div>
-        <div class="hero-prompt-text" id="simple-hero-caption">Ready to create locally on Apple Silicon MLX.</div>
-      </div>
-
-      <div class="hero-box" id="simple-hero-media">
-        <div class="stage-placeholder">
-          Pick a <strong>Downloaded Model</strong> and describe what you want to create.
-        </div>
-      </div>
-
-      <div id="simple-qa-card" class="simple-qa-card hidden"></div>
-
-      <div id="simple-filmstrip" class="filmstrip-wrap hidden"></div>
-    </section>
-
-    <!-- DRAG-TO-SNAP EDGE GUIDE OVERLAY -->
-    <div id="drop-guide" class="drop-guide">
-      <div class="drop-zone-box dz-left" data-zone="left">Snap Left</div>
-      <div class="drop-zone-box dz-right" data-zone="right">Snap Right</div>
-      <div class="drop-zone-box dz-top" data-zone="top">Snap Top</div>
-      <div class="drop-zone-box dz-bottom" data-zone="bottom">Snap Bottom</div>
-    </div>
-  </section>
-
-  <!-- PHOTO ENHANCE 10,000X WORKSPACE -->
-  <section id="enhance-workspace" class="enhance-only enhance-workspace">
-    <aside class="enhance-controls">
-      <div class="enhance-controls-scroll">
-        <div class="enhance-lab-head">
-          <span class="badge badge-rec">PHOTO ENHANCE LAB · 10,000×</span>
-          <span class="mono" style="font-size:11px;color:var(--muted);">Local MLX Neural + Optical Mastering</span>
-        </div>
-
-        <div id="enhance-dropzone" class="dropzone enhance-dropzone" tabindex="0" role="button" aria-label="Upload photo to enhance">
-          📁 Upload / Drop a Photo Here · Click to Browse or ⌘V Paste
-        </div>
-        <input id="enhance-file-input" type="file" accept="image/*" class="hidden" />
-
-        <div id="enhance-source-card" class="enhance-source-card hidden" title="Drop a new photo here anytime to replace">
-          <button type="button" id="enhance-thumb-btn" class="enhance-thumb-btn" title="Click or drop a photo to change">
-            <img id="enhance-source-thumb" src="" alt="Source photo" />
-            <span class="enhance-thumb-overlay">Change</span>
-          </button>
-          <div class="enhance-source-info">
-            <strong id="enhance-source-name">photo.png</strong>
-            <span id="enhance-source-meta" class="mono">--</span>
-            <div class="enhance-source-btns">
-              <button type="button" id="enhance-source-change" class="btn btn-sm btn-cobalt" title="Choose a different photo from disk">📁 Change</button>
-              <button type="button" id="enhance-diagnose-btn" class="btn btn-sm btn-olive">✨ LLM Diagnose</button>
-              <button type="button" id="enhance-source-clear" class="btn btn-sm">Clear</button>
-            </div>
-          </div>
-        </div>
-
-        <div id="enhance-diagnosis-box" class="qwen-box hidden"></div>
-
-        <div class="simple-bar-group">
-          <div class="field-lbl">
-            <label>Enhance Engine</label>
-            <span id="enhance-engine-note" class="mono" style="font-size:10.5px;color:var(--muted);">Vision + MLX + LAB</span>
-          </div>
-          <div class="pill-group" id="enhance-mode-group">
-            <button type="button" class="chip-opt active" data-enh-mode="ultra" title="Local Vision LLM + Best Cached MLX Neural Model + Optical Pro Mastering">🔥 10,000× Ultra</button>
-            <button type="button" class="chip-opt" data-enh-mode="neural" title="Local Vision LLM + Z-Image Turbo MLX Re-Detail + CIE-LAB Identity Lock">✨ Neural Re-Detail</button>
-            <button type="button" class="chip-opt" data-enh-mode="seedvr2" title="Dedicated SeedVR2 3B Diffusion Super-Resolution">🚀 SeedVR2</button>
-            <button type="button" class="chip-opt" data-enh-mode="optical" title="Instant 1–3s Computational Photography Mastering (OpenCV LAB)">⚡ Optical Pro</button>
-          </div>
-        </div>
-
-        <div id="enhance-seedvr2-banner" class="enhance-seedvr2-banner hidden"></div>
-
-        <div class="enhance-two-col">
-          <div class="simple-bar-group">
-            <div class="field-lbl">
-              <label>Output Scale</label>
-              <span id="enhance-scale-note" class="mono" style="font-size:10.5px;color:var(--muted);"></span>
-            </div>
-            <div class="pill-group" id="enhance-scale-group">
-              <button type="button" class="chip-opt" data-enh-scale="1">1×</button>
-              <button type="button" class="chip-opt active" data-enh-scale="2">2×</button>
-              <button type="button" class="chip-opt" data-enh-scale="4">4×</button>
-            </div>
-          </div>
-
-          <div class="simple-bar-group">
-            <div class="field-lbl">
-              <label for="enhance-preset-select">Mastering Preset</label>
-            </div>
-            <select id="enhance-preset-select">
-              <option value="ultra_10000x">10,000× Master (Balanced Wow)</option>
-              <option value="portrait_studio">Crisp Studio Portrait</option>
-              <option value="cinematic_hdr">Cinematic HDR Pop</option>
-              <option value="restore_old">Old Photo Restoration</option>
-              <option value="landscape_crisp">Architectural &amp; Landscape Crisp</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="enhance-sliders">
-          <div class="slider-row">
-            <div class="slider-head">
-              <label for="enh-detail">Detail &amp; Clarity</label>
-              <span id="enh-detail-val" class="mono">75%</span>
-            </div>
-            <input id="enh-detail" type="range" min="0" max="100" step="1" value="75" />
-          </div>
-          <div class="slider-row">
-            <div class="slider-head">
-              <label for="enh-denoise">Denoise &amp; Clean</label>
-              <span id="enh-denoise-val" class="mono">35%</span>
-            </div>
-            <input id="enh-denoise" type="range" min="0" max="100" step="1" value="35" />
-          </div>
-          <div class="slider-row">
-            <div class="slider-head">
-              <label for="enh-color">Color &amp; Dynamic Range</label>
-              <span id="enh-color-val" class="mono">65%</span>
-            </div>
-            <input id="enh-color" type="range" min="0" max="100" step="1" value="65" />
-          </div>
-          <div id="enh-ai-wrap" class="slider-row">
-            <div class="slider-head">
-              <label for="enh-ai-strength">AI Re-Detail Strength</label>
-              <span id="enh-ai-strength-val" class="mono">28%</span>
-            </div>
-            <input id="enh-ai-strength" type="range" min="10" max="55" step="1" value="28" />
-          </div>
-        </div>
-
-        <div class="simple-bar-group">
-          <div class="field-lbl">
-            <label for="enhance-prompt">Guidance Prompt (Optional)</label>
-            <button type="button" class="toggle-chip on" id="enhance-vision-chip">✨ LLM Vision Auto-Prompt: ON</button>
-          </div>
-          <textarea id="enhance-prompt" rows="2" placeholder="Leave blank so the local vision LLM inspects the photo automatically, or enter fine-detail notes…"></textarea>
-        </div>
-      </div>
-
-      <div class="enhance-controls-footer">
-        <div id="enhance-notice" class="enhance-notice hidden"></div>
-
-        <div id="enhance-progress-strip" class="compact-progress hidden">
-          <div class="cp-top">
-            <span class="cp-phase" id="enhance-progress-phase">Working…</span>
-            <span class="cp-pct" id="enhance-progress-pct">0%</span>
-          </div>
-          <div class="cp-track"><div id="enhance-progress-bar" class="cp-fill"></div></div>
-          <div class="cp-meta">
-            <span id="enhance-progress-time">0:00 elapsed</span>
-            <span id="enhance-progress-rate">--</span>
-            <button type="button" id="enhance-stop-btn" class="btn-stop">Stop</button>
-          </div>
-        </div>
-
-        <button type="button" id="enhance-run-btn" class="btn btn-primary enhance-run-btn">✦ Enhance Photo 10,000×</button>
-      </div>
-    </aside>
-
-    <section class="enhance-stage-col">
-      <div class="enhance-stage-head">
-        <div class="pill-group" id="enhance-view-group">
-          <button type="button" class="chip-opt active" data-compare="split">◧ Split Slider</button>
-          <button type="button" class="chip-opt" data-compare="before">Before</button>
-          <button type="button" class="chip-opt" data-compare="after">After</button>
-          <button type="button" class="chip-opt" data-compare="side">◫ Side-by-Side</button>
-        </div>
-        <div class="enhance-stage-tools">
-          <button type="button" id="enhance-upload-top-btn" class="btn btn-sm btn-primary" title="Upload or replace photo from your Mac">📁 Upload Photo</button>
-          <button type="button" id="enhance-fullscreen-btn" class="btn btn-sm hidden">🔍 Fullscreen</button>
-          <a id="enhance-download-btn" class="btn btn-sm btn-cobalt hidden" download style="text-decoration:none;">⬇ Download PNG</a>
-        </div>
-      </div>
-
-      <div id="enhance-stage-frame" class="enhance-stage-frame">
-        <div class="stage-placeholder">
-          Drop any photo on the left or click a <strong>Recent Photo</strong> below to enhance it <strong>10,000×</strong> with live Before / After comparison.
-        </div>
-      </div>
-
-      <div id="enhance-metrics-bar" class="enhance-metrics-bar hidden">
-        <div id="enhance-metrics-text" class="enhance-metrics-text mono"></div>
-        <div class="enhance-metrics-actions">
-          <button type="button" id="enhance-again-btn" class="btn btn-sm btn-primary">↻ Enhance Again</button>
-          <button type="button" id="enhance-animate-btn" class="btn btn-sm btn-cobalt">▶ Animate Enhanced</button>
-          <button type="button" id="enhance-specs-btn" class="btn btn-sm">ℹ Specs &amp; Prompt</button>
-        </div>
-      </div>
-
-      <div id="enhance-filmstrip" class="filmstrip-wrap hidden"></div>
-    </section>
-  </section>
-
-  <nav class="nav-tabs advanced-only">
-    <button class="tab-btn active" data-tab="image">Image Studio</button>
-    <button class="tab-btn" data-tab="video">Video &amp; I2V Studio</button>
-    <button class="tab-btn" data-tab="models">Model &amp; LoRA Manager</button>
-    <button class="tab-btn" data-tab="gallery">Gallery</button>
-  </nav>
-
-  <main id="advanced-workspace" class="container advanced-only">
-    <!-- IMAGE STUDIO -->
-    <section id="tab-image" class="tab-panel active">
-      <div class="studio-grid">
-        <div>
-          <div class="card">
-            <div class="card-title">
-              <span>Image Model &amp; LoRA Stack</span>
-              <button id="toggle-custom-img" class="btn btn-sm">+ Add Custom HF Repo / LoRA</button>
-            </div>
-
-            <div id="custom-drawer-img" class="drawer hidden"></div>
-
-            <label class="field-label">Base Image Model</label>
-            <select id="img-base-select"></select>
-            <div id="img-base-status" class="inline-status"></div>
-
-            <label class="field-label">Unfiltered / Abliterated Checkpoint (Optional Override)</label>
-            <select id="img-unfiltered-select"></select>
-            <div id="img-unfiltered-status" class="inline-status hidden"></div>
-
-            <label class="field-label">
-              <span>Optional LoRA (Filtered by Active Family)</span>
-              <span class="mono" id="img-lora-scale-val">0.80</span>
-            </label>
-            <select id="img-lora-select"></select>
-            <div id="img-lora-status" class="inline-status hidden"></div>
-            <input id="img-lora-scale" type="range" min="0" max="1.5" step="0.05" value="0.80" style="width:100%;margin-top:6px;" />
-          </div>
-
-          <div class="card">
-            <div class="card-title">
-              <span>Prompt &amp; Quality</span>
-              <span class="mono" style="font-size:11px;">Local LLM Director</span>
-            </div>
-
-            <div class="preset-toolbar">
-              <select id="img-preset-select" title="Select an Image prompt preset"></select>
-              <button id="img-enhance-btn" class="btn btn-sm btn-olive">✨ Rewrite w/ LLM</button>
-              <button id="img-undo-btn" class="btn btn-sm hidden">↩ Undo</button>
-            </div>
-
-            <textarea id="img-prompt" placeholder="Describe your image… e.g. a vintage brass mechanical clockwork owl perched on a rain-slicked Tokyo rooftop at dawn"></textarea>
-
-            <label class="field-label">Optional Reference Image (I2I)</label>
-            <div id="img-i2i-drop" class="dropzone">
-              Drop image here or click to attach (optional I2I)
-              <input id="img-i2i-file" type="file" accept="image/*" class="hidden" />
-            </div>
-            <button id="img-i2i-clear" class="btn btn-sm hidden" style="margin-top:6px;">Clear Reference Image</button>
-
-            <label class="field-label">Render Mode</label>
-            <div class="toggle-group" id="img-mode-toggle">
-              <button class="toggle-opt active" data-draft="true">Draft Preview (512×512)</button>
-              <button class="toggle-opt" data-draft="false">High Quality (1024×1024)</button>
-            </div>
-
-            <div class="row" style="margin-top:8px;">
-              <div>
-                <label class="field-label">Seed (-1 = Random)</label>
-                <input id="img-seed" type="number" value="-1" class="mono" />
+            <!-- Single Clean Prompt Box -->
+            <div>
+              <div class="field-label">
+                <span id="easy-prompt-label" style="color:var(--ink); font-size:13px; font-weight:600;">What image do you want to make?</span>
               </div>
-              <div>
-                <label class="field-label">Steps (0 = Auto)</label>
-                <input id="img-steps" type="number" value="0" min="0" max="60" class="mono" />
+              <textarea class="textarea textarea-easy" id="easy-prompt" placeholder="Describe it in plain English..."></textarea>
+              <div class="flex-between mono dim" style="font-size:11px; margin-top:5px;">
+                <span>Best settings automatic</span>
+                <span>⌘↵ start</span>
               </div>
             </div>
 
-            <button id="img-generate-btn" class="btn btn-primary" style="width:100%;margin-top:14px;">
-              Generate Image
-            </button>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-title">
-            <span>Image Stage</span>
-            <span id="img-stage-meta" class="mono">Ready</span>
-          </div>
-
-          <div id="img-stage-frame" class="stage-frame">
-            <div class="stage-placeholder">
-              Generate a fast <strong>512×512 Draft Preview</strong> first, inspect it with <strong>Local Vision LLM</strong>, then either <strong>Promote to HQ</strong> or <strong>Send to I2V</strong>.
+            <!-- Quiet automatic model readout -->
+            <div class="easy-auto-line" id="easy-auto-line">
+              <div class="easy-auto-top">
+                <span id="easy-auto-text">Checking local models...</span>
+                <span class="tag ok hidden" id="easy-auto-badge">UNCENSORED</span>
+              </div>
+              <div class="hidden" id="easy-auto-action-wrap"></div>
             </div>
           </div>
 
-          <div id="img-stage-actions" class="stage-actions hidden">
-            <button id="img-promote-btn" class="btn btn-primary">Promote to HQ (Locked Seed)</button>
-            <button id="img-edit-btn" class="btn">✏ Edit This (I2I)</button>
-            <button id="img-send-i2v-btn" class="btn btn-cobalt">Send to I2V →</button>
-            <button id="img-inspect-btn" class="btn btn-olive">Inspect with Local Vision LLM</button>
+          <div class="rail-footer">
+            <div class="hidden" id="easy-prog-wrap">
+              <div class="prog-meta">
+                <span id="easy-prog-label" class="truncate">Starting...</span>
+                <span id="easy-prog-pct">0%</span>
+              </div>
+              <div class="prog-track" style="margin-top:5px;"><div class="prog-fill" id="easy-prog-fill"></div></div>
+            </div>
+            <div class="flex-row">
+              <button class="btn btn-lg btn-primary" style="flex:1;" id="easy-go-btn" type="button">Make Image</button>
+              <button class="btn btn-lg btn-danger hidden" id="easy-stop-btn" type="button">Stop</button>
+            </div>
+          </div>
+        </aside>
+
+        <main class="stage-col">
+          <div class="stage-bar">
+            <div class="stage-bar-group">
+              <span class="tag strong" id="easy-stage-badge">READY</span>
+              <span class="mono muted truncate" style="font-size:12px;" id="easy-stage-meta">No output selected yet</span>
+            </div>
+            <div class="stage-bar-group" id="easy-stage-actions"></div>
           </div>
 
-          <div id="img-qwen-box" class="qwen-box hidden"></div>
-        </div>
+          <div class="stage-canvas">
+            <div class="preview-frame is-empty" id="easy-stage-frame">
+              <div class="stage-empty">Type what you want on the left and click Make Image.</div>
+            </div>
+          </div>
+
+          <div class="filmstrip">
+            <span class="filmstrip-label">Recent</span>
+            <button class="btn btn-icon btn-sm" data-scroll-strip="easy-strip" data-dir="-1" aria-label="Scroll left">&lt;</button>
+            <div class="filmstrip-track" id="easy-strip"></div>
+            <button class="btn btn-icon btn-sm" data-scroll-strip="easy-strip" data-dir="1" aria-label="Scroll right">&gt;</button>
+          </div>
+        </main>
       </div>
     </section>
 
-    <!-- VIDEO & I2V STUDIO -->
-    <section id="tab-video" class="tab-panel">
-      <div class="studio-grid">
-        <div>
-          <div class="card">
-            <div class="card-title">
-              <span>Video Engine &amp; LoRA Stack</span>
-              <button id="toggle-custom-vid" class="btn btn-sm">+ Add Custom HF Repo / LoRA</button>
+    <!-- ==================== VIEW 2: IMAGE ==================== -->
+    <section class="view-pane" id="pane-image">
+      <div class="studio-split">
+        <aside class="rail">
+          <div class="rail-head">
+            <span class="rail-title">Image</span>
+            <div class="seg seg-sm" id="img-level-seg">
+              <button class="active" data-level="basic">Basic</button>
+              <button data-level="pro">Pro</button>
             </div>
-
-            <div id="custom-drawer-vid" class="drawer hidden"></div>
-
-            <label class="field-label">Base Video Model (LTX Audio+Video or Wan 2.2 / Bernini)</label>
-            <select id="vid-base-select"></select>
-            <div id="vid-base-status" class="inline-status"></div>
-
-            <label class="field-label">Unfiltered Video / Audio+Video Checkpoint (Optional Override)</label>
-            <select id="vid-unfiltered-select"></select>
-            <div id="vid-unfiltered-status" class="inline-status hidden"></div>
-
-            <label class="field-label">
-              <span>Optional Video LoRA (Filtered by Active Family)</span>
-              <span class="mono" id="vid-lora-scale-val">0.80</span>
-            </label>
-            <select id="vid-lora-select"></select>
-            <div id="vid-lora-status" class="inline-status hidden"></div>
-            <input id="vid-lora-scale" type="range" min="0" max="1.5" step="0.05" value="0.80" style="width:100%;margin-top:6px;" />
           </div>
 
-          <div class="card">
-            <div class="card-title">
-              <span>I2V Keyframe &amp; Motion Prompt</span>
-              <span class="mono" style="font-size:11px;">Local LLM Director</span>
+          <div class="rail-body">
+            <div>
+              <div class="field-label">
+                <span class="k">Prompt</span>
+                <div class="flex-row">
+                  <button class="btn btn-sm" id="img-rewrite-btn" type="button">Rewrite</button>
+                  <button class="btn btn-sm hidden" id="img-undo-btn" type="button">Undo</button>
+                </div>
+              </div>
+              <textarea class="textarea" id="img-prompt" placeholder="Describe subject, framing, lighting, materials..."></textarea>
+              <div class="flex-between mono dim" style="font-size:11px; margin-top:4px;">
+                <select class="select" id="img-preset-select" style="height:26px; font-size:11px; width:auto; max-width:210px;"></select>
+                <span>⌘↵ generate</span>
+              </div>
             </div>
 
-            <div id="vid-i2v-drop" class="dropzone">
-              Drop start keyframe image for I2V, click to upload, or use "Send to I2V" from Image Studio
-              <input id="vid-i2i-file" type="file" accept="image/*" class="hidden" />
-            </div>
-            <div id="vid-i2v-controls" class="row hidden" style="margin-top:8px;">
-              <button id="vid-qwen-motion-btn" class="btn btn-sm btn-olive">Auto-Motion with Local Vision LLM</button>
-              <button id="vid-i2v-clear" class="btn btn-sm">Clear Keyframe (T2V)</button>
-            </div>
-
-            <label class="field-label">Video / Motion Prompt &amp; Preset</label>
-            <div class="preset-toolbar">
-              <select id="vid-preset-select" title="Select a Video / I2V choreography preset"></select>
-              <button id="vid-enhance-btn" class="btn btn-sm btn-olive">✨ Rewrite w/ LLM</button>
-              <button id="vid-undo-btn" class="btn btn-sm hidden">↩ Undo</button>
-            </div>
-            <textarea id="vid-prompt" placeholder="Describe camera motion, subject action, lighting, and ambient soundscape…"></textarea>
-
-            <div class="switch-row">
-              <span>Synchronized 48kHz Stereo Audio (LTX-2)</span>
-              <input id="vid-sync-audio" type="checkbox" checked />
+            <div>
+              <div class="field-label">
+                <span class="k">Model</span>
+                <span class="tag" id="img-model-tag">--</span>
+              </div>
+              <select class="select" id="img-model-select"></select>
+              <div class="notice-row hidden" id="img-dl-row" style="margin-top:6px;">
+                <span>Selected model is not cached locally.</span>
+                <button class="btn btn-sm btn-primary" id="img-dl-btn" type="button">Download</button>
+              </div>
             </div>
 
-            <label class="field-label">Render Mode</label>
-            <div class="toggle-group" id="vid-mode-toggle">
-              <button class="toggle-opt active" data-draft="true">Draft Preview (512×288 · 49f)</button>
-              <button class="toggle-opt" data-draft="false">High Quality (1280×704 · HQ)</button>
+            <div>
+              <div class="field-label">
+                <span class="k">Quality</span>
+                <span class="mono dim" style="font-size:11px;" id="img-res-readout">512×512</span>
+              </div>
+              <div class="seg seg-full" id="img-quality-seg">
+                <button class="active" data-quality="draft">Draft 512</button>
+                <button data-quality="hq">HQ 1024</button>
+              </div>
             </div>
 
-            <div class="row" style="margin-top:8px;">
+            <!-- Collapsible Pro Accordions -->
+            <div class="acc" data-acc-group="image">
+              <button class="acc-head" type="button">
+                <span>Reference Image (I2I)</span>
+                <span class="acc-chev mono">&gt;</span>
+              </button>
+              <div class="acc-body">
+                <input type="file" id="img-i2i-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
+                <div class="dropzone" id="img-i2i-drop" tabindex="0" role="button">
+                  <div>Drop PNG/JPG/WEBP or click to browse</div>
+                  <div class="dropzone-sub">or paste with ⌘V</div>
+                </div>
+                <div class="source-card hidden" id="img-i2i-card">
+                  <div class="source-thumb"><img id="img-i2i-thumb" alt="I2I reference" /></div>
+                  <div class="source-meta">
+                    <div class="source-name" id="img-i2i-name">ref.png</div>
+                    <div class="source-sub" id="img-i2i-meta">--</div>
+                    <div class="source-actions">
+                      <button class="btn btn-sm btn-ghost" type="button" id="img-i2i-clear">Clear</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="slider-row">
+                  <div class="slider-head"><span>Image Strength</span><span id="img-strength-val">0.75</span></div>
+                  <input type="range" class="flat-range" id="img-strength" min="0.05" max="1" step="0.05" value="0.75" />
+                </div>
+              </div>
+            </div>
+
+            <div class="acc" data-acc-group="image">
+              <button class="acc-head" type="button">
+                <span>LoRA Stack</span>
+                <span class="acc-chev mono">&gt;</span>
+              </button>
+              <div class="acc-body">
+                <select class="select" id="img-lora-select"></select>
+                <div class="slider-row">
+                  <div class="slider-head"><span>LoRA Weight</span><span id="img-lora-scale-val">0.70</span></div>
+                  <input type="range" class="flat-range" id="img-lora-scale" min="0" max="1.5" step="0.05" value="0.70" />
+                </div>
+              </div>
+            </div>
+
+            <div class="acc" data-acc-group="image">
+              <button class="acc-head" type="button">
+                <span>Parameters</span>
+                <span class="acc-chev mono">&gt;</span>
+              </button>
+              <div class="acc-body">
+                <div class="row-2">
+                  <div>
+                    <div class="field-label"><span>Seed (-1 random)</span></div>
+                    <input type="number" class="input mono" id="img-seed" value="-1" />
+                  </div>
+                  <div style="display:flex; align-items:flex-end;">
+                    <button class="btn btn-full" style="height:32px;" id="img-rand-seed" type="button">Randomize</button>
+                  </div>
+                </div>
+                <div class="slider-row">
+                  <div class="slider-head"><span>Steps</span><span id="img-steps-val">4</span></div>
+                  <input type="range" class="flat-range" id="img-steps" min="1" max="50" step="1" value="4" />
+                </div>
+                <div>
+                  <div class="field-label"><span>Guidance (0 = auto)</span></div>
+                  <input type="number" class="input mono" id="img-guidance" step="0.5" min="0" max="20" value="0" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="rail-footer">
+            <div class="hidden" id="img-prog-wrap">
+              <div class="prog-meta">
+                <span id="img-prog-label" class="truncate">Starting...</span>
+                <span id="img-prog-pct">0%</span>
+              </div>
+              <div class="prog-track" style="margin-top:5px;"><div class="prog-fill" id="img-prog-fill"></div></div>
+            </div>
+            <div class="flex-row">
+              <button class="btn btn-lg btn-primary" style="flex:1;" id="img-gen-btn" type="button">Generate Image</button>
+              <button class="btn btn-lg btn-danger hidden" id="img-stop-btn" type="button">Stop</button>
+            </div>
+          </div>
+        </aside>
+
+        <main class="stage-col">
+          <div class="stage-bar">
+            <div class="stage-bar-group">
+              <span class="tag strong" id="img-stage-badge">IMAGE</span>
+              <span class="mono muted truncate" style="font-size:12px;" id="img-stage-meta">Ready</span>
+            </div>
+            <div class="stage-bar-group" id="img-stage-actions"></div>
+          </div>
+
+          <div class="stage-canvas">
+            <div class="preview-frame is-empty" id="img-stage-frame">
+              <div class="stage-empty">Generate an image or pick one from Recent below.</div>
+            </div>
+            <div class="stage-qa-wrap hidden" id="img-qa-wrap"></div>
+          </div>
+
+          <div class="filmstrip">
+            <span class="filmstrip-label">Recent</span>
+            <button class="btn btn-icon btn-sm" data-scroll-strip="img-strip" data-dir="-1" aria-label="Scroll left">&lt;</button>
+            <div class="filmstrip-track" id="img-strip"></div>
+            <button class="btn btn-icon btn-sm" data-scroll-strip="img-strip" data-dir="1" aria-label="Scroll right">&gt;</button>
+          </div>
+        </main>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 3: VIDEO ==================== -->
+    <section class="view-pane" id="pane-video">
+      <div class="studio-split">
+        <aside class="rail">
+          <div class="rail-head">
+            <span class="rail-title">Video</span>
+            <div class="seg seg-sm" id="vid-level-seg">
+              <button class="active" data-level="basic">Basic</button>
+              <button data-level="pro">Pro</button>
+            </div>
+          </div>
+
+          <div class="rail-body">
+            <div>
+              <div class="field-label">
+                <span class="k">Motion Prompt</span>
+                <div class="flex-row">
+                  <button class="btn btn-sm" id="vid-rewrite-btn" type="button">Rewrite</button>
+                  <button class="btn btn-sm hidden" id="vid-undo-btn" type="button">Undo</button>
+                </div>
+              </div>
+              <textarea class="textarea" id="vid-prompt" placeholder="Describe camera movement, subject motion, and ambient sound..."></textarea>
+              <div class="flex-between mono dim" style="font-size:11px; margin-top:4px;">
+                <select class="select" id="vid-preset-select" style="height:26px; font-size:11px; width:auto; max-width:210px;"></select>
+                <span>⌘↵ generate</span>
+              </div>
+            </div>
+
+            <div>
+              <div class="field-label">
+                <span class="k">Video Model</span>
+                <span class="tag" id="vid-model-tag">--</span>
+              </div>
+              <select class="select" id="vid-model-select"></select>
+              <div class="notice-row hidden" id="vid-dl-row" style="margin-top:6px;">
+                <span>Selected model is not cached locally.</span>
+                <button class="btn btn-sm btn-primary" id="vid-dl-btn" type="button">Download</button>
+              </div>
+            </div>
+
+            <div>
+              <div class="field-label">
+                <span class="k">Quality</span>
+                <span class="mono dim" style="font-size:11px;" id="vid-res-readout">512×288</span>
+              </div>
+              <div class="seg seg-full" id="vid-quality-seg">
+                <button class="active" data-quality="draft">Draft 512×288</button>
+                <button data-quality="hq">HQ 1280×704</button>
+              </div>
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-head"><span>Duration / Frames</span><span id="vid-frames-val">97f · 4.0s</span></div>
+              <input type="range" class="flat-range" id="vid-frames" min="25" max="361" step="24" value="97" />
+            </div>
+
+            <div class="chk-row" id="vid-audio-row" role="checkbox" aria-checked="true" tabindex="0">
+              <span>Sync 48kHz Ambient Audio</span>
+              <span class="chk-box checked" id="vid-audio-box">
+                <svg class="ico ico-sm" viewBox="0 0 12 12"><path d="M2 6l3 3 5-6" stroke-width="1.8"/></svg>
+              </span>
+            </div>
+
+            <!-- Collapsible Pro Accordions -->
+            <div class="acc" data-acc-group="video">
+              <button class="acc-head" type="button">
+                <span>I2V Keyframe</span>
+                <span class="acc-chev mono">&gt;</span>
+              </button>
+              <div class="acc-body">
+                <input type="file" id="vid-i2v-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
+                <div class="dropzone" id="vid-i2v-drop" tabindex="0" role="button">
+                  <div>Drop keyframe PNG/JPG/WEBP or click</div>
+                  <div class="dropzone-sub">or paste with ⌘V</div>
+                </div>
+                <div class="source-card hidden" id="vid-i2v-card">
+                  <div class="source-thumb"><img id="vid-i2v-thumb" alt="I2V keyframe" /></div>
+                  <div class="source-meta">
+                    <div class="source-name" id="vid-i2v-name">frame.png</div>
+                    <div class="source-sub" id="vid-i2v-meta">--</div>
+                    <div class="source-actions">
+                      <button class="btn btn-sm" type="button" id="vid-suggest-motion-btn">Suggest Motion</button>
+                      <button class="btn btn-sm btn-ghost" type="button" id="vid-i2v-clear">Clear</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="acc" data-acc-group="video">
+              <button class="acc-head" type="button">
+                <span>LoRA Stack</span>
+                <span class="acc-chev mono">&gt;</span>
+              </button>
+              <div class="acc-body">
+                <select class="select" id="vid-lora-select"></select>
+                <div class="slider-row">
+                  <div class="slider-head"><span>LoRA Weight</span><span id="vid-lora-scale-val">0.80</span></div>
+                  <input type="range" class="flat-range" id="vid-lora-scale" min="0" max="1.5" step="0.05" value="0.80" />
+                </div>
+              </div>
+            </div>
+
+            <div class="acc" data-acc-group="video">
+              <button class="acc-head" type="button">
+                <span>Parameters</span>
+                <span class="acc-chev mono">&gt;</span>
+              </button>
+              <div class="acc-body">
+                <div class="slider-row">
+                  <div class="slider-head"><span>Motion Strength</span><span id="vid-strength-val">0.75</span></div>
+                  <input type="range" class="flat-range" id="vid-strength" min="0.1" max="1" step="0.05" value="0.75" />
+                </div>
+                <div class="row-2">
+                  <div>
+                    <div class="field-label"><span>Seed (-1 random)</span></div>
+                    <input type="number" class="input mono" id="vid-seed" value="-1" />
+                  </div>
+                  <div style="display:flex; align-items:flex-end;">
+                    <button class="btn btn-full" style="height:32px;" id="vid-rand-seed" type="button">Randomize</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="rail-footer">
+            <div class="hidden" id="vid-prog-wrap">
+              <div class="prog-meta">
+                <span id="vid-prog-label" class="truncate">Starting...</span>
+                <span id="vid-prog-pct">0%</span>
+              </div>
+              <div class="prog-track" style="margin-top:5px;"><div class="prog-fill" id="vid-prog-fill"></div></div>
+            </div>
+            <div class="flex-row">
+              <button class="btn btn-lg btn-primary" style="flex:1;" id="vid-gen-btn" type="button">Generate Video</button>
+              <button class="btn btn-lg btn-danger hidden" id="vid-stop-btn" type="button">Stop</button>
+            </div>
+          </div>
+        </aside>
+
+        <main class="stage-col">
+          <div class="stage-bar">
+            <div class="stage-bar-group">
+              <span class="tag strong" id="vid-stage-badge">VIDEO</span>
+              <span class="mono muted truncate" style="font-size:12px;" id="vid-stage-meta">Ready</span>
+            </div>
+            <div class="stage-bar-group" id="vid-stage-actions"></div>
+          </div>
+
+          <div class="stage-canvas">
+            <div class="preview-frame is-empty" id="vid-stage-frame">
+              <div class="stage-empty">Generate a video or pick one from Recent below.</div>
+            </div>
+            <div class="stage-qa-wrap hidden" id="vid-qa-wrap"></div>
+          </div>
+
+          <div class="filmstrip">
+            <span class="filmstrip-label">Recent</span>
+            <button class="btn btn-icon btn-sm" data-scroll-strip="vid-strip" data-dir="-1" aria-label="Scroll left">&lt;</button>
+            <div class="filmstrip-track" id="vid-strip"></div>
+            <button class="btn btn-icon btn-sm" data-scroll-strip="vid-strip" data-dir="1" aria-label="Scroll right">&gt;</button>
+          </div>
+        </main>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 4: ENHANCE ==================== -->
+    <section class="view-pane" id="pane-enhance">
+      <div class="studio-split">
+        <aside class="rail">
+          <div class="rail-head">
+            <span class="rail-title">Photo Enhance</span>
+            <span class="mono dim" style="font-size:11px;">MLX + LAB</span>
+          </div>
+
+          <div class="rail-body">
+            <!-- Single Source Photo Dropzone / Card -->
+            <input type="file" id="enh-file-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
+            <div class="dropzone" id="enh-dropzone" tabindex="0" role="button">
+              <div>Drop a photo here or click to browse</div>
+              <div class="dropzone-sub">PNG / JPG / WEBP · or paste with ⌘V</div>
+            </div>
+            <div class="source-card hidden" id="enh-source-card">
+              <div class="source-thumb"><img id="enh-source-img" alt="Source photo" /></div>
+              <div class="source-meta">
+                <div class="source-name" id="enh-source-name">photo.png</div>
+                <div class="source-sub" id="enh-source-meta">--</div>
+                <div class="source-actions">
+                  <button class="btn btn-sm" type="button" id="enh-replace-btn">Replace</button>
+                  <button class="btn btn-sm" type="button" id="enh-diagnose-btn">Diagnose</button>
+                  <button class="btn btn-sm btn-ghost" type="button" id="enh-clear-btn">Clear</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="qa-box hidden" id="enh-diagnosis-box"></div>
+
+            <div>
+              <div class="field-label"><span class="k">Engine</span></div>
+              <div class="engine-grid" id="enh-engine-grid">
+                <button class="engine-btn active" data-mode="ultra" type="button">
+                  <strong>Ultra</strong>
+                  <span>MLX + Optical</span>
+                </button>
+                <button class="engine-btn" data-mode="neural" type="button">
+                  <strong>Neural Re-Detail</strong>
+                  <span>Diffusion pass</span>
+                </button>
+                <button class="engine-btn" data-mode="seedvr2" type="button">
+                  <strong>SeedVR2</strong>
+                  <span>3B restorer</span>
+                </button>
+                <button class="engine-btn" data-mode="optical" type="button">
+                  <strong>Optical Pro</strong>
+                  <span>Fast LAB</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="notice-row" id="enh-seedvr2-row">
+              <span id="enh-seedvr2-text">SeedVR2 3B not cached (~9 GB)</span>
+              <button class="btn btn-sm" id="enh-seedvr2-dl-btn" type="button">Download</button>
+            </div>
+
+            <div class="row-2">
               <div>
-                <label class="field-label">Frames (8k+1)</label>
-                <select id="vid-frames" class="mono">
-                  <option value="25">25f (~1.0s)</option>
-                  <option value="49" selected>49f (~2.0s)</option>
-                  <option value="73">73f (~3.0s)</option>
-                  <option value="97">97f (~4.0s)</option>
-                  <option value="121">121f (~5.0s)</option>
+                <div class="field-label"><span class="k">Scale</span></div>
+                <div class="seg seg-full" id="enh-scale-seg">
+                  <button data-scale="1" type="button">1×</button>
+                  <button class="active" data-scale="2" type="button">2×</button>
+                  <button data-scale="4" type="button">4×</button>
+                </div>
+              </div>
+              <div>
+                <div class="field-label"><span class="k">Preset</span></div>
+                <select class="select" id="enh-preset-select" style="height:30px; font-size:12px;">
+                  <option value="ultra_10000x">Balanced Master</option>
+                  <option value="portrait_studio">Crisp Studio Portrait</option>
+                  <option value="cinematic_hdr">Cinematic HDR</option>
+                  <option value="restore_old">Old Photo Restoration</option>
+                  <option value="landscape_crisp">Architectural &amp; Landscape</option>
                 </select>
               </div>
-              <div>
-                <label class="field-label">I2V Strength</label>
-                <input id="vid-strength" type="number" value="0.85" min="0.1" max="1.0" step="0.05" class="mono" />
+            </div>
+
+            <div class="slider-box">
+              <div class="slider-row">
+                <div class="slider-head"><span>Detail &amp; Clarity</span><span id="enh-detail-val">75%</span></div>
+                <input type="range" class="flat-range" id="enh-detail" min="0" max="100" value="75" />
               </div>
-              <div>
-                <label class="field-label">Seed (-1 = Random)</label>
-                <input id="vid-seed" type="number" value="-1" class="mono" />
+              <div class="slider-row">
+                <div class="slider-head"><span>Denoise &amp; Clean</span><span id="enh-denoise-val">35%</span></div>
+                <input type="range" class="flat-range" id="enh-denoise" min="0" max="100" value="35" />
+              </div>
+              <div class="slider-row">
+                <div class="slider-head"><span>Color &amp; Dynamic Range</span><span id="enh-color-val">65%</span></div>
+                <input type="range" class="flat-range" id="enh-color" min="0" max="100" value="65" />
+              </div>
+              <div class="slider-row">
+                <div class="slider-head"><span>AI Re-Detail Strength</span><span id="enh-ai-val">28%</span></div>
+                <input type="range" class="flat-range" id="enh-ai" min="10" max="55" value="28" />
               </div>
             </div>
 
-            <button id="vid-generate-btn" class="btn btn-primary" style="width:100%;margin-top:14px;">
-              Generate Video
-            </button>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-title">
-            <span>Video Stage</span>
-            <span id="vid-stage-meta" class="mono">Ready</span>
-          </div>
-
-          <div id="vid-stage-frame" class="stage-frame">
-            <div class="stage-placeholder">
-              Generate a rapid <strong>512×288 Draft Preview</strong> (distilled 8-step, <code>--low-ram</code>), verify motion &amp; 48kHz audio, then click <strong>Promote to HQ</strong>.
+            <div>
+              <div class="field-label">
+                <span class="k">Guidance Prompt</span>
+                <button class="btn btn-sm" id="enh-vision-btn" type="button">Vision Auto: ON</button>
+              </div>
+              <textarea class="textarea" id="enh-prompt" style="min-height:66px;" placeholder="Optional fine-detail notes, or leave blank for Vision Auto..."></textarea>
             </div>
           </div>
 
-          <div id="vid-stage-actions" class="stage-actions hidden">
-            <button id="vid-promote-btn" class="btn btn-primary">Promote to HQ (1280×704 · Locked Seed)</button>
-            <button id="vid-inspect-btn" class="btn btn-olive">Inspect Frame with Local Vision LLM</button>
+          <div class="rail-footer">
+            <div class="hidden" id="enh-prog-wrap">
+              <div class="prog-meta">
+                <span id="enh-prog-label" class="truncate">Starting...</span>
+                <span id="enh-prog-pct">0%</span>
+              </div>
+              <div class="prog-track" style="margin-top:5px;"><div class="prog-fill" id="enh-prog-fill"></div></div>
+            </div>
+            <div class="flex-row">
+              <button class="btn btn-lg btn-primary" style="flex:1;" id="enh-run-btn" type="button">Enhance Photo</button>
+              <button class="btn btn-lg btn-danger hidden" id="enh-stop-btn" type="button">Stop</button>
+            </div>
+          </div>
+        </aside>
+
+        <main class="stage-col">
+          <div class="stage-bar">
+            <div class="stage-bar-group">
+              <div class="seg seg-sm" id="enh-view-seg">
+                <button class="active" data-view="split" type="button">Split</button>
+                <button data-view="before" type="button">Before</button>
+                <button data-view="after" type="button">After</button>
+                <button data-view="side" type="button">Side-by-Side</button>
+              </div>
+              <span class="mono dim hidden" style="font-size:11px;" id="enh-split-pct">50%</span>
+            </div>
+            <div class="stage-bar-group" id="enh-stage-actions"></div>
           </div>
 
-          <div id="vid-qwen-box" class="qwen-box hidden"></div>
-        </div>
+          <div class="stage-canvas">
+            <div class="preview-frame is-empty" id="enh-empty-frame">
+              <div class="stage-empty">Upload a photo on the left or pick one from Recent Photos below.</div>
+            </div>
+
+            <div class="compare-frame hidden" id="enh-compare-frame">
+              <div class="compare-layer" id="enh-after-layer"><img id="enh-after-img" alt="After enhancement" /></div>
+              <div class="compare-layer compare-before" id="enh-before-layer"><img id="enh-before-img" alt="Before enhancement" /></div>
+              <div class="compare-divider" id="enh-divider"></div>
+              <div class="compare-grip" id="enh-grip" title="Drag to compare">||</div>
+              <div class="frame-chip" id="enh-lbl-before" style="position:absolute; top:10px; left:10px; z-index:4;">BEFORE</div>
+              <div class="frame-chip" id="enh-lbl-after" style="position:absolute; top:10px; right:10px; z-index:4;">AFTER</div>
+            </div>
+
+            <div class="compare-side-grid hidden" id="enh-side-grid">
+              <div class="compare-side-pane">
+                <img id="enh-side-before-img" alt="Before enhancement" />
+                <div class="frame-chip" style="position:absolute; top:10px; left:10px; z-index:4;">BEFORE</div>
+              </div>
+              <div class="compare-side-pane">
+                <img id="enh-side-after-img" alt="After enhancement" />
+                <div class="frame-chip" style="position:absolute; top:10px; left:10px; z-index:4;">AFTER</div>
+              </div>
+            </div>
+
+            <div class="metrics-strip hidden" id="enh-metrics-strip"></div>
+          </div>
+
+          <div class="filmstrip">
+            <span class="filmstrip-label">Recent</span>
+            <button class="btn btn-icon btn-sm" data-scroll-strip="enh-strip" data-dir="-1" aria-label="Scroll left">&lt;</button>
+            <div class="filmstrip-track" id="enh-strip"></div>
+            <button class="btn btn-icon btn-sm" data-scroll-strip="enh-strip" data-dir="1" aria-label="Scroll right">&gt;</button>
+          </div>
+        </main>
       </div>
     </section>
 
-    <!-- MODEL & LORA MANAGER -->
-    <section id="tab-models" class="tab-panel">
-      <div class="card" style="margin-bottom:14px;">
-        <div class="card-title">
-          <span>Hugging Face Live Model Scanner (On-Demand · Like Ollama / oMLX Pull)</span>
-          <span class="mono" style="font-size:11px;">Tailored to 64 GB Unified Memory + Local LLM</span>
-        </div>
-        <div class="discover-bar">
-          <button class="btn btn-sm preset-btn active" data-preset="unfiltered_video">Unfiltered MLX Video</button>
-          <button class="btn btn-sm preset-btn" data-preset="ltx">LTX-2 Audio+Video</button>
-          <button class="btn btn-sm preset-btn" data-preset="wan_video">Wan 2.2 / Bernini / MiniMax</button>
-          <button class="btn btn-sm preset-btn" data-preset="image">Image Models</button>
-          <button class="btn btn-sm preset-btn" data-preset="unfiltered_image">Abliterated / Unfiltered Images</button>
-          <input id="hf-scan-query" type="text" placeholder="Optional custom HF search (e.g. ltx-2.5 mlx, wan2.2 nsfw)..." style="flex:1;min-width:220px;" />
-          <button id="hf-scan-btn" class="btn btn-sm btn-cobalt">Scan HF Hub</button>
-        </div>
-        <div id="hf-scan-status" class="mono" style="font-size:11px;color:var(--muted);">Click a preset or "Scan HF Hub" to search Hugging Face for new MLX checkpoints &amp; LoRAs (local catalog stays 100% offline otherwise).</div>
-        <div id="hf-scan-results" class="discover-results hidden"></div>
-      </div>
-
-      <div class="card">
-        <div class="card-title">
-          <span>Model &amp; LoRA Registry (Zero-Network Cache Scan)</span>
-          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-            <select id="model-filter-cat" style="width:auto;padding:4px 8px;font-size:12px;">
+    <!-- ==================== VIEW 5: MODELS ==================== -->
+    <section class="view-pane" id="pane-models">
+      <div class="page-col">
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <div class="search-wrap">
+              <svg class="ico ico-sm" viewBox="0 0 16 16"><rect x="2" y="2" width="9" height="9"/><path d="M11 11l3 3"/></svg>
+              <input type="text" class="input" id="models-search" placeholder="Search models or LoRAs..." />
+            </div>
+            <div class="seg seg-sm" id="models-status-seg">
+              <button class="active" data-status="all" type="button">All</button>
+              <button data-status="downloaded" type="button">Downloaded</button>
+              <button data-status="missing" type="button">Not Cached</button>
+            </div>
+            <button class="btn btn-sm" id="models-unf-toggle" type="button">Unfiltered Only</button>
+            <select class="select" id="models-cat-select">
               <option value="all">All Categories</option>
-              <option value="recommended">★ Recommended for My Mac (64 GB)</option>
+              <option value="recommended">Recommended (64 GB)</option>
               <option value="unfiltered_video">Unfiltered Video + Audio</option>
               <option value="video_audio">Video + Audio (LTX-2)</option>
-              <option value="video">Video (Wan 2.2 / Bernini / MiniMax)</option>
+              <option value="video">Video (Wan / Bernini / MiniMax)</option>
               <option value="image">Image Models</option>
-              <option value="unfiltered">Abliterated / Unfiltered Image Models</option>
+              <option value="unfiltered">Unfiltered Image Models</option>
               <option value="lora">LoRAs</option>
-              <option value="text_encoder">Auxiliary Text Encoders</option>
+              <option value="text_encoder">Text Encoders</option>
               <option value="upscaler">Upscalers (SeedVR2)</option>
             </select>
-            <button id="refresh-models-btn" class="btn btn-sm">Rescan Local Cache</button>
-            <button id="toggle-custom-mgr" class="btn btn-sm btn-cobalt">+ Add Custom HF Repo / LoRA</button>
+          </div>
+          <div class="toolbar-right">
+            <span class="mono dim" style="font-size:11px;" id="models-count">--</span>
+            <button class="btn btn-sm" id="models-rescan-btn" type="button">Rescan</button>
+            <button class="btn btn-sm" id="hf-scan-toggle" type="button">Scan HF Hub</button>
+            <button class="btn btn-sm btn-primary" id="open-custom-modal-btn" type="button">+ Add Custom Repo</button>
           </div>
         </div>
 
-        <div id="custom-drawer-mgr" class="drawer hidden" style="margin-bottom:14px;"></div>
-        <div id="models-grid" class="models-grid"></div>
+        <div class="hf-panel hidden" id="hf-panel">
+          <div class="hf-controls">
+            <div class="seg seg-sm" id="hf-preset-seg">
+              <button class="active" data-preset="unfiltered_video" type="button">Unfiltered Video</button>
+              <button data-preset="ltx" type="button">LTX-2</button>
+              <button data-preset="wan_video" type="button">Wan / MiniMax</button>
+              <button data-preset="image" type="button">Image</button>
+              <button data-preset="unfiltered_image" type="button">Unfiltered Image</button>
+            </div>
+            <input type="text" class="input" id="hf-query-input" placeholder="Optional keyword filter..." />
+            <button class="btn btn-sm btn-primary" id="hf-run-btn" type="button">Scan</button>
+            <span class="mono dim" style="font-size:11px;" id="hf-status-text"></span>
+          </div>
+          <div class="card-grid hidden" id="hf-results-grid"></div>
+        </div>
+
+        <div class="page-scroll">
+          <div class="hidden" id="models-prog-bar" style="margin-bottom:12px; padding:10px; border:1px solid var(--border); background:var(--surface);">
+            <div class="prog-meta">
+              <span id="models-prog-label" class="truncate">Downloading model...</span>
+              <span id="models-prog-pct">0%</span>
+            </div>
+            <div class="prog-track" style="margin-top:6px;"><div class="prog-fill" id="models-prog-fill"></div></div>
+          </div>
+          <div class="card-grid" id="models-grid"></div>
+        </div>
       </div>
     </section>
 
-    <!-- GALLERY -->
-    <section id="tab-gallery" class="tab-panel">
-      <div class="card">
-        <div class="card-title">
-          <span>Local Render History</span>
-          <button id="refresh-gallery-btn" class="btn btn-sm">Refresh</button>
+    <!-- ==================== VIEW 6: GALLERY ==================== -->
+    <section class="view-pane" id="pane-gallery">
+      <div class="page-col">
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <div class="search-wrap">
+              <svg class="ico ico-sm" viewBox="0 0 16 16"><rect x="2" y="2" width="9" height="9"/><path d="M11 11l3 3"/></svg>
+              <input type="text" class="input" id="gallery-search" placeholder="Search prompts..." />
+            </div>
+            <div class="seg seg-sm" id="gallery-type-seg">
+              <button class="active" data-type="all" type="button">All</button>
+              <button data-type="image" type="button">Images</button>
+              <button data-type="video" type="button">Videos</button>
+            </div>
+            <div class="seg seg-sm" id="gallery-qual-seg">
+              <button class="active" data-qual="all" type="button">All</button>
+              <button data-qual="draft" type="button">Draft</button>
+              <button data-qual="hq" type="button">HQ</button>
+            </div>
+          </div>
+          <div class="toolbar-right">
+            <span class="mono dim" style="font-size:11px;" id="gallery-count">--</span>
+            <button class="btn btn-sm" id="gallery-refresh-btn" type="button">Refresh</button>
+          </div>
         </div>
-        <div id="gallery-grid" class="gallery-grid"></div>
+
+        <div class="page-scroll">
+          <div class="card-grid" id="gallery-grid"></div>
+        </div>
       </div>
     </section>
 
-    <!-- LIVE SUBPROCESS LOG -->
-    <section class="console-card">
-      <div class="card-title" style="margin-bottom:4px;">
-        <span>Subprocess Runner Telemetry (0 GB Idle Footprint)</span>
-        <span id="job-status-badge" class="badge badge-muted">IDLE</span>
+  </div>
+
+  <!-- Collapsible Bottom Logs Drawer -->
+  <div class="logs-drawer hidden" id="logs-drawer" role="region" aria-label="Runner Logs">
+    <div class="logs-head">
+      <div class="flex-row">
+        <span class="sq-dot" id="logs-dot"></span>
+        <span>RUNNER TELEMETRY</span>
       </div>
-      <div id="console-log" class="console-log">Studio ready. Waiting for job…</div>
-    </section>
-  </main>
+      <div class="flex-row">
+        <button class="btn btn-sm" id="logs-clear-btn" type="button">Clear</button>
+        <button class="btn btn-sm" id="logs-close-btn" type="button">Close</button>
+      </div>
+    </div>
+    <div class="logs-body" id="logs-body"></div>
+  </div>
 
-  <!-- SCALABLE DAYLIGHT LIGHTBOX -->
-  <div id="media-lightbox" class="lightbox-backdrop hidden" role="dialog" aria-modal="true" aria-label="Scalable Media Preview">
-    <div class="lightbox-shell">
-      <div class="lightbox-toolbar">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <span id="lb-title" class="badge badge-olive">PREVIEW</span>
-          <span id="lb-meta" class="mono" style="font-size:12px;color:var(--muted);"></span>
+  <!-- Slim Bottom Status Bar -->
+  <footer class="bottom-bar">
+    <div class="flex-row truncate" style="min-width:0;">
+      <span class="sq-dot ok" id="footer-dot"></span>
+      <span id="footer-status" class="truncate">IDLE · Local MLX ready</span>
+    </div>
+    <button class="bottom-bar-btn" id="logs-toggle-btn" type="button">
+      <span>Logs</span>
+      <span id="logs-count-badge">0</span>
+    </button>
+  </footer>
+
+  <!-- Custom Repo / LoRA Modal -->
+  <div class="modal-backdrop hidden" id="custom-modal" role="dialog" aria-modal="true" aria-label="Add Custom HF Repo or LoRA">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span class="modal-title">Add Custom HF Repo / LoRA</span>
+        <button class="btn btn-sm" data-close-modal="custom-modal" type="button">Close</button>
+      </div>
+      <div class="modal-body">
+        <div>
+          <div class="field-label"><span class="k">Hugging Face Repo ID</span></div>
+          <input type="text" class="input mono" id="cm-repo" placeholder="owner/repo-name" />
         </div>
-        <div class="lightbox-controls">
-          <button id="lb-prev" class="btn btn-sm" title="Previous render (←)">←</button>
-          <button id="lb-next" class="btn btn-sm" title="Next render (→)">→</button>
-          <button id="lb-zoom-fit" class="btn btn-sm btn-cobalt">Fit</button>
-          <button id="lb-zoom-100" class="btn btn-sm">100%</button>
-          <button id="lb-zoom-out" class="btn btn-sm">−</button>
-          <span id="lb-zoom-readout" class="mono" style="font-size:11.5px;min-width:44px;text-align:center;">Fit</span>
-          <button id="lb-zoom-in" class="btn btn-sm">+</button>
-          <button id="lb-upgrade" class="btn btn-sm btn-primary">⬆ Upgrade to HD</button>
-          <button id="lb-enhance" class="btn btn-sm btn-olive">✦ Enhance</button>
-          <button id="lb-animate" class="btn btn-sm btn-cobalt">▶ Animate This</button>
-          <a id="lb-open-raw" class="btn btn-sm" target="_blank" rel="noopener" style="text-decoration:none;">Open Raw ↗</a>
-          <button id="lb-close" class="btn btn-sm btn-danger" title="Close (Esc)">✕ Close</button>
+        <div class="modal-grid-2">
+          <div>
+            <div class="field-label"><span class="k">Entry Type</span></div>
+            <select class="select" id="cm-type">
+              <option value="Unfiltered Video + Audio">Unfiltered Video + Audio</option>
+              <option value="Unfiltered Video">Unfiltered Video</option>
+              <option value="Unfiltered Model">Unfiltered Model</option>
+              <option value="LoRA">LoRA</option>
+              <option value="Text Encoder">Text Encoder</option>
+            </select>
+          </div>
+          <div>
+            <div class="field-label"><span class="k">Base Family</span></div>
+            <select class="select" id="cm-family">
+              <option value="ltx-2.3">ltx-2.3</option>
+              <option value="ltx-2.5">ltx-2.5</option>
+              <option value="wan2.2">wan2.2</option>
+              <option value="bernini">bernini</option>
+              <option value="minimax-h3">minimax-h3</option>
+              <option value="z-image">z-image</option>
+              <option value="flux">flux</option>
+              <option value="flux2">flux2</option>
+              <option value="flux3">flux3</option>
+              <option value="qwen">qwen</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <div class="field-label"><span class="k">Weight File (Optional)</span></div>
+          <input type="text" class="input mono" id="cm-filename" placeholder="optional.safetensors" />
         </div>
       </div>
-
-      <div id="lb-stage" class="lightbox-stage fit"></div>
-
-      <div class="lightbox-footer">
-        <div id="lb-caption" class="lightbox-caption"></div>
-        <span class="mono" style="font-size:11px;">Click media to toggle Fit / 100% · ← / → to browse · Esc to close</span>
+      <div class="modal-foot">
+        <button class="btn" data-close-modal="custom-modal" type="button">Cancel</button>
+        <button class="btn btn-primary" id="cm-save-btn" type="button">Save to models.json</button>
       </div>
     </div>
   </div>
 
-  <!-- FULL PROMPT POP-OUT MODAL -->
-  <div id="prompt-modal" class="prompt-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="prompt-modal-title">
-    <div class="prompt-modal-card">
-      <button type="button" id="prompt-modal-close" class="modal-corner-close" title="Close (Esc)" aria-label="Close prompt">×</button>
-      <div class="prompt-modal-head">
-        <strong id="prompt-modal-title">Full Prompt</strong>
-        <span id="prompt-modal-meta" class="mono"></span>
+  <!-- Prompt & Specs Modal -->
+  <div class="modal-backdrop hidden" id="specs-modal" role="dialog" aria-modal="true" aria-label="Prompt and Specifications">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span class="modal-title" id="specs-title">Render Specs</span>
+        <button class="btn btn-sm" data-close-modal="specs-modal" type="button">Close</button>
       </div>
-      <div id="prompt-modal-specs" class="prompt-modal-specs"></div>
-      <div id="prompt-modal-text" class="prompt-modal-text"></div>
-      <div class="prompt-modal-actions">
-        <button type="button" id="prompt-modal-copy" class="btn btn-sm btn-primary">Copy Prompt</button>
-        <button type="button" id="prompt-modal-use" class="btn btn-sm">Use in Prompt Box</button>
+      <div class="modal-body">
+        <div class="specs-grid" id="specs-grid"></div>
+        <div>
+          <div class="field-label"><span class="k">Prompt</span></div>
+          <pre class="prompt-pre" id="specs-prompt"></pre>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" id="specs-copy-btn" type="button">Copy Prompt</button>
+        <button class="btn btn-primary" id="specs-use-btn" type="button">Use Prompt</button>
       </div>
     </div>
   </div>
 
-  <script src="/app.js?v=18"></script>
+  <!-- Lightbox Modal -->
+  <div class="modal-backdrop hidden" id="lightbox-modal" role="dialog" aria-modal="true" aria-label="Media Lightbox">
+    <div class="lb-card">
+      <div class="modal-head">
+        <div class="flex-row truncate" style="min-width:0;">
+          <span class="tag strong" id="lb-tag">MEDIA</span>
+          <span class="modal-title truncate" id="lb-title">Preview</span>
+        </div>
+        <div class="flex-row">
+          <button class="btn btn-sm" id="lb-prev-btn" type="button">&lt; Prev</button>
+          <button class="btn btn-sm" id="lb-next-btn" type="button">Next &gt;</button>
+          <button class="btn btn-sm" id="lb-zoom-fit" type="button">Fit</button>
+          <button class="btn btn-sm" id="lb-zoom-100" type="button">100%</button>
+          <button class="btn btn-sm" id="lb-zoom-out" type="button">-</button>
+          <span class="mono" style="min-width:42px; text-align:center; font-size:11px;" id="lb-zoom-val">Fit</span>
+          <button class="btn btn-sm" id="lb-zoom-in" type="button">+</button>
+          <button class="btn btn-sm hidden" id="lb-hq-btn" type="button">Render HQ</button>
+          <button class="btn btn-sm hidden" id="lb-enh-btn" type="button">Enhance</button>
+          <button class="btn btn-sm hidden" id="lb-anim-btn" type="button">Animate</button>
+          <a class="btn btn-sm" id="lb-raw-link" href="#" target="_blank" rel="noopener">Open Raw</a>
+          <button class="btn btn-sm" data-close-modal="lightbox-modal" type="button">Close</button>
+        </div>
+      </div>
+      <div class="lb-stage">
+        <div class="lb-media-wrap" id="lb-media-wrap"></div>
+      </div>
+      <div class="lb-foot">
+        <span id="lb-prompt" class="muted truncate"></span>
+        <span class="mono dim" style="white-space:nowrap;" id="lb-meta"></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Non-blocking Toast Stack -->
+  <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+
+</div>
+
+<script src="/app.js"></script>
 </body>
 </html>

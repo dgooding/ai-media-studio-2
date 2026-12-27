@@ -122,10 +122,10 @@
     "est_ram_gb": 26,
     "filename": null,
     "description": "Wan 2.2 A14B 8-bit specialized high-detail Image-to-Video model.",
-    "default_steps_draft": 10,
-    "default_steps_hq": 25,
     "default_lora": "lopi999/Wan2.2-I2V_General-NSFW-LoRA",
-    "default_lora_scale": 0.8
+    "default_lora_scale": 0.8,
+    "default_steps_draft": 10,
+    "default_steps_hq": 25
   },
   {
     "id": "AbstractFramework/wan2.2-t2v-a14b-diffusers-8bit",
@@ -547,9 +547,9 @@
     "est_ram_gb": 15,
     "filename": null,
     "description": "Unfiltered LTX-2.3 v1.5 DMD hybrid int8 pack with synchronized 48kHz audio & --low-ram streaming.",
+    "distilled_only": true,
     "default_steps_draft": 8,
-    "default_steps_hq": 15,
-    "distilled_only": true
+    "default_steps_hq": 15
   },
   {
     "id": "MLXBits/ltx-2.3-10eros-v1.3-dmd-mlx-q4",
@@ -569,9 +569,9 @@
     "est_ram_gb": 10,
     "filename": null,
     "description": "Ultra-lean unfiltered LTX-2.3 v1.3 DMD int4 pack (~10GB peak) with 48kHz audio sync.",
+    "distilled_only": true,
     "default_steps_draft": 8,
-    "default_steps_hq": 15,
-    "distilled_only": true
+    "default_steps_hq": 15
   },
   {
     "id": "MLXBits/ltx-2.3-10eros-v1.3-dmd-mlx-q8",
@@ -591,9 +591,9 @@
     "est_ram_gb": 15,
     "filename": null,
     "description": "Unfiltered LTX-2.3 v1.3 DMD int8 pack with full 48kHz audio synthesis.",
+    "distilled_only": true,
     "default_steps_draft": 8,
-    "default_steps_hq": 15,
-    "distilled_only": true
+    "default_steps_hq": 15
   },
   {
     "id": "AbstractFramework/bernini-r-1.3B-diffusers-bf16",
@@ -851,7 +851,7 @@
     "unfiltered": true,
     "est_ram_gb": 16,
     "filename": null,
-    "description": "Popular uncensored FLUX.2 Klein 9B base checkpoint (32k+ HF pulls, mlxgen flux2 8-bit).",
+    "description": "Default uncensored FLUX.2 Klein 9B base checkpoint (44k+ HF pulls, mlxgen flux2 8-bit).",
     "default_steps_draft": 8,
     "default_steps_hq": 20
   },
@@ -922,5 +922,47 @@
     "default_steps_draft": 8,
     "default_steps_hq": 15,
     "custom": true
+  },
+  {
+    "id": "AbstractFramework/flux-3-image-klein-4bit",
+    "repo_id": "AbstractFramework/flux-3-image-klein-4bit",
+    "name": "FLUX.3 Image Klein (4-bit \u00b7 Fast Compact Klein)",
+    "engine": "mlx-gen",
+    "category": "image",
+    "role": "checkpoint",
+    "family": "flux3",
+    "supports_t2i": true,
+    "supports_i2i": true,
+    "supports_t2v": false,
+    "supports_i2v": false,
+    "supports_audio": false,
+    "gated": true,
+    "unfiltered": false,
+    "est_ram_gb": 6,
+    "filename": null,
+    "description": "Compact 4-bit FLUX.3 Klein for fast 4-step T2I and multi-reference editing (~6GB peak, gated HF license).",
+    "default_steps_draft": 4,
+    "default_steps_hq": 12
+  },
+  {
+    "id": "H-oliday/SwiftVR",
+    "repo_id": "H-oliday/SwiftVR",
+    "name": "SwiftVR 5B (One-Step Causal Video Restorer)",
+    "engine": "mlx-gen",
+    "category": "upscaler",
+    "role": "upscaler",
+    "family": "swiftvr",
+    "supports_t2i": false,
+    "supports_i2i": false,
+    "supports_t2v": false,
+    "supports_i2v": false,
+    "supports_audio": false,
+    "gated": false,
+    "unfiltered": false,
+    "est_ram_gb": 12,
+    "filename": null,
+    "description": "One-step causal streaming generative video restoration model (mlxgen upscale --model swiftvr, ungated).",
+    "default_steps_draft": 1,
+    "default_steps_hq": 1
   }
 ]

@@ -255,12 +255,21 @@ def offload_omlx_if_needed(required_gb: float, force: bool = False, keep_small_l
                     }
                 except Exception:
                     sizes = {}
+                unloaded: list[str] = []
                 for mid in loaded:
                     if keep_small_llm and sizes and sizes.get(mid, 0.0) <= small_max:
                         kept.append(mid)
                         continue
                     r = client.post(f"{root}/admin/api/models/{mid}/unload")
                     r.raise_for_status()
+                    unloaded.append(mid)
+                if not unloaded:
+                    return {
+                        "offloaded": False,
+                        "needs_restore": had_pending_restore,
+                        "available_gb": avail_gb,
+                        "reason": f"Kept small local LLM ({', '.join(kept)})",
+                    }
                 client.post(f"{root}/admin/api/hot-cache/clear")
             time.sleep(0.6)
             ram_after = get_memory_telemetry()
@@ -281,23 +290,26 @@ def offload_omlx_if_needed(required_gb: float, force: bool = False, keep_small_l
     # `omlx stop` refuses for a custom LaunchAgent, and KeepAlive would restart it
     # anyway. bootout unloads the agent so the RAM actually stays free until restore.
     if OMLX_PLIST.exists():
-        res = subprocess.run(
-            ["launchctl", "bootout", _launchd_target()],
-            capture_output=True,
-            text=True,
-            timeout=20,
-        )
-        if res.returncode == 0 and _wait_omlx(online=False):
-            time.sleep(1.5)  # let the kernel return the pages before reporting free RAM
-            ram_after = get_memory_telemetry()
-            return {
-                "offloaded": True,
-                "method": "launchd_bootout",
-                "freed_gb": mem_gb,
-                "available_gb": ram_after["available_gb"],
-                "reason": f"Unloaded oMLX LaunchAgent to free ~{mem_gb:.1f} GB unified RAM",
-            }
-        admin_error = f"launchctl bootout rc={res.returncode}: {(res.stderr or res.stdout).strip()}"
+        try:
+            res = subprocess.run(
+                ["launchctl", "bootout", _launchd_target()],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            if res.returncode == 0 and _wait_omlx(online=False):
+                time.sleep(1.5)  # let the kernel return the pages before reporting free RAM
+                ram_after = get_memory_telemetry()
+                return {
+                    "offloaded": True,
+                    "method": "launchd_bootout",
+                    "freed_gb": mem_gb,
+                    "available_gb": ram_after["available_gb"],
+                    "reason": f"Unloaded oMLX LaunchAgent to free ~{mem_gb:.1f} GB unified RAM",
+                }
+            admin_error = f"launchctl bootout rc={res.returncode}: {(res.stderr or res.stdout).strip()}"
+        except Exception as exc:
+            admin_error = f"launchctl bootout failed: {exc}"
 
     if OMLX_BIN.exists():
         res = subprocess.run([str(OMLX_BIN), "stop", "--timeout", "15"], capture_output=True, text=True, timeout=20)

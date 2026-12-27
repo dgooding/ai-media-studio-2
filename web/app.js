@@ -1,2606 +1,2319 @@
-const state = {
-  viewMode: ['simple', 'advanced', 'enhance'].includes(localStorage.getItem('studio_view_mode'))
-    ? localStorage.getItem('studio_view_mode')
-    : 'simple',
-  status: null,
-  models: [],
-  history: [],
-  discovered: [],
-  scanPreset: 'unfiltered_video',
-  imgDraft: true,
-  vidDraft: true,
-  imgI2IPath: '',
-  vidI2VPath: '',
-  vidI2VUrl: '',
-  lastImgItem: null,
-  lastVidItem: null,
-  activeSource: null,
-  // Simple view state
-  dockPos: ['left', 'right', 'top', 'bottom'].includes(localStorage.getItem('studio_dock_pos'))
-    ? localStorage.getItem('studio_dock_pos')
-    : 'left',
-  progressStartedAt: null,
-  progressPct: 0,
-  progressPhase: '',
-  progressRate: '--',
-  progressEtaSec: null,
-  progressEtaUpdatedAt: null,
-  progressTimer: null,
-  simpleMedia: ['image', 'video', 'i2v'].includes(localStorage.getItem('studio_simple_media'))
-    ? localStorage.getItem('studio_simple_media')
-    : 'image',
-  simpleStyle: 'unfiltered',
-  simpleDraft: true,
-  simpleFrames: Math.min(361, Math.max(25, Number(localStorage.getItem('studio_simple_frames')) || 49)),
-  simpleEnhance: true,
-  simpleFramePath: '',
-  simpleFrameUrl: '',
-  simpleHeroItem: null,
-  simpleRecDownloadId: '',
-  presets: { image: [], video: [] },
-  undoSimplePrompt: null,
-  undoImgPrompt: null,
-  undoVidPrompt: null,
-  lbItem: null,
-  lbZoomMode: 'fit',
-  lbScale: 1.0,
-  promptModalItem: null,
-  // Photo Enhance 10,000x view state
-  enhanceSourcePath: '',
-  enhanceSourceUrl: '',
-  enhanceSourceName: '',
-  enhanceSourceMeta: '',
-  enhanceSourceWidth: 0,
-  enhanceSourceHeight: 0,
-  enhanceMode: 'ultra',
-  enhanceScale: 2,
-  enhancePreset: 'ultra_10000x',
-  enhanceVision: true,
-  enhanceCompareView: 'split',
-  enhanceSplitPct: 50,
-  enhanceResultItem: null,
-  activeTab: 'image',
-  statusInFlight: false,
-};
+/* AI Media Studio — Sharp Architectural Controller */
+(() => {
+  'use strict';
 
-const $ = (id) => document.getElementById(id);
-
-function appendLog(line) {
-  const el = $('console-log');
-  if (!el) return;
-  el.textContent += (el.textContent.endsWith('\n') ? '' : '\n') + line;
-  el.scrollTop = el.scrollHeight;
-}
-
-async function api(url, opts = {}) {
-  const res = await fetch(url, opts);
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.detail || `HTTP ${res.status}`);
-  }
-  return data;
-}
-
-function modelById(id) {
-  return state.models.find((m) => m.id === id || m.repo_id === id);
-}
-
-function formatSizeMb(item) {
-  const bytes = Number(item?.file_size_bytes);
-  const mb = Number.isFinite(bytes) && bytes > 0 ? bytes / (1024 * 1024) : Number(item?.file_size_mb);
-  if (!Number.isFinite(mb) || mb <= 0) return '';
-  return `${mb >= 10 ? mb.toFixed(1) : mb.toFixed(2)} MB`;
-}
-
-function thumbUrl(outputUrl, w = 360) {
-  if (!outputUrl) return '';
-  if (outputUrl.startsWith('/outputs/')) {
-    return `/api/thumb/${outputUrl.slice('/outputs/'.length)}?w=${w}`;
-  }
-  return outputUrl;
-}
-
-function stageImgUrl(item) {
-  if (!item?.output_url) return '';
-  if ((Number(item.file_size_mb) || 0) > 2.5 || Math.max(item.width || 0, item.height || 0) > 1600) {
-    return thumbUrl(item.output_url, 1600);
-  }
-  return item.output_url;
-}
-
-function setDockPos(pos) {
-  const valid = ['left', 'right', 'top', 'bottom'].includes(pos) ? pos : 'left';
-  state.dockPos = valid;
-  localStorage.setItem('studio_dock_pos', valid);
-  const ws = $('simple-workspace');
-  if (ws) ws.className = `simple-only workspace dock-${valid}`;
-  document.querySelectorAll('#dock-snap-group .snap-btn').forEach((b) => {
-    b.classList.toggle('active', b.dataset.pos === valid);
-  });
-}
-
-function setViewMode(mode) {
-  const valid = ['simple', 'advanced', 'enhance'].includes(mode) ? mode : 'simple';
-  state.viewMode = valid;
-  localStorage.setItem('studio_view_mode', valid);
-  document.body.classList.toggle('mode-simple', valid === 'simple');
-  document.body.classList.toggle('mode-advanced', valid === 'advanced');
-  document.body.classList.toggle('mode-enhance', valid === 'enhance');
-  $('view-mode-simple')?.classList.toggle('active', valid === 'simple');
-  $('view-mode-advanced')?.classList.toggle('active', valid === 'advanced');
-  $('view-mode-enhance')?.classList.toggle('active', valid === 'enhance');
-  if (valid === 'simple') renderSimpleFilmstrip();
-  else if (valid === 'enhance') renderEnhanceFilmstrip();
-  else if (valid === 'advanced' && state.activeTab === 'gallery') renderGallery();
-}
-
-function formatOptionLabel(m) {
-  const star = m.recommended && m.role !== 'lora' ? '★ ' : '';
-  const tag = m.downloaded ? `[Already Downloaded · ${m.disk_size_human}]` : '[Download Now]';
-  const ram = m.role !== 'lora' && m.est_ram_gb ? ` · ~${m.est_ram_gb}GB` : '';
-  const gated = m.gated ? ' · GATED' : '';
-  return `${star}${m.name} — ${tag}${ram}${gated}`;
-}
-
-function hwBadgeHtml(m) {
-  if (!m) return '';
-  let cls = 'badge-fits';
-  if (m.hw_fit === 'recommended') cls = 'badge-rec';
-  else if (m.hw_fit === 'heavy') cls = 'badge-heavy';
-  const fit = m.hw_badge ? `<span class="badge ${cls}" title="${m.hw_note || ''}">${m.hw_badge}</span>` : '';
-  const unf = m.unfiltered ? `<span class="badge badge-unfiltered">Unfiltered</span>` : '';
-  const auto = m.auto_discovered ? `<span class="badge badge-olive">Auto-Discovered</span>` : '';
-  return `${fit}${unf}${auto}`;
-}
-
-function renderStatusBadgeRow(container, m, allowHide = false) {
-  if (!m) {
-    if (allowHide) container.classList.add('hidden');
-    container.innerHTML = '';
-    return;
-  }
-  container.classList.remove('hidden');
-  const statusBadge = m.downloaded
-    ? `<span class="badge badge-olive">Already Downloaded · ${m.disk_size_human}</span>`
-    : `<span class="badge badge-cobalt">Not Cached</span>`;
-  const gatedBadge = m.gated
-    ? `<span class="badge ${m.hf_token_present ? 'badge-muted' : 'badge-warn'}">${m.hf_token_present ? 'Gated · Token OK' : 'Gated · Needs HF_TOKEN'}</span>`
-    : '';
-  const actionBtn = m.downloaded
-    ? ''
-    : `<button class="btn btn-sm btn-cobalt" onclick="triggerDownload('${m.repo_id}')">Download Now</button>`;
-
-  container.innerHTML = `
-    <div style="display:flex;flex-direction:column;gap:4px;">
-      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-        ${statusBadge}
-        ${hwBadgeHtml(m)}
-        ${gatedBadge}
-        <span class="mono" style="font-size:11px;color:var(--muted);">${m.repo_id}</span>
-      </div>
-      ${m.hw_note ? `<div style="font-size:11px;color:var(--muted);">${m.hw_note}</div>` : ''}
-    </div>
-    <div>${actionBtn}</div>
-  `;
-}
-
-function populateSelectors() {
-  const imgBaseSel = $('img-base-select');
-  const imgUnfSel = $('img-unfiltered-select');
-  const vidBaseSel = $('vid-base-select');
-  const vidUnfSel = $('vid-unfiltered-select');
-
-  const prevImgBase = imgBaseSel.value;
-  const prevImgUnf = imgUnfSel.value;
-  const prevVidBase = vidBaseSel.value;
-  const prevVidUnf = vidUnfSel.value;
-
-  const imgModels = state.models.filter((m) => m.category === 'image' && m.role === 'checkpoint');
-  const unfImgModels = state.models.filter((m) => m.category === 'unfiltered' && m.role === 'checkpoint');
-  const vidModels = state.models.filter((m) => (m.category === 'video_audio' || m.category === 'video') && m.role === 'checkpoint');
-  const unfVidModels = state.models.filter((m) => m.category === 'unfiltered_video' && m.role === 'checkpoint');
-
-  imgBaseSel.innerHTML = imgModels.map((m) => `<option value="${m.id}">${formatOptionLabel(m)}</option>`).join('');
-  imgUnfSel.innerHTML = `<option value="">None (Use Base Image Model)</option>` +
-    unfImgModels.map((m) => `<option value="${m.id}">${formatOptionLabel(m)}</option>`).join('');
-  vidBaseSel.innerHTML = vidModels.map((m) => `<option value="${m.id}">${formatOptionLabel(m)}</option>`).join('');
-  vidUnfSel.innerHTML = `<option value="">None (Use Base Video Model)</option>` +
-    unfVidModels.map((m) => `<option value="${m.id}">${formatOptionLabel(m)}</option>`).join('');
-
-  // Default to the uncensored same-family checkpoints when available.
-  const defaultImgUnf =
-    unfImgModels.find((m) => m.downloaded && m.id === 'mlx-community/Z-Image-Turbo-bf16') ||
-    unfImgModels.find((m) => m.downloaded);
-  const defaultVidUnf =
-    unfVidModels.find((m) => m.downloaded && m.id === 'MLXBits/ltx-2.3-10eros-v1.3-dmd-mlx-q4') ||
-    unfVidModels.find((m) => m.downloaded && m.family === 'ltx-2.3') ||
-    unfVidModels.find((m) => m.downloaded);
-
-  if (prevImgBase && imgModels.some((m) => m.id === prevImgBase)) imgBaseSel.value = prevImgBase;
-  if (prevImgUnf && unfImgModels.some((m) => m.id === prevImgUnf)) imgUnfSel.value = prevImgUnf;
-  else if (defaultImgUnf) imgUnfSel.value = defaultImgUnf.id;
-  if (prevVidBase && vidModels.some((m) => m.id === prevVidBase)) {
-    vidBaseSel.value = prevVidBase;
-  } else if (state.status?.config?.ltx_default_quant === 'q4') {
-    vidBaseSel.value = 'dgrauet/ltx-2.3-mlx-q4';
-  }
-  if (prevVidUnf && unfVidModels.some((m) => m.id === prevVidUnf)) vidUnfSel.value = prevVidUnf;
-  else if (defaultVidUnf) vidUnfSel.value = defaultVidUnf.id;
-
-  refreshImageSelectionMeta();
-  refreshVideoSelectionMeta();
-  populateSimpleModels();
-  if (typeof renderEnhanceSeedvr2Banner === 'function') renderEnhanceSeedvr2Banner();
-}
-
-/* ---------- SIMPLE VIEW LOGIC ---------- */
-function populateSimpleModels() {
-  const sel = $('simple-model-select');
-  const dlBtn = $('simple-download-rec-btn');
-  const isVideo = state.simpleMedia !== 'image';
-  const wantUnfiltered = state.simpleStyle === 'unfiltered';
-
-  // STRICT: ONLY downloaded checkpoints matching current media mode
-  const downloaded = state.models.filter((m) => {
-    if (!m.downloaded || m.role !== 'checkpoint') return false;
-    if (state.simpleMedia === 'image') return !!m.supports_t2i;
-    if (state.simpleMedia === 'i2v') return !!m.supports_i2v;
-    return !!m.supports_t2v;
-  });
-
-  // Sort style-matching and recommended models first
-  downloaded.sort((a, b) => {
-    const aMatch = (!!a.unfiltered === wantUnfiltered) ? 0 : 1;
-    const bMatch = (!!b.unfiltered === wantUnfiltered) ? 0 : 1;
-    if (aMatch !== bMatch) return aMatch - bMatch;
-    if (a.recommended !== b.recommended) return a.recommended ? -1 : 1;
-    return (a.est_ram_gb || 16) - (b.est_ram_gb || 16);
-  });
-
-  const prev = sel.value;
-  if (downloaded.length === 0) {
-    sel.innerHTML = `<option value="">No downloaded ${isVideo ? 'video' : 'image'} models yet</option>`;
-    sel.disabled = true;
-    // Suggest best recommended model to download
-    const recCandidate = state.models.find((m) =>
-      m.role === 'checkpoint' &&
-      !m.gated &&
-      (isVideo ? (wantUnfiltered ? m.category === 'unfiltered_video' : m.category === 'video_audio') : m.category === 'image') &&
-      m.recommended
-    );
-    if (recCandidate) {
-      state.simpleRecDownloadId = recCandidate.repo_id;
-      dlBtn.textContent = `Download ${recCandidate.name.split('(')[0].trim()} (~${recCandidate.est_ram_gb} GB)`;
-      dlBtn.classList.remove('hidden');
-    } else {
-      dlBtn.classList.add('hidden');
+  const LS = {
+    get(k, fallback) {
+      try {
+        const v = localStorage.getItem(k);
+        return v === null ? fallback : v;
+      } catch { return fallback; }
+    },
+    set(k, v) {
+      try { localStorage.setItem(k, String(v)); } catch {}
     }
-  } else {
-    sel.disabled = false;
-    dlBtn.classList.add('hidden');
-    sel.innerHTML = downloaded.map((m) => {
-      const star = m.recommended ? '★ ' : '';
-      const unf = m.unfiltered ? '[Unfiltered] ' : '';
-      const aud = m.supports_audio ? ' · 48kHz Audio' : '';
-      return `<option value="${m.id}">${star}${unf}${m.name} (${m.disk_size_human}${aud})</option>`;
+  };
+
+  const VALID_TABS = ['easy', 'image', 'video', 'enhance', 'models', 'gallery'];
+  const VALID_EASY = ['image', 'video', 'i2v'];
+
+  const state = {
+    theme: LS.get('studio_theme', 'dark') === 'light' ? 'light' : 'dark',
+    tab: VALID_TABS.includes(LS.get('studio_tab', 'easy')) ? LS.get('studio_tab', 'easy') : 'easy',
+    easyMode: VALID_EASY.includes(LS.get('studio_easy_mode', 'image')) ? LS.get('studio_easy_mode', 'image') : 'image',
+    imgPro: LS.get('studio_img_pro', '0') === '1',
+    vidPro: LS.get('studio_vid_pro', '0') === '1',
+
+    config: {},
+    omlxOnline: false,
+    machine: {},
+    activeJobId: null,
+    activeJobLabel: '',
+    activeSource: null,
+    logs: [],
+
+    models: [],
+    history: [],
+    presets: { image: [], video: [] },
+
+    // Easy state
+    easyFramePath: '',
+    easyFrameUrl: '',
+    easyFrameName: '',
+    easyFrameMeta: '',
+    easySelectedId: null,
+    easyConfirmDelId: null,
+
+    // Image state
+    imgQuality: 'draft',
+    imgI2IPath: '',
+    imgSelectedId: null,
+    imgPromptPrev: null,
+    imgQa: null,
+
+    // Video state
+    vidQuality: 'draft',
+    vidAudio: true,
+    vidI2VPath: '',
+    vidSelectedId: null,
+    vidPromptPrev: null,
+    vidQa: null,
+
+    // Enhance state
+    enhSourcePath: '',
+    enhSourceUrl: '',
+    enhSourceName: '',
+    enhSourceMeta: '',
+    enhMode: 'ultra',
+    enhScale: 2,
+    enhVision: true,
+    enhView: 'split',
+    enhSplitPct: 50,
+    enhResult: null,
+    enhDiagnosis: null,
+
+    // Models filters
+    modelsStatus: 'all',
+    modelsUnfilteredOnly: false,
+    hfPreset: 'unfiltered_video',
+    hfResults: [],
+
+    // Gallery filters
+    galType: 'all',
+    galQual: 'all',
+    galConfirmDelId: null,
+
+    // Lightbox & Specs
+    lbItems: [],
+    lbIndex: 0,
+    lbZoom: null,
+    specsItem: null
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  /* ---------------- Helpers ---------------- */
+  function escapeHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[c]));
+  }
+
+  async function api(url, opts = {}) {
+    const res = await fetch(url, opts);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+    }
+    return data;
+  }
+
+  function thumbUrl(outputUrl, w = 360) {
+    if (!outputUrl) return '';
+    const raw = String(outputUrl);
+    const rel = raw.startsWith('/outputs/') ? raw.slice('/outputs/'.length) : raw.replace(/^\/+/, '');
+    const encoded = rel.split('/').map(encodeURIComponent).join('/');
+    return `/api/thumb/${encoded}?w=${w}`;
+  }
+
+  function fmtTime(sec) {
+    const s = Number(sec || 0);
+    if (!s) return '--';
+    return s >= 60 ? `${(s / 60).toFixed(1)}m` : `${s.toFixed(1)}s`;
+  }
+
+  function modelById(id) {
+    return state.models.find((m) => m.id === id || m.repo_id === id) || null;
+  }
+
+  function shortModelName(nameOrId) {
+    const m = modelById(nameOrId);
+    const s = m ? m.name : String(nameOrId || 'Unknown');
+    return s.split('(')[0].trim();
+  }
+
+  function nowTs() {
+    return new Date().toTimeString().slice(0, 8);
+  }
+
+  function addLog(text, level = 'info') {
+    state.logs.push({ ts: nowTs(), text: String(text), level });
+    if (state.logs.length > 200) state.logs.shift();
+    renderLogs();
+  }
+
+  function renderLogs() {
+    const body = $('logs-body');
+    if (!body) return;
+    const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight <= 24;
+    body.innerHTML = state.logs.map((l) => {
+      const cls = l.level === 'signal' ? 'lv-sig' : l.level === 'error' ? 'lv-err' : '';
+      return `<div class="log-line"><span class="ts">${l.ts}</span><span class="${cls}">${escapeHtml(l.text)}</span></div>`;
     }).join('');
-    if (prev && downloaded.some((m) => m.id === prev)) {
-      sel.value = prev;
-    } else {
-      sel.value = downloaded[0].id;
-    }
-  }
-  updateSimpleRoutingSummary();
-}
-
-function updateSimpleRoutingSummary() {
-  const kf = $('simple-keyframe-chip');
-  kf.classList.toggle('hidden', !state.simpleFramePath);
-  if (state.simpleFrameUrl) $('simple-keyframe-img').src = state.simpleFrameUrl;
-  $('simple-length-wrap')?.classList.toggle('hidden', state.simpleMedia === 'image');
-
-  const selId = $('simple-model-select').value;
-  const m = modelById(selId);
-  const autoOffload = state.status?.config?.auto_offload_omlx ?? true;
-  const omlxMem = state.status?.omlx?.model_memory_gb || 0;
-
-  if (!m) {
-    if ($('simple-model-meta')) $('simple-model-meta').textContent = '--';
-    $('simple-routing-summary').innerHTML =
-      `<span style="color:var(--warn);">No downloaded model selected — click <strong>Download Recommended</strong> or switch to <strong>Advanced → Model Manager</strong>.</span>`;
-    $('simple-audio-note').textContent = state.simpleMedia === 'image' ? 'Image Mode' : 'Video Mode';
-    return;
+    if (nearBottom) body.scrollTop = body.scrollHeight;
+    $('logs-count-badge').textContent = String(state.logs.length);
   }
 
-  if ($('simple-model-meta')) {
-    $('simple-model-meta').textContent = `${m.disk_size_human} · ~${m.est_ram_gb || 12} GB`;
+  function toast(msg, kind = 'default', ms = 3600) {
+    const el = document.createElement('div');
+    el.className = 'toast' + (kind === 'ok' ? ' ok' : kind === 'danger' ? ' danger' : '');
+    const dotCls = kind === 'ok' ? 'ok' : kind === 'danger' ? 'danger' : 'signal';
+    el.innerHTML = `<span class="sq-dot ${dotCls}"></span><span>${escapeHtml(msg)}</span>`;
+    $('toast-stack').appendChild(el);
+    setTimeout(() => { el.remove(); }, ms);
   }
 
-  // The small uncensored LLM (~6 GB) stays resident next to renders; only big
-  // oMLX models get force-offloaded (mirrors studio_core/omlx.py).
-  const smallMax = state.status?.config?.small_llm_max_gb ?? 12;
-  const bigLlm = omlxMem > smallMax;
-  const willOffload = autoOffload && omlxMem > 1 && (bigLlm || m.hw_fit === 'heavy' || state.simpleMedia !== 'image' || !state.simpleDraft);
-  const ramMsg = willOffload
-    ? `Auto-Offloads LLM (${omlxMem} GB) if needed → Restores After`
-    : `~${m.est_ram_gb || 12} GB peak · Coexists with local LLM`;
-
-  $('simple-routing-summary').innerHTML =
-    `<strong style="color:var(--olive);">✓ ${m.name}</strong> · ${m.disk_size_human} · ${ramMsg}`;
-
-  if (state.simpleMedia === 'image') {
-    $('simple-audio-note').textContent = state.simpleDraft ? '512×512 Fast Draft' : '1024×1024 Full HD';
-  } else {
-    const res = state.simpleDraft ? '512×288 Draft' : '1280×704 HQ';
-    const secs = Math.max(1, Math.round((state.simpleFrames - 1) / 24));
-    $('simple-audio-note').textContent = m.supports_audio
-      ? `${res} · ~${secs}s (${state.simpleFrames}f) · 48kHz Sync Audio`
-      : `${res} · ~${secs}s (${state.simpleFrames}f) · Silent Video`;
-  }
-}
-
-function renderSimpleHero(item) {
-  state.simpleHeroItem = item || null;
-  const mediaEl = $('simple-hero-media');
-  const actionsEl = $('simple-hero-actions');
-  $('simple-qa-card').classList.add('hidden');
-
-  if (!item) {
-    mediaEl.innerHTML = `<div class="stage-placeholder">Pick a <strong>Downloaded Model</strong> and describe what you want to create.</div>`;
-    const capEl = $('simple-hero-caption');
-    capEl.textContent = 'Ready to create locally on Apple Silicon MLX.';
-    capEl.classList.remove('clickable');
-    capEl.removeAttribute('title');
-    $('simple-hero-meta').textContent = 'Ready';
-    actionsEl.classList.add('hidden');
-    return;
+  function syncRangeFill(input) {
+    const min = parseFloat(input.min || 0);
+    const max = parseFloat(input.max || 100);
+    const val = parseFloat(input.value || 0);
+    const pct = max > min ? ((val - min) / (max - min)) * 100 : 0;
+    input.style.setProperty('--pct', pct + '%');
   }
 
-  const mediaTag = item.media_type === 'video'
-    ? `<video src="${item.output_url}" controls preload="metadata" loop></video>`
-    : `<img src="${stageImgUrl(item)}" decoding="async" alt="Render" />`;
-  const modelName = modelById(item.model)?.name || item.model;
-  const qLabel = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height}`;
-
-  mediaEl.innerHTML = `
-    ${mediaTag}
-    <div class="hero-badge-top">
-      <span class="glass-chip olive">${qLabel}</span>
-      <span class="glass-chip">${modelName}</span>
-    </div>
-    <button type="button" class="media-delete-btn" title="Delete from disk" aria-label="Delete render" onclick="deleteHistoryItem('${item.id}', event)">×</button>
-    <span class="expand-hint">⤢ Click to Scale</span>
-  `;
-  const heroMedia = mediaEl.querySelector('img, video');
-  if (heroMedia && item.media_type === 'image') {
-    heroMedia.onclick = () => openLightbox(item);
-  }
-  const capEl = $('simple-hero-caption');
-  capEl.textContent = item.prompt || '';
-  capEl.classList.toggle('clickable', !!item.prompt);
-  if (item.prompt) capEl.title = 'Click to view & copy full prompt';
-  else capEl.removeAttribute('title');
-  const sz = formatSizeMb(item);
-  $('simple-hero-meta').textContent = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height}${sz ? ` · ${sz}` : ''} · seed ${item.seed}`;
-
-  actionsEl.classList.remove('hidden');
-  $('simple-upgrade-btn').classList.toggle('hidden', !item.draft_preview);
-  $('simple-enhance-photo-btn')?.classList.toggle('hidden', item.media_type !== 'image');
-  $('simple-edit-btn')?.classList.toggle('hidden', item.media_type !== 'image');
-  $('simple-animate-btn').classList.toggle('hidden', item.media_type !== 'image');
-  renderSimpleFilmstrip();
-}
-
-function renderSimpleFilmstrip() {
-  const strip = $('simple-filmstrip');
-  if (!strip) return;
-  if (state.viewMode !== 'simple') return;
-  if (!state.history.length) {
-    strip.classList.add('hidden');
-    strip.innerHTML = '';
-    return;
-  }
-  strip.classList.remove('hidden');
-  const recent = state.history.slice(0, 14);
-  strip.innerHTML = `<span class="filmstrip-label">Recent</span>` + recent.map((item) => {
-    const active = state.simpleHeroItem?.id === item.id ? 'active' : '';
-    const thumb = `<img src="${thumbUrl(item.output_url, 240)}" loading="lazy" decoding="async" alt="Thumb" />`;
-    const shortTitle = (item.prompt || 'Render').replace(/^["']/, '').slice(0, 18);
-    const sz = formatSizeMb(item);
-    return `
-      <div class="thumb-btn ${active}" role="button" tabindex="0" onclick="selectSimpleHistory('${item.id}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();selectSimpleHistory('${item.id}');}">
-        ${thumb}
-        <div class="thumb-meta">
-          <strong>${shortTitle}…</strong>
-          <span>${item.media_type === 'video' ? '▶ ' : ''}${item.draft_preview ? 'Draft' : 'HQ'} · ${item.width}×${item.height}${sz ? ` · ${sz}` : ''}</span>
-        </div>
-        <button type="button" class="thumb-delete-btn" title="Delete from disk" aria-label="Delete render" onclick="deleteHistoryItem('${item.id}', event)">×</button>
-      </div>
-    `;
-  }).join('');
-}
-
-window.selectSimpleHistory = (id) => {
-  const item = state.history.find((x) => x.id === id);
-  if (item) renderSimpleHero(item);
-};
-
-function setSimpleKeyframe(path, url) {
-  state.simpleFramePath = path;
-  state.simpleFrameUrl = url;
-  state.simpleMedia = 'i2v';
-  document.querySelectorAll('#simple-media-group .chip-opt').forEach((b) =>
-    b.classList.toggle('active', b.dataset.media === 'i2v')
-  );
-  populateSimpleModels();
-  populateSimplePresets();
-}
-
-function _formatDuration(sec) {
-  const total = Math.max(0, Math.round(sec || 0));
-  const m = Math.floor(total / 60);
-  const s = total % 60;
-  return `${m}:${String(s).padStart(2, '0')}`;
-}
-
-function _renderProgressTime() {
-  const timeEl = $('simple-progress-time');
-  const enhTimeEl = $('enhance-progress-time');
-  const nowSec = Date.now() / 1000;
-  const elapsed = state.progressStartedAt ? Math.max(0, nowSec - state.progressStartedAt) : 0;
-  let txt = '';
-  if (state.progressPct >= 100) {
-    txt = `${_formatDuration(elapsed)} elapsed · Done`;
-  } else {
-    let etaTxt = '';
-    if (typeof state.progressEtaSec === 'number' && state.progressEtaSec >= 0) {
-      const drift = state.progressEtaUpdatedAt ? Math.max(0, nowSec - state.progressEtaUpdatedAt) : 0;
-      const rem = Math.max(0, state.progressEtaSec - drift);
-      etaTxt = ` · ~${_formatDuration(rem)} left`;
-    }
-    txt = `${_formatDuration(elapsed)} elapsed${etaTxt}`;
-  }
-  if (timeEl) timeEl.textContent = txt;
-  if (enhTimeEl) enhTimeEl.textContent = txt;
-}
-
-function isJobActive() {
-  return !!(state.activeSource || state.status?.active_job?.status === 'running');
-}
-
-function setEnhanceNotice(msg) {
-  const el = $('enhance-notice');
-  if (!el) return;
-  if (!msg) {
-    el.classList.add('hidden');
-    el.textContent = '';
-  } else {
-    el.textContent = msg;
-    el.classList.remove('hidden');
-  }
-}
-
-function syncActiveJobButtons(forceRunning = null) {
-  const running = forceRunning === null ? isJobActive() : !!forceRunning;
-  const runBtn = $('enhance-run-btn');
-  if (runBtn) {
-    runBtn.disabled = running;
-    runBtn.textContent = running ? '⏳ Job Running · Click Stop Above' : '✦ Enhance Photo 10,000×';
-  }
-}
-
-function setSimpleProgress(visible, optsOrLabel = '', pctArg = 0) {
-  const strip = $('simple-progress-strip');
-  const enhStrip = $('enhance-progress-strip');
-  const topPill = $('topbar-active-job');
-  const topTxt = $('topbar-job-text');
-  if (!visible) {
-    if (strip) strip.classList.add('hidden');
-    if (enhStrip) enhStrip.classList.add('hidden');
-    if (topPill) topPill.classList.add('hidden');
-    if (state.progressTimer) {
-      clearInterval(state.progressTimer);
-      state.progressTimer = null;
-    }
-    state.progressStartedAt = null;
-    state.progressEtaSec = null;
-    state.progressEtaUpdatedAt = null;
-    state.progressPct = 0;
-    const bar = $('simple-progress-bar');
-    if (bar) bar.style.width = '0%';
-    const eBar = $('enhance-progress-bar');
-    if (eBar) eBar.style.width = '0%';
-    syncActiveJobButtons(false);
-    return;
+  function initFlatRanges() {
+    document.querySelectorAll('input[type="range"].flat-range').forEach((r) => {
+      syncRangeFill(r);
+      r.addEventListener('input', () => syncRangeFill(r));
+    });
   }
 
-  const opts = typeof optsOrLabel === 'object' && optsOrLabel !== null
-    ? optsOrLabel
-    : { phase: optsOrLabel, pct: pctArg };
-  const pct = Math.max(0, Math.min(100, Number(opts.pct ?? opts.progress ?? state.progressPct ?? 0)));
-  const phase = opts.phase || state.progressPhase || 'Working…';
-  const rate = opts.rate !== undefined ? (opts.rate || '--') : (state.progressRate || '--');
-
-  if (opts.startedAt) {
-    state.progressStartedAt = Number(opts.startedAt);
-  } else if (!state.progressStartedAt) {
-    state.progressStartedAt = Date.now() / 1000;
-  }
-  state.progressPct = pct;
-  state.progressPhase = phase;
-  state.progressRate = rate;
-
-  if (opts.etaSec !== undefined) {
-    state.progressEtaSec = opts.etaSec === null ? null : Number(opts.etaSec);
-    state.progressEtaUpdatedAt = Date.now() / 1000;
+  /* ---------------- Theme ---------------- */
+  function applyTheme(t) {
+    state.theme = t === 'light' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', state.theme);
+    LS.set('studio_theme', state.theme);
+    $('theme-toggle-btn').textContent = state.theme === 'dark' ? 'Light' : 'Dark';
   }
 
-  if (strip) {
-    strip.classList.remove('hidden');
-    $('simple-progress-phase').textContent = phase;
-    $('simple-progress-pct').textContent = `${Math.round(pct)}%`;
-    $('simple-progress-bar').style.width = `${pct}%`;
-    $('simple-progress-rate').textContent = rate;
+  /* ---------------- Uncensored-First Model Selection ---------------- */
+  function supportsMode(m, mode) {
+    if (mode === 'image') return !!m.supports_t2i;
+    if (mode === 'video') return !!m.supports_t2v;
+    if (mode === 'i2v') return !!m.supports_i2v;
+    return false;
   }
-  if (enhStrip) {
-    enhStrip.classList.remove('hidden');
-    $('enhance-progress-phase').textContent = phase;
-    $('enhance-progress-pct').textContent = `${Math.round(pct)}%`;
-    $('enhance-progress-bar').style.width = `${pct}%`;
-    $('enhance-progress-rate').textContent = rate;
-  }
-  if (topPill && topTxt) {
-    topPill.classList.remove('hidden');
-    topTxt.textContent = `${Math.round(pct)}% · ${phase}`;
-    topPill.title = `${Math.round(pct)}% · ${phase}`;
-  }
-  syncActiveJobButtons(true);
-  _renderProgressTime();
 
-  if (!state.progressTimer && pct < 100) {
-    state.progressTimer = setInterval(_renderProgressTime, 1000);
-  } else if (pct >= 100 && state.progressTimer) {
-    clearInterval(state.progressTimer);
-    state.progressTimer = null;
+  function pickBestModel(mode) {
+    const cached = state.models.filter((m) => m.downloaded && m.role === 'checkpoint' && supportsMode(m, mode));
+    if (!cached.length) return null;
+    cached.sort((a, b) => {
+      if (!!a.unfiltered !== !!b.unfiltered) return a.unfiltered ? -1 : 1;
+      if (!!a.recommended !== !!b.recommended) return a.recommended ? -1 : 1;
+      if (mode !== 'image' && !!a.supports_audio !== !!b.supports_audio) return a.supports_audio ? -1 : 1;
+      return (a.est_ram_gb || 16) - (b.est_ram_gb || 16);
+    });
+    return cached[0];
   }
-}
 
-/* ---------- DYNAMIC PROMPT PRESETS & REWRITER ---------- */
-async function refreshPresets() {
-  try {
-    const data = await api('/api/presets');
-    state.presets = {
-      image: data.image || [],
-      video: data.video || [],
+  function pickRecommendedUncached(mode) {
+    const candidates = state.models.filter((m) => !m.downloaded && !m.gated && m.role === 'checkpoint' && supportsMode(m, mode));
+    candidates.sort((a, b) => {
+      if (!!a.unfiltered !== !!b.unfiltered) return a.unfiltered ? -1 : 1;
+      if (!!a.recommended !== !!b.recommended) return a.recommended ? -1 : 1;
+      if (mode !== 'image' && !!a.supports_audio !== !!b.supports_audio) return a.supports_audio ? -1 : 1;
+      return (a.est_ram_gb || 16) - (b.est_ram_gb || 16);
+    });
+    return candidates[0] || null;
+  }
+
+  function sortModelsForSelect(list, isVideo) {
+    return [...list].sort((a, b) => {
+      // Cached Unfiltered -> Cached Standard -> Uncached Unfiltered -> Uncached Standard
+      const rank = (m) => (m.downloaded ? 0 : 2) + (m.unfiltered ? 0 : 1);
+      const ra = rank(a);
+      const rb = rank(b);
+      if (ra !== rb) return ra - rb;
+      if (!!a.recommended !== !!b.recommended) return a.recommended ? -1 : 1;
+      if (isVideo && !!a.supports_audio !== !!b.supports_audio) return a.supports_audio ? -1 : 1;
+      return (a.est_ram_gb || 16) - (b.est_ram_gb || 16);
+    });
+  }
+
+  function formatModelOptionLabel(m) {
+    const base = String(m.name || m.repo_id || '').split('(')[0].trim();
+    const prefix = m.unfiltered ? '[Unfiltered] ' : '';
+    const suffix = m.downloaded ? '' : ' · Remote';
+    return `${prefix}${base}${suffix}`;
+  }
+
+  /* ---------------- Navigation ---------------- */
+  function clearUnusedVideos(activeTab) {
+    // Prevent idle/hidden <video> elements from keeping fetches alive
+    const frames = {
+      easy: $('easy-stage-frame'),
+      video: $('vid-stage-frame')
     };
-    const renderOpts = (list) =>
-      list.map((p) => `<option value="${p.id}" title="${p.short_desc}">${p.name}</option>`).join('');
-    $('img-preset-select').innerHTML = renderOpts(state.presets.image);
-    $('vid-preset-select').innerHTML = renderOpts(state.presets.video);
-    populateSimplePresets();
-  } catch (err) {
-    console.error('Failed to load presets:', err);
-  }
-}
-
-function populateSimplePresets() {
-  const sel = $('simple-preset-select');
-  if (!sel) return;
-  const list = state.simpleMedia === 'image' ? (state.presets.image || []) : (state.presets.video || []);
-  const prev = sel.value;
-  sel.innerHTML = list.map((p) => `<option value="${p.id}" title="${p.short_desc}">${p.name}</option>`).join('');
-  if (prev && list.some((p) => p.id === prev)) {
-    sel.value = prev;
-  }
-}
-
-const _REWRITE_SCOPES = {
-  simple: { promptId: 'simple-prompt', presetId: 'simple-preset-select', btnId: 'simple-rewrite-btn', undoId: 'simple-undo-btn', undoKey: 'undoSimplePrompt' },
-  img: { promptId: 'img-prompt', presetId: 'img-preset-select', btnId: 'img-enhance-btn', undoId: 'img-undo-btn', undoKey: 'undoImgPrompt' },
-  vid: { promptId: 'vid-prompt', presetId: 'vid-preset-select', btnId: 'vid-enhance-btn', undoId: 'vid-undo-btn', undoKey: 'undoVidPrompt' },
-};
-
-async function runPresetRewrite(scope) {
-  const cfg = _REWRITE_SCOPES[scope];
-  const promptEl = $(cfg.promptId);
-  const raw = promptEl.value.trim();
-  if (!raw) return alert('Enter a short description first.');
-
-  const btn = $(cfg.btnId);
-  btn.disabled = true;
-  if (scope === 'simple') setSimpleProgress(true, 'Rewriting prompt with local LLM…', 30);
-
-  let mediaType = 'image';
-  let syncAudio = false;
-  if (scope === 'simple') {
-    mediaType = state.simpleMedia === 'image' ? 'image' : (state.simpleFramePath ? 'i2v' : 'video');
-    const m = modelById($('simple-model-select').value);
-    syncAudio = mediaType !== 'image' ? (m ? !!m.supports_audio : true) : false;
-  } else if (scope === 'vid') {
-    mediaType = state.vidI2VPath ? 'i2v' : 'video';
-    syncAudio = $('vid-sync-audio').checked;
-  }
-
-  try {
-    // Preserve original rough seed when auditioning multiple presets on the same prompt
-    if (!state[cfg.undoKey] || promptEl.dataset.lastRewritten !== raw) {
-      state[cfg.undoKey] = raw;
-    }
-    const baseInput = state[cfg.undoKey];
-    const presetId = $(cfg.presetId).value || 'auto';
-    const res = await api('/api/enhance', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        raw_prompt: baseInput,
-        media_type: mediaType,
-        sync_audio: syncAudio,
-        preset_id: presetId,
-      }),
-    });
-    const nextPrompt = res.enhanced_prompt || raw;
-    promptEl.value = nextPrompt;
-    promptEl.dataset.lastRewritten = nextPrompt;
-    $(cfg.undoId).classList.remove('hidden');
-    appendLog(
-      res.fallback
-        ? `Preset "${res.preset_name}" applied via offline template (${res.reason || 'oMLX offline'})`
-        : `Rewrote with "${res.preset_name}" via local ${res.model_id}`
-    );
-  } finally {
-    btn.disabled = false;
-    if (scope === 'simple') setSimpleProgress(false);
-  }
-}
-
-function undoPromptRewrite(scope) {
-  const cfg = _REWRITE_SCOPES[scope];
-  if (state[cfg.undoKey] !== null) {
-    $(cfg.promptId).value = state[cfg.undoKey];
-    delete $(cfg.promptId).dataset.lastRewritten;
-    state[cfg.undoKey] = null;
-  }
-  $(cfg.undoId).classList.add('hidden');
-}
-
-/* ---------- ADVANCED VIEW LOGIC ---------- */
-function populateLoraSelect(selectEl, family) {
-  const prev = selectEl.value;
-  const loras = state.models.filter((m) => m.role === 'lora' && (!family || m.family === family));
-  selectEl.innerHTML = `<option value="">None</option>` +
-    loras.map((m) => `<option value="${m.id}">${m.unfiltered ? '[Unfiltered] ' : ''}${formatOptionLabel(m)}</option>`).join('');
-  if (prev && loras.some((m) => m.id === prev)) selectEl.value = prev;
-}
-
-function activeImageModelEntry() {
-  const unf = $('img-unfiltered-select').value;
-  const base = $('img-base-select').value;
-  return modelById(unf || base);
-}
-
-function activeVideoModelEntry() {
-  const unf = $('vid-unfiltered-select').value;
-  const base = $('vid-base-select').value;
-  return modelById(unf || base);
-}
-
-function refreshImageSelectionMeta() {
-  const base = modelById($('img-base-select').value);
-  const unf = modelById($('img-unfiltered-select').value);
-  renderStatusBadgeRow($('img-base-status'), base, false);
-  renderStatusBadgeRow($('img-unfiltered-status'), unf, true);
-
-  const active = unf || base;
-  populateLoraSelect($('img-lora-select'), active?.family);
-  renderStatusBadgeRow($('img-lora-status'), modelById($('img-lora-select').value), true);
-}
-
-function refreshVideoSelectionMeta() {
-  const base = modelById($('vid-base-select').value);
-  const unf = modelById($('vid-unfiltered-select').value);
-  renderStatusBadgeRow($('vid-base-status'), base, false);
-  renderStatusBadgeRow($('vid-unfiltered-status'), unf, true);
-
-  const active = unf || base;
-  populateLoraSelect($('vid-lora-select'), active?.family);
-  renderStatusBadgeRow($('vid-lora-status'), modelById($('vid-lora-select').value), true);
-
-  const syncBox = $('vid-sync-audio');
-  if (active && !active.supports_audio) {
-    syncBox.checked = false;
-    syncBox.disabled = true;
-  } else {
-    syncBox.disabled = false;
-  }
-}
-
-function renderModelsGrid() {
-  const filter = $('model-filter-cat').value;
-  const items = state.models.filter((m) => {
-    if (filter === 'all') return true;
-    if (filter === 'recommended') return !!m.recommended;
-    return m.category === filter;
-  });
-  $('models-grid').innerHTML = items.map((m) => `
-    <div class="model-card">
-      <div>
-        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
-          <strong style="font-size:13px;">${m.name}</strong>
-          <span class="badge ${m.downloaded ? 'badge-olive' : 'badge-cobalt'}">
-            ${m.downloaded ? `Already Downloaded · ${m.disk_size_human}` : 'Not Cached'}
-          </span>
-        </div>
-        <div class="mono" style="font-size:11px;color:var(--muted);margin:4px 0 6px;">${m.repo_id}</div>
-        <div style="font-size:12px;color:var(--muted);">${m.description || ''}</div>
-        ${m.hw_note ? `<div style="font-size:11px;color:var(--ink);margin-top:5px;">${m.hw_note}</div>` : ''}
-      </div>
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
-        <div style="display:flex;gap:4px;flex-wrap:wrap;">
-          ${hwBadgeHtml(m)}
-          <span class="badge badge-muted">${m.family}</span>
-          <span class="badge badge-muted">${m.engine}</span>
-          ${m.supports_audio ? `<span class="badge badge-olive">48kHz Audio</span>` : ''}
-          ${m.gated ? `<span class="badge ${m.hf_token_present ? 'badge-muted' : 'badge-warn'}">${m.hf_token_present ? 'Gated · Token OK' : 'Gated · Needs Token'}</span>` : ''}
-        </div>
-        ${m.downloaded ? '' : `<button class="btn btn-sm btn-cobalt" onclick="triggerDownload('${m.repo_id}')">Download Now</button>`}
-      </div>
-    </div>
-  `).join('');
-}
-
-function renderDiscoveredModels() {
-  const box = $('hf-scan-results');
-  if (!state.discovered.length) {
-    box.classList.add('hidden');
-    box.innerHTML = '';
-    return;
-  }
-  box.classList.remove('hidden');
-  box.innerHTML = state.discovered.map((m, idx) => `
-    <div class="model-card">
-      <div>
-        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
-          <strong style="font-size:13px;">${m.name}</strong>
-          <span class="mono" style="font-size:11px;color:var(--muted);">↓ ${(m.downloads || 0).toLocaleString()}</span>
-        </div>
-        <div class="mono" style="font-size:11px;color:var(--muted);margin:4px 0 6px;">${m.repo_id}</div>
-        <div style="font-size:12px;color:var(--muted);">${m.hw_note || m.description || ''}</div>
-      </div>
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
-        <div style="display:flex;gap:4px;flex-wrap:wrap;">
-          ${hwBadgeHtml(m)}
-          <span class="badge badge-muted">${m.family}</span>
-          ${m.supports_audio ? `<span class="badge badge-olive">Audio+Video</span>` : ''}
-        </div>
-        ${m.already_in_catalog
-          ? `<span class="badge badge-olive">In Studio</span>`
-          : `<button class="btn btn-sm btn-cobalt" onclick="importDiscovered(${idx})">+ Add to Studio</button>`}
-      </div>
-    </div>
-  `).join('');
-}
-
-window.importDiscovered = async (idx) => {
-  const entry = state.discovered[idx];
-  if (!entry) return;
-  try {
-    const data = await api('/api/models/import', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(entry),
-    });
-    state.models = data.models || [];
-    entry.already_in_catalog = true;
-    populateSelectors();
-    renderModelsGrid();
-    renderDiscoveredModels();
-    appendLog(`Imported ${entry.repo_id} into models.json (${entry.hw_badge})`);
-  } catch (err) {
-    alert(err.message);
-  }
-};
-
-async function runHfDiscovery(preset, query) {
-  $('hf-scan-btn').disabled = true;
-  $('hf-scan-status').textContent = `Scanning Hugging Face Hub (${query ? `query="${query}"` : preset})…`;
-  try {
-    const data = await api('/api/models/discover', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ preset, query: query || '', limit: 24 }),
-    });
-    state.discovered = data.results || [];
-    $('hf-scan-status').textContent = `Found ${state.discovered.length} MLX media models/LoRAs (${state.discovered.filter((x) => x.recommended).length} ★ Recommended for 64 GB).`;
-    renderDiscoveredModels();
-  } catch (err) {
-    $('hf-scan-status').textContent = `HF scan failed: ${err.message}`;
-  } finally {
-    $('hf-scan-btn').disabled = false;
-  }
-}
-
-function renderGallery() {
-  const grid = $('gallery-grid');
-  if (!grid) return;
-  if (state.viewMode !== 'advanced' || state.activeTab !== 'gallery') return;
-  if (!state.history.length) {
-    grid.innerHTML = `<div style="color:var(--muted);font-size:13px;">No renders saved yet. Generate a Draft Preview to populate your local gallery.</div>`;
-    return;
-  }
-  grid.innerHTML = state.history.map((item) => {
-    const sz = formatSizeMb(item);
-    const isVid = item.media_type === 'video';
-    const media = `<img src="${thumbUrl(item.output_url, 480)}" loading="lazy" decoding="async" alt="Render" />${isVid ? `<span class="video-play-pill">▶ Video</span>` : ''}`;
-    return `
-      <div class="gallery-item">
-        <div class="gallery-thumb" onclick="openLightboxById('${item.id}')">
-          ${media}
-          <button type="button" class="media-delete-btn" title="Delete from disk" aria-label="Delete render" onclick="deleteHistoryItem('${item.id}', event)">×</button>
-          <span class="expand-hint">⤢ Expand</span>
-        </div>
-        <div class="gallery-body">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <span class="badge ${item.draft_preview ? 'badge-muted' : 'badge-olive'}">
-              ${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height}
-            </span>
-            <span class="mono" style="font-size:11px;color:var(--muted);">${sz ? `${sz} · ` : ''}s:${item.seed}</span>
-          </div>
-          <div class="gallery-prompt-preview" title="Click to view & copy full prompt" onclick="openPromptModalById('${item.id}')">${item.prompt}</div>
-          <div class="mono" style="font-size:10.5px;color:var(--muted);">${item.model}</div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            ${item.draft_preview ? `<button class="btn btn-sm btn-primary" onclick="promoteItem('${item.id}')">Promote to HQ</button>` : ''}
-            ${item.media_type === 'image' ? `<button class="btn btn-sm btn-cobalt" onclick="sendHistoryToI2V('${item.id}')">Send to I2V</button>` : ''}
-            <button class="btn btn-sm btn-olive" onclick="inspectHistoryItem('${item.id}')">LLM Inspect</button>
-          </div>
-        </div>
-      </div>
-    `;
-  }).join('');
-}
-
-async function refreshModels() {
-  const data = await api('/api/models');
-  state.models = data.models || [];
-  populateSelectors();
-  renderModelsGrid();
-}
-
-async function refreshHistory() {
-  const data = await api('/api/history');
-  state.history = data.items || [];
-  renderGallery();
-  if (!state.simpleHeroItem && state.history.length) {
-    renderSimpleHero(state.history[0]);
-  } else {
-    renderSimpleFilmstrip();
-  }
-  if (typeof renderEnhanceFilmstrip === 'function') renderEnhanceFilmstrip();
-}
-
-async function refreshStatus() {
-  if (state.statusInFlight) return;
-  state.statusInFlight = true;
-  try {
-    const data = await api('/api/status');
-    state.status = data;
-
-    const locked = !!data.config?.offline_lock;
-    const lockPill = $('offline-lock-pill');
-    lockPill.className = `pill clickable ${locked ? 'olive' : 'warn'}`;
-    $('offline-lock-text').textContent = locked ? '100% Local' : 'Offline Lock: OFF';
-
-    const autoOff = data.config?.auto_offload_omlx ?? true;
-    const autoPill = $('auto-offload-pill');
-    autoPill.className = `pill clickable ${autoOff ? 'olive' : 'warn'}`;
-    $('auto-offload-text').textContent = autoOff ? 'Offload LLM: ON' : 'Offload LLM: OFF';
-
-    const omlx = data.omlx || {};
-    const omlxPill = $('omlx-pill');
-    if (omlx.online) {
-      omlxPill.className = 'pill olive';
-      const memStr = omlx.model_memory_gb ? `${omlx.model_memory_gb} GB` : 'Ready';
-      omlxPill.textContent = `Local LLM · ${memStr}`;
-      omlxPill.title = omlx.model_id ? `Local oMLX Model: ${omlx.model_id}` : 'Local oMLX Vision/Language Server';
-    } else {
-      omlxPill.className = 'pill warn';
-      omlxPill.textContent = 'Local LLM: Offloaded';
-      omlxPill.title = 'Local oMLX Vision/Language Server';
-    }
-
-    const mem = data.memory || {};
-    $('ram-text').textContent = `RAM ${mem.used_gb ?? '--'} / ${mem.total_gb ?? '--'} GB`;
-    const fill = $('ram-fill');
-    fill.style.width = `${Math.min(100, mem.percent || 0)}%`;
-    fill.className = `ram-fill ${(mem.percent || 0) > 80 ? 'high' : ''}`;
-
-    if (data.config?.ltx_default_quant) {
-      $('quant-switch').value = data.config.ltx_default_quant;
-    }
-
-    const badge = $('job-status-badge');
-    if (data.active_job && data.active_job.status === 'running') {
-      badge.className = 'badge badge-warn';
-      badge.textContent = `RUNNING · ${data.active_job.summary}`;
-      if (!state.activeSource && data.active_job.id) {
-        setSimpleProgress(true, {
-          phase: data.active_job.phase || data.active_job.summary || 'Rendering…',
-          pct: data.active_job.progress ?? 12,
-          rate: data.active_job.rate || '--',
-          etaSec: data.active_job.eta_sec ?? null,
-          startedAt: data.active_job.started_at,
-        });
-        attachJobStream(data.active_job.id);
-      } else {
-        syncActiveJobButtons(true);
-      }
-    } else {
-      badge.className = 'badge badge-muted';
-      badge.textContent = 'IDLE';
-      if (!state.activeSource) {
-        setSimpleProgress(false);
-        setEnhanceNotice('');
-      }
-    }
-    updateSimpleRoutingSummary();
-  } catch (err) {
-    console.error(err);
-  } finally {
-    state.statusInFlight = false;
-  }
-}
-
-function attachJobStream(jobId, onDone) {
-  if (state.activeSource) {
-    state.activeSource.close();
-  }
-  $('console-log').textContent = '';
-  $('job-status-badge').className = 'badge badge-warn';
-  $('job-status-badge').textContent = `RUNNING · ${jobId}`;
-  setSimpleProgress(true, { phase: 'Starting local MLX job…', pct: 5, rate: '--' });
-
-  const es = new EventSource(`/api/jobs/${jobId}/events`);
-  state.activeSource = es;
-
-  es.onmessage = async (ev) => {
-    const msg = JSON.parse(ev.data);
-    if (msg.type === 'progress') {
-      setSimpleProgress(true, {
-        phase: msg.phase || 'Working…',
-        pct: msg.progress ?? 0,
-        rate: msg.rate || '--',
-        etaSec: msg.eta_sec ?? null,
-        startedAt: msg.started_at,
-      });
-    } else if (msg.type === 'log') {
-      appendLog(msg.line);
-      if (msg.line.includes('[AUTO-RAM]') && state.progressPct < 10) {
-        setSimpleProgress(true, { phase: msg.line.replace('[AUTO-RAM]', '').trim(), pct: 8, rate: '--' });
-      }
-    } else if (msg.type === 'done') {
-      es.close();
-      state.activeSource = null;
-      $('job-status-badge').className = 'badge badge-olive';
-      $('job-status-badge').textContent = 'DONE';
-      setSimpleProgress(true, { phase: 'Complete · 0 GB idle RAM', pct: 100, rate: state.progressRate || '--', etaSec: 0 });
-      setTimeout(() => setSimpleProgress(false), 1200);
-      await refreshStatus();
-      await refreshModels();
-      await refreshHistory();
-      if (msg.result && msg.result.output_url) {
-        if (msg.result.mode === 'enhance' && typeof renderEnhanceResult === 'function') {
-          renderEnhanceResult(msg.result);
+    Object.entries(frames).forEach(([tab, el]) => {
+      if (!el) return;
+      if (tab !== activeTab) {
+        const vid = el.querySelector('video');
+        if (vid) {
+          vid.pause();
+          vid.removeAttribute('src');
+          vid.load();
         }
-        renderSimpleHero(msg.result);
       }
-      if (onDone) onDone(msg.result);
-    } else if (msg.type === 'error' || msg.type === 'killed') {
-      es.close();
-      state.activeSource = null;
-      $('job-status-badge').className = 'badge badge-warn';
-      $('job-status-badge').textContent = msg.type.toUpperCase();
-      setSimpleProgress(false);
-      appendLog(`[${msg.type.toUpperCase()}] ${msg.error || ''}`);
-      await refreshStatus();
-      alert(`${msg.type === 'killed' ? 'Render killed' : 'Job failed'}: ${msg.error || ''}`);
-    }
-  };
-}
-
-window.triggerDownload = async (repoId) => {
-  try {
-    appendLog(`Starting explicit download for ${repoId}…`);
-    const { job_id } = await api('/api/download', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ repo_id: repoId }),
-    });
-    attachJobStream(job_id, () => {
-      appendLog(`Download complete: ${repoId}`);
-    });
-  } catch (err) {
-    alert(err.message);
-  }
-};
-
-function renderImageResult(item) {
-  state.lastImgItem = item;
-  const sz = formatSizeMb(item);
-  $('img-stage-meta').textContent = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height}${sz ? ` · ${sz}` : ''} · seed ${item.seed}`;
-  $('img-stage-frame').innerHTML = `<img src="${stageImgUrl(item)}" decoding="async" alt="Generated image" /><span class="expand-hint">⤢ Click to Scale</span>`;
-  const imgEl = $('img-stage-frame').querySelector('img');
-  if (imgEl) imgEl.onclick = () => openLightbox(item);
-  $('img-stage-actions').classList.remove('hidden');
-  $('img-promote-btn').classList.toggle('hidden', !item.draft_preview);
-  $('img-qwen-box').classList.add('hidden');
-}
-
-/* ---------- SCALABLE LIGHTBOX ---------- */
-function renderLightboxMedia() {
-  const item = state.lbItem;
-  if (!item) return;
-  const stage = $('lb-stage');
-  const isFit = state.lbZoomMode === 'fit';
-  stage.classList.toggle('fit', isFit);
-  stage.classList.toggle('zoomed', !isFit);
-
-  if (item.media_type === 'video') {
-    stage.innerHTML = `<video src="${item.output_url}" controls autoplay loop></video>`;
-  } else {
-    const imgSrc = isFit ? stageImgUrl(item) : item.output_url;
-    stage.innerHTML = `<img src="${imgSrc}" decoding="async" alt="Scalable preview" />`;
-    const imgEl = stage.querySelector('img');
-    if (imgEl) {
-      if (!isFit) {
-        const targetW = Math.round((item.width || 1024) * state.lbScale);
-        imgEl.style.width = `${targetW}px`;
-        imgEl.style.height = 'auto';
-      } else {
-        imgEl.style.width = '';
-        imgEl.style.height = '';
-      }
-      imgEl.onclick = () => {
-        if (state.lbZoomMode === 'fit') {
-          state.lbZoomMode = 'zoom';
-          state.lbScale = 1.0;
-        } else {
-          state.lbZoomMode = 'fit';
-        }
-        renderLightboxMedia();
-      };
-    }
-  }
-
-  $('lb-zoom-readout').textContent = isFit ? 'Fit' : `${Math.round(state.lbScale * 100)}%`;
-  $('lb-zoom-fit').classList.toggle('btn-cobalt', isFit);
-  $('lb-zoom-100').classList.toggle('btn-cobalt', !isFit && Math.abs(state.lbScale - 1.0) < 0.01);
-}
-
-window.openLightbox = (item) => {
-  if (!item) return;
-  state.lbItem = item;
-  state.lbZoomMode = 'fit';
-  state.lbScale = 1.0;
-
-  const sz = formatSizeMb(item);
-  $('lb-title').textContent = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height}`;
-  $('lb-meta').textContent = `${modelById(item.model)?.name || item.model}${sz ? ` · ${sz}` : ''} · seed ${item.seed}`;
-  $('lb-caption').textContent = item.prompt || '';
-  $('lb-open-raw').href = item.output_url;
-  $('lb-upgrade').classList.toggle('hidden', !item.draft_preview);
-  $('lb-enhance')?.classList.toggle('hidden', item.media_type !== 'image');
-  $('lb-animate').classList.toggle('hidden', item.media_type !== 'image');
-
-  $('media-lightbox').classList.remove('hidden');
-  renderLightboxMedia();
-};
-
-window.openLightboxById = (id) => {
-  const item = state.history.find((x) => x.id === id);
-  if (item) openLightbox(item);
-};
-
-function closeLightbox() {
-  $('media-lightbox').classList.add('hidden');
-  state.lbItem = null;
-}
-
-function _escHtml(str) {
-  return String(str ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-function formatRenderMinutes(item) {
-  const secVal = Number(item?.render_time_sec);
-  const minVal = Number(item?.render_time_min);
-  const sec = Number.isFinite(secVal) && secVal > 0
-    ? secVal
-    : (Number.isFinite(minVal) && minVal > 0 ? minVal * 60 : 0);
-  if (sec <= 0) return 'Not recorded';
-  const minsText = `${(sec / 60).toFixed(2)} min`;
-  const totalSec = Math.round(sec);
-  const clockText = totalSec >= 60
-    ? `${Math.floor(totalSec / 60)}m ${totalSec % 60}s`
-    : `${totalSec}s`;
-  return `${minsText} (${clockText})`;
-}
-
-function openPromptModal(item) {
-  if (!item || !item.prompt) return;
-  state.promptModalItem = item;
-  const modelName = modelById(item.model)?.name || item.model;
-  const sz = formatSizeMb(item);
-  $('prompt-modal-meta').textContent = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height}${sz ? ` · ${sz}` : ''} · seed ${item.seed}`;
-
-  const paramParts = [];
-  if (item.steps) paramParts.push(`${item.steps} steps`);
-  if (item.media_type === 'video' && item.frames) {
-    paramParts.push(`${item.frames}f · ${item.sync_audio ? '48kHz Audio' : 'Silent'}`);
-  }
-  if (item.lora) paramParts.push(`LoRA: ${item.lora}`);
-  const modelDisplay = modelName !== item.model ? `${modelName} (${item.model})` : modelName;
-  const modelSpec = paramParts.length ? `${modelDisplay} · ${paramParts.join(' · ')}` : modelDisplay;
-  const machineSpec = item.machine?.summary || (state.status?.machine?.summary ? `${state.status.machine.summary} (this Mac)` : 'Apple Silicon (Local MLX)');
-
-  const specsEl = $('prompt-modal-specs');
-  if (specsEl) {
-    specsEl.innerHTML = [
-      ['Model', modelSpec],
-      ['Render Time', formatRenderMinutes(item)],
-      ['Machine', machineSpec],
-    ].map(([k, v]) => `<span class="spec-k">${k}</span><span class="spec-v">${_escHtml(v)}</span>`).join('');
-  }
-
-  $('prompt-modal-text').textContent = item.prompt;
-  const copyBtn = $('prompt-modal-copy');
-  if (copyBtn) copyBtn.textContent = 'Copy Prompt';
-  $('prompt-modal').classList.remove('hidden');
-}
-
-function closePromptModal() {
-  $('prompt-modal')?.classList.add('hidden');
-  state.promptModalItem = null;
-}
-
-window.openPromptModalById = (id) => {
-  const item = state.history.find((x) => x.id === id);
-  if (item) openPromptModal(item);
-};
-
-window.deleteHistoryItem = async (id, ev) => {
-  if (ev) {
-    ev.stopPropagation();
-    ev.preventDefault();
-  }
-  const target = state.history.find((x) => x.id === id);
-  try {
-    const res = await api(`/api/history/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    state.history = state.history.filter((x) => x.id !== id);
-
-    if (state.lbItem?.id === id) closeLightbox();
-    if (state.promptModalItem?.id === id) closePromptModal();
-
-    const deletedPath = target?.output_path;
-    if (deletedPath && state.simpleFramePath === deletedPath) {
-      state.simpleFramePath = '';
-      state.simpleFrameUrl = '';
-      updateSimpleRoutingSummary();
-    }
-    if (deletedPath && state.imgI2IPath === deletedPath) {
-      state.imgI2IPath = '';
-      $('img-i2i-drop').classList.remove('has-image');
-      $('img-i2i-drop').textContent = 'Drop image here or click to attach (optional I2I)';
-      $('img-i2i-clear').classList.add('hidden');
-    }
-    if (deletedPath && state.vidI2VPath === deletedPath) {
-      state.vidI2VPath = '';
-      state.vidI2VUrl = '';
-      $('vid-i2v-drop').classList.remove('has-image');
-      $('vid-i2v-drop').textContent = 'Drop start keyframe image for I2V, click to upload, or use "Send to I2V" from Image Studio';
-      $('vid-i2v-controls').classList.add('hidden');
-    }
-    if (state.lastImgItem?.id === id) state.lastImgItem = null;
-    if (state.lastVidItem?.id === id) state.lastVidItem = null;
-    if (state.enhanceResultItem?.id === id) {
-      state.enhanceResultItem = null;
-      if (typeof renderEnhanceStage === 'function') renderEnhanceStage();
-    }
-    if (deletedPath && state.enhanceSourcePath === deletedPath) {
-      if (typeof clearEnhanceSource === 'function') clearEnhanceSource();
-    }
-
-    renderGallery();
-    if (state.simpleHeroItem?.id === id) {
-      renderSimpleHero(state.history[0] || null);
-    }
-    renderSimpleFilmstrip();
-    if (typeof renderEnhanceFilmstrip === 'function') renderEnhanceFilmstrip();
-    appendLog(`Deleted render ${id}${res.deleted_file ? ` (${res.deleted_file})` : ''}`);
-  } catch (err) {
-    alert(err.message);
-  }
-};
-
-function stepLightbox(delta) {
-  if (!state.lbItem || !state.history.length) return;
-  const idx = state.history.findIndex((x) => x.id === state.lbItem.id);
-  if (idx === -1) return;
-  const nextIdx = (idx + delta + state.history.length) % state.history.length;
-  openLightbox(state.history[nextIdx]);
-}
-
-function renderVideoResult(item) {
-  state.lastVidItem = item;
-  const sz = formatSizeMb(item);
-  $('vid-stage-meta').textContent = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width}×${item.height} · ${item.frames}f · ${item.sync_audio ? '48kHz Audio' : 'Silent'}${sz ? ` · ${sz}` : ''} · seed ${item.seed}`;
-  $('vid-stage-frame').innerHTML = `<video src="${item.output_url}" controls preload="metadata" loop></video>`;
-  $('vid-stage-actions').classList.remove('hidden');
-  $('vid-promote-btn').classList.toggle('hidden', !item.draft_preview);
-  $('vid-qwen-box').classList.add('hidden');
-}
-
-window.promoteItem = async (historyId) => {
-  try {
-    const item = state.history.find((x) => x.id === historyId);
-    const { job_id } = await api('/api/promote-hq', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ history_id: historyId, use_seedvr2: true }),
-    });
-    attachJobStream(job_id, (res) => {
-      if (item?.media_type === 'video') renderVideoResult(res);
-      else renderImageResult(res);
-    });
-  } catch (err) {
-    alert(err.message);
-  }
-};
-
-function setVideoKeyframe(path, url) {
-  state.vidI2VPath = path;
-  state.vidI2VUrl = url;
-  const drop = $('vid-i2v-drop');
-  drop.classList.add('has-image');
-  drop.innerHTML = `<img src="${url}" alt="I2V Keyframe" /><div class="mono" style="font-size:11px;">${path}</div>`;
-  $('vid-i2v-controls').classList.remove('hidden');
-}
-
-window.sendHistoryToI2V = (historyId) => {
-  const item = state.history.find((x) => x.id === historyId);
-  if (!item) return;
-  setVideoKeyframe(item.output_path, item.output_url);
-  switchTab('video');
-};
-
-async function runQwenInspection(mediaPath, prompt, boxEl, targetPromptEl) {
-  boxEl.classList.remove('hidden');
-  boxEl.innerHTML = 'Analyzing frame with local vision LLM…';
-  try {
-    const res = await api('/api/qwen/inspect', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ media_path: mediaPath, original_prompt: prompt }),
-    });
-    boxEl.innerHTML = `
-      <div><strong>Local LLM QA</strong> (Score: <span class="mono">${res.score_1_to_10 ?? '--'}/10</span> · Promote HQ: <span class="mono">${res.recommend_promote_hq ? 'YES' : 'Refine First'}</span>)</div>
-      <div style="margin-top:4px;"><strong>Strengths:</strong> ${res.strengths || '—'}</div>
-      <div><strong>Notes:</strong> ${res.issues || '—'}</div>
-      ${res.refined_prompt ? `<div style="margin-top:6px;"><button class="btn btn-sm btn-olive" id="apply-refined-tmp">Apply Refined Prompt</button></div>` : ''}
-    `;
-    const btn = boxEl.querySelector('#apply-refined-tmp');
-    if (btn && targetPromptEl && res.refined_prompt) {
-      btn.onclick = () => {
-        targetPromptEl.value = res.refined_prompt;
-      };
-    }
-  } catch (err) {
-    boxEl.innerHTML = `Inspection failed: ${err.message}`;
-  }
-}
-
-window.inspectHistoryItem = (historyId) => {
-  const item = state.history.find((x) => x.id === historyId);
-  if (!item) return;
-  if (item.media_type === 'video') {
-    renderVideoResult(item);
-    switchTab('video');
-    runQwenInspection(item.output_path, item.prompt, $('vid-qwen-box'), $('vid-prompt'));
-  } else {
-    renderImageResult(item);
-    switchTab('image');
-    runQwenInspection(item.output_path, item.prompt, $('img-qwen-box'), $('img-prompt'));
-  }
-};
-
-function renderCustomDrawer(containerEl) {
-  containerEl.innerHTML = `
-    <div style="font-weight:700;font-size:12px;margin-bottom:8px;">Add Custom Hugging Face Repo or LoRA</div>
-    <div class="row">
-      <input id="c-repo-${containerEl.id}" type="text" placeholder="owner/repo-name" />
-      <input id="c-file-${containerEl.id}" type="text" placeholder="optional .safetensors filename" />
-    </div>
-    <div class="row" style="margin-top:8px;">
-      <select id="c-family-${containerEl.id}">
-        <option value="ltx-2.3">ltx-2.3</option>
-        <option value="ltx-2.5">ltx-2.5</option>
-        <option value="wan2.2">wan2.2</option>
-        <option value="bernini">bernini</option>
-        <option value="minimax-h3">minimax-h3</option>
-        <option value="z-image">z-image</option>
-        <option value="flux">flux (FLUX.1-dev / Schnell)</option>
-        <option value="flux2">flux2</option>
-        <option value="flux3">flux3</option>
-        <option value="qwen">qwen</option>
-      </select>
-      <select id="c-type-${containerEl.id}">
-        <option value="Unfiltered Video + Audio">Unfiltered Video + Audio</option>
-        <option value="Unfiltered Video">Unfiltered Video</option>
-        <option value="Unfiltered Model">Unfiltered Image Model</option>
-        <option value="LoRA">LoRA</option>
-        <option value="Text Encoder">Text Encoder</option>
-      </select>
-      <button class="btn btn-sm btn-cobalt" id="c-save-${containerEl.id}">Save to models.json</button>
-    </div>
-  `;
-  containerEl.querySelector(`#c-save-${containerEl.id}`).onclick = async () => {
-    const repo_id = containerEl.querySelector(`#c-repo-${containerEl.id}`).value.trim();
-    const filename = containerEl.querySelector(`#c-file-${containerEl.id}`).value.trim() || null;
-    const family = containerEl.querySelector(`#c-family-${containerEl.id}`).value;
-    const entry_type = containerEl.querySelector(`#c-type-${containerEl.id}`).value;
-    try {
-      const data = await api('/api/models/custom', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ repo_id, filename, family, entry_type }),
-      });
-      state.models = data.models || [];
-      populateSelectors();
-      renderModelsGrid();
-      containerEl.classList.add('hidden');
-    } catch (err) {
-      alert(err.message);
-    }
-  };
-}
-
-function setupDropzone(dropEl, fileInputEl, onUploaded) {
-  dropEl.addEventListener('click', () => fileInputEl.click());
-  dropEl.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      fileInputEl.click();
-    }
-  });
-  dropEl.addEventListener('dragover', (e) => {
-    e.preventDefault();
-    dropEl.style.borderColor = 'var(--cobalt)';
-  });
-  dropEl.addEventListener('dragleave', () => {
-    dropEl.style.borderColor = '';
-  });
-  const handleFile = async (file) => {
-    if (!file) return;
-    try {
-      const fd = new FormData();
-      fd.append('file', file);
-      const res = await api('/api/upload', { method: 'POST', body: fd });
-      onUploaded(res);
-    } catch (err) {
-      alert(err.message);
-    } finally {
-      fileInputEl.value = '';
-    }
-  };
-  dropEl.addEventListener('drop', (e) => {
-    e.preventDefault();
-    dropEl.style.borderColor = '';
-    if (e.dataTransfer?.files?.[0]) handleFile(e.dataTransfer.files[0]);
-  });
-  fileInputEl.addEventListener('change', () => {
-    if (fileInputEl.files?.[0]) handleFile(fileInputEl.files[0]);
-  });
-}
-
-function switchTab(name) {
-  state.activeTab = name;
-  document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
-  document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${name}`));
-  if (name === 'gallery') renderGallery();
-}
-
-/* ---------- PHOTO ENHANCE 10,000X WORKSPACE ---------- */
-function renderEnhanceSeedvr2Banner() {
-  const banner = $('enhance-seedvr2-banner');
-  if (!banner) return;
-  const seedvr2 = modelById('AbstractFramework/seedvr2-3b-8bit');
-  const cached = !!seedvr2?.downloaded;
-  if (cached) {
-    banner.className = 'enhance-seedvr2-banner ready';
-    banner.innerHTML = `
-      <span>🚀 <strong>SeedVR2 3B</strong> cached (${_escHtml(seedvr2.disk_size_human || 'ready')}) · Active inside 10,000× Ultra &amp; SeedVR2</span>
-    `;
-    return;
-  }
-  if (state.enhanceMode === 'seedvr2' || state.enhanceMode === 'ultra') {
-    banner.className = 'enhance-seedvr2-banner';
-    const note = state.enhanceMode === 'seedvr2'
-      ? 'SeedVR2 3B (~9 GB) required for standalone SeedVR2 mode.'
-      : 'Using cached Z-Image Turbo MLX now. Optional SeedVR2 3B (~9 GB):';
-    banner.innerHTML = `
-      <span>${note}</span>
-      <button type="button" class="btn btn-sm btn-cobalt" onclick="triggerDownload('AbstractFramework/seedvr2-3b-8bit')">Download SeedVR2 3B</button>
-    `;
-  } else {
-    banner.className = 'enhance-seedvr2-banner hidden';
-    banner.innerHTML = '';
-  }
-}
-
-function syncEnhanceModeUI() {
-  const engineNotes = {
-    ultra: 'Local Vision LLM + MLX + LAB',
-    neural: 'Vision + Z-Image Turbo',
-    seedvr2: 'SeedVR2 3B Super-Res',
-    optical: 'Instant OpenCV LAB (1–3s)',
-  };
-  if ($('enhance-engine-note')) {
-    $('enhance-engine-note').textContent = engineNotes[state.enhanceMode] || 'Local MLX';
-  }
-  $('enh-ai-wrap')?.classList.toggle('hidden', state.enhanceMode === 'optical' || state.enhanceMode === 'seedvr2');
-  renderEnhanceSeedvr2Banner();
-}
-
-function updateEnhanceScaleNote() {
-  const noteEl = $('enhance-scale-note');
-  if (!noteEl) return;
-  const sw = Number(state.enhanceSourceWidth) || 0;
-  const sh = Number(state.enhanceSourceHeight) || 0;
-  if (!sw || !sh) {
-    noteEl.textContent = '';
-    return;
-  }
-  const scale = Number(state.enhanceScale) || 2;
-  let tw = Math.max(32, sw * scale);
-  let th = Math.max(32, sh * scale);
-  const longEdge = Math.max(tw, th);
-  const capped = longEdge > 4096;
-  if (capped) {
-    const ratio = 4096 / longEdge;
-    tw = Math.max(32, Math.round(tw * ratio));
-    th = Math.max(32, Math.round(th * ratio));
-  }
-  noteEl.textContent = capped ? `→ ${tw}×${th} (4K cap)` : `→ ${tw}×${th}`;
-}
-
-function setEnhanceSource(path, url, name = 'photo.png', meta = '', w = 0, h = 0) {
-  state.enhanceSourcePath = path || '';
-  state.enhanceSourceUrl = url || '';
-  state.enhanceSourceName = name || (path ? path.split('/').pop() : 'photo.png');
-  state.enhanceSourceMeta = meta || '';
-  state.enhanceSourceWidth = Number(w) || 0;
-  state.enhanceSourceHeight = Number(h) || 0;
-  state.enhanceResultItem = null;
-  setEnhanceNotice('');
-
-  const card = $('enhance-source-card');
-  const drop = $('enhance-dropzone');
-  const diagBox = $('enhance-diagnosis-box');
-  if (diagBox) {
-    diagBox.classList.add('hidden');
-    diagBox.innerHTML = '';
-  }
-
-  if (state.enhanceSourceUrl) {
-    card?.classList.remove('hidden');
-    if ($('enhance-source-thumb')) $('enhance-source-thumb').src = thumbUrl(state.enhanceSourceUrl, 240);
-    if ($('enhance-source-name')) $('enhance-source-name').textContent = state.enhanceSourceName;
-    if ($('enhance-source-meta')) $('enhance-source-meta').textContent = state.enhanceSourceMeta || 'Loaded from studio';
-  } else {
-    card?.classList.add('hidden');
-  }
-  drop?.classList.remove('hidden');
-  updateEnhanceScaleNote();
-  renderEnhanceStage();
-}
-
-function clearEnhanceSource() {
-  state.enhanceSourcePath = '';
-  state.enhanceSourceUrl = '';
-  state.enhanceSourceName = '';
-  state.enhanceSourceMeta = '';
-  state.enhanceSourceWidth = 0;
-  state.enhanceSourceHeight = 0;
-  state.enhanceResultItem = null;
-  setEnhanceNotice('');
-  $('enhance-source-card')?.classList.add('hidden');
-  $('enhance-dropzone')?.classList.remove('hidden');
-  $('enhance-diagnosis-box')?.classList.add('hidden');
-  updateEnhanceScaleNote();
-  renderEnhanceStage();
-}
-
-function attachCompareSliderDrag(wrapEl) {
-  if (!wrapEl) return;
-  let dragging = false;
-  const setFromEvent = (e) => {
-    const r = wrapEl.getBoundingClientRect();
-    if (!r.width) return;
-    const pct = Math.max(2, Math.min(98, ((e.clientX - r.left) / r.width) * 100));
-    state.enhanceSplitPct = Math.round(pct * 10) / 10;
-    wrapEl.style.setProperty('--split', `${state.enhanceSplitPct}%`);
-  };
-  wrapEl.addEventListener('pointerdown', (e) => {
-    dragging = true;
-    wrapEl.setPointerCapture?.(e.pointerId);
-    setFromEvent(e);
-  });
-  wrapEl.addEventListener('pointermove', (e) => {
-    if (dragging) setFromEvent(e);
-  });
-  const stop = (e) => {
-    if (!dragging) return;
-    dragging = false;
-    wrapEl.releasePointerCapture?.(e.pointerId);
-  };
-  wrapEl.addEventListener('pointerup', stop);
-  wrapEl.addEventListener('pointercancel', stop);
-}
-
-function renderEnhanceResult(item) {
-  if (!item) return;
-  state.enhanceResultItem = item;
-  setEnhanceNotice('');
-  if (item.source_image) state.enhanceSourcePath = item.source_image;
-  if (item.source_url) {
-    state.enhanceSourceUrl = item.source_url;
-    state.enhanceSourceName = (item.source_image || '').split('/').pop() || 'Source photo';
-    state.enhanceSourceWidth = Number(item.source_width) || 0;
-    state.enhanceSourceHeight = Number(item.source_height) || 0;
-    state.enhanceSourceMeta = item.source_width && item.source_height
-      ? `${item.source_width}×${item.source_height}`
-      : 'Source photo';
-    $('enhance-source-card')?.classList.remove('hidden');
-    $('enhance-dropzone')?.classList.remove('hidden');
-    if ($('enhance-source-thumb')) $('enhance-source-thumb').src = thumbUrl(state.enhanceSourceUrl, 240);
-    if ($('enhance-source-name')) $('enhance-source-name').textContent = state.enhanceSourceName;
-    if ($('enhance-source-meta')) $('enhance-source-meta').textContent = state.enhanceSourceMeta;
-  }
-  updateEnhanceScaleNote();
-  renderEnhanceStage();
-  renderEnhanceFilmstrip();
-}
-
-function renderEnhanceStage() {
-  const frame = $('enhance-stage-frame');
-  const metricsBar = $('enhance-metrics-bar');
-  const metricsText = $('enhance-metrics-text');
-  const fullBtn = $('enhance-fullscreen-btn');
-  const dlBtn = $('enhance-download-btn');
-  if (!frame) return;
-
-  const item = state.enhanceResultItem;
-  const rawBefore = item?.source_url || state.enhanceSourceUrl;
-  const srcLong = Math.max(item?.source_width || state.enhanceSourceWidth || 0, item?.source_height || state.enhanceSourceHeight || 0);
-  const beforeUrl = rawBefore && rawBefore.startsWith('/outputs/') && srcLong > 1600
-    ? thumbUrl(rawBefore, 1600)
-    : rawBefore;
-  const afterUrl = item ? stageImgUrl(item) : '';
-
-  if (dlBtn) {
-    if (item?.output_url) {
-      dlBtn.href = item.output_url;
-      dlBtn.setAttribute('download', (item.output_path || 'enhanced.png').split('/').pop());
-      dlBtn.classList.remove('hidden');
-    } else {
-      dlBtn.classList.add('hidden');
-    }
-  }
-  fullBtn?.classList.toggle('hidden', !item?.output_url);
-
-  if (!beforeUrl && !afterUrl) {
-    metricsBar?.classList.add('hidden');
-    frame.innerHTML = `<div class="stage-placeholder">Drop any photo on the left or click a <strong>Recent Photo</strong> below to enhance it <strong>10,000×</strong> with live Before / After comparison.</div>`;
-    return;
-  }
-
-  if (!item || !afterUrl) {
-    metricsBar?.classList.add('hidden');
-    frame.innerHTML = `<img class="enhance-stage-single" src="${beforeUrl}" alt="Source photo ready to enhance" />`;
-    return;
-  }
-
-  const view = beforeUrl ? state.enhanceCompareView : 'after';
-  if (view === 'before') {
-    frame.innerHTML = `<img class="enhance-stage-single" src="${beforeUrl}" alt="Before photo" />`;
-  } else if (view === 'after') {
-    frame.innerHTML = `<img class="enhance-stage-single" src="${afterUrl}" alt="Enhanced photo" />`;
-  } else if (view === 'side') {
-    frame.innerHTML = `
-      <div class="compare-side-by-side">
-        <div class="compare-pane">
-          <span class="compare-badge left">BEFORE · ${item.source_width || '?'}×${item.source_height || '?'}</span>
-          <img src="${beforeUrl}" alt="Before photo" />
-        </div>
-        <div class="compare-pane">
-          <span class="compare-badge right">AFTER · ${item.width}×${item.height}</span>
-          <img src="${afterUrl}" alt="Enhanced photo" />
-        </div>
-      </div>
-    `;
-  } else {
-    frame.innerHTML = `
-      <div class="compare-wrap" id="enhance-compare-wrap" style="--split:${state.enhanceSplitPct}%">
-        <img class="compare-after-img" src="${afterUrl}" alt="After enhancement" />
-        <div class="compare-before-layer">
-          <img src="${beforeUrl}" alt="Before enhancement" />
-        </div>
-        <div class="compare-divider"></div>
-        <div class="compare-handle" aria-label="Drag to compare before and after">◀ ▶</div>
-        <span class="compare-badge left">BEFORE</span>
-        <span class="compare-badge right">AFTER · 10,000×</span>
-      </div>
-    `;
-    attachCompareSliderDrag($('enhance-compare-wrap'));
-  }
-
-  if (metricsBar && metricsText) {
-    const srcDims = item.source_width && item.source_height ? `${item.source_width}×${item.source_height}` : 'Original';
-    const outDims = `${item.width}×${item.height}`;
-    const sz = formatSizeMb(item);
-    const gain = typeof item.sharpness_gain_pct === 'number'
-      ? ` · Sharpness ${item.sharpness_gain_pct >= 0 ? '+' : ''}${item.sharpness_gain_pct}%`
-      : '';
-    const rTime = item.render_time_sec ? ` · ${item.render_time_sec.toFixed(1)}s` : '';
-    metricsText.textContent = `${srcDims} → ${outDims}${sz ? ` (${sz})` : ''}${gain}${rTime} · ${item.model}`;
-    metricsBar.classList.remove('hidden');
-  }
-}
-
-function renderEnhanceFilmstrip() {
-  const strip = $('enhance-filmstrip');
-  if (!strip) return;
-  if (state.viewMode !== 'enhance') return;
-  const photos = state.history.filter((x) => x.media_type === 'image').slice(0, 14);
-  if (!photos.length) {
-    strip.classList.add('hidden');
-    strip.innerHTML = '';
-    return;
-  }
-  strip.classList.remove('hidden');
-  strip.innerHTML = `<span class="filmstrip-label">Recent Photos</span>` + photos.map((item) => {
-    const isActive = state.enhanceResultItem?.id === item.id || (!state.enhanceResultItem && state.enhanceSourcePath === item.output_path);
-    const shortTitle = (item.prompt || 'Photo').replace(/^["']/, '').slice(0, 18);
-    const sz = formatSizeMb(item);
-    const tag = item.mode === 'enhance' ? '✦ ' : '';
-    return `
-      <div class="thumb-btn ${isActive ? 'active' : ''}" role="button" tabindex="0" onclick="selectEnhanceHistory('${item.id}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();selectEnhanceHistory('${item.id}');}">
-        <img src="${thumbUrl(item.output_url, 240)}" loading="lazy" decoding="async" alt="Photo" />
-        <div class="thumb-meta">
-          <strong>${tag}${_escHtml(shortTitle)}…</strong>
-          <span>${item.width}×${item.height}${sz ? ` · ${sz}` : ''}</span>
-        </div>
-        <button type="button" class="thumb-delete-btn" title="Delete from disk" aria-label="Delete photo" onclick="deleteHistoryItem('${item.id}', event)">×</button>
-      </div>
-    `;
-  }).join('');
-}
-
-window.selectEnhanceHistory = (id) => {
-  const item = state.history.find((x) => x.id === id);
-  if (!item || item.media_type !== 'image') return;
-  if (item.mode === 'enhance' && item.source_url) {
-    renderEnhanceResult(item);
-    return;
-  }
-  const sz = formatSizeMb(item);
-  setEnhanceSource(
-    item.output_path,
-    item.output_url,
-    (item.output_path || '').split('/').pop() || 'studio_photo.png',
-    `${item.width}×${item.height}${sz ? ` · ${sz}` : ''}`,
-    item.width,
-    item.height,
-  );
-  renderEnhanceFilmstrip();
-};
-
-function sendImageToEnhance(item) {
-  if (!item || item.media_type !== 'image') return;
-  setViewMode('enhance');
-  if (item.mode === 'enhance' && item.source_url) {
-    renderEnhanceResult(item);
-    return;
-  }
-  const sz = formatSizeMb(item);
-  setEnhanceSource(
-    item.output_path,
-    item.output_url,
-    (item.output_path || '').split('/').pop() || 'studio_photo.png',
-    `${item.width}×${item.height}${sz ? ` · ${sz}` : ''}`,
-    item.width,
-    item.height,
-  );
-  renderEnhanceFilmstrip();
-}
-
-function initEvents() {
-  $('view-mode-simple').addEventListener('click', () => setViewMode('simple'));
-  $('view-mode-advanced').addEventListener('click', () => setViewMode('advanced'));
-  $('view-mode-enhance')?.addEventListener('click', () => setViewMode('enhance'));
-
-  document.querySelectorAll('.tab-btn').forEach((btn) => {
-    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
-  });
-
-  $('offline-lock-pill').addEventListener('click', async () => {
-    const next = !(state.status?.config?.offline_lock ?? true);
-    await api('/api/config', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ offline_lock: next }),
-    });
-    await refreshStatus();
-  });
-
-  $('auto-offload-pill').addEventListener('click', async () => {
-    const next = !(state.status?.config?.auto_offload_omlx ?? true);
-    await api('/api/config', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ auto_offload_omlx: next }),
-    });
-    await refreshStatus();
-  });
-
-  $('quant-switch').addEventListener('change', async (e) => {
-    const q = e.target.value;
-    await api('/api/config', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ltx_default_quant: q }),
-    });
-    $('vid-base-select').value = q === 'q4' ? 'dgrauet/ltx-2.3-mlx-q4' : 'dgrauet/ltx-2.3-mlx-q8';
-    refreshVideoSelectionMeta();
-    await refreshStatus();
-  });
-
-  $('panic-kill-btn').addEventListener('click', async () => {
-    const res = await api('/api/jobs/kill', { method: 'POST' });
-    appendLog(`Panic Flush executed. Killed=${res.killed}, RAM now ${res.ram_after_gb} GB used (${res.available_gb} GB free).`);
-    setSimpleProgress(false);
-    setEnhanceNotice('');
-    await refreshStatus();
-  });
-
-  $('topbar-stop-btn')?.addEventListener('click', async () => {
-    const res = await api('/api/jobs/kill', { method: 'POST' });
-    appendLog(`Job stopped from topbar. Killed=${res.killed}, RAM now ${res.ram_after_gb} GB used.`);
-    setSimpleProgress(false);
-    setEnhanceNotice('');
-    await refreshStatus();
-  });
-
-  // Simple view events & 4-edge docking
-  document.querySelectorAll('#dock-snap-group .snap-btn').forEach((btn) => {
-    btn.addEventListener('click', () => setDockPos(btn.dataset.pos));
-  });
-
-  const dockHandle = $('dock-drag-handle');
-  const dropGuide = $('drop-guide');
-  const simpleWs = $('simple-workspace');
-  if (dockHandle && dropGuide && simpleWs) {
-    let draggingDock = false;
-    let hoveredZone = null;
-    const cancelDrag = () => {
-      if (!draggingDock) return;
-      draggingDock = false;
-      hoveredZone = null;
-      dropGuide.classList.remove('active');
-      dropGuide.querySelectorAll('.drop-zone-box').forEach((z) => z.classList.remove('hot'));
-    };
-    dockHandle.addEventListener('pointerdown', (e) => {
-      draggingDock = true;
-      hoveredZone = state.dockPos;
-      dropGuide.classList.add('active');
-      dropGuide.querySelectorAll('.drop-zone-box').forEach((z) => {
-        z.classList.toggle('hot', z.dataset.zone === hoveredZone);
-      });
-      e.preventDefault();
-    });
-    window.addEventListener('pointermove', (e) => {
-      if (!draggingDock) return;
-      const r = simpleWs.getBoundingClientRect();
-      if (!r.width || !r.height) return;
-      const nx = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
-      const ny = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
-      const dists = { left: nx, right: 1 - nx, top: ny, bottom: 1 - ny };
-      hoveredZone = Object.entries(dists).sort((a, b) => a[1] - b[1])[0][0];
-      dropGuide.querySelectorAll('.drop-zone-box').forEach((z) => {
-        z.classList.toggle('hot', z.dataset.zone === hoveredZone);
-      });
-    });
-    window.addEventListener('pointerup', () => {
-      if (!draggingDock) return;
-      const targetZone = hoveredZone;
-      cancelDrag();
-      if (targetZone) setDockPos(targetZone);
-    });
-    window.addEventListener('pointercancel', cancelDrag);
-    window.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && draggingDock) cancelDrag();
     });
   }
 
-  document.querySelectorAll('#simple-media-group .chip-opt').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.media === state.simpleMedia);
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('#simple-media-group .chip-opt').forEach((b) => b.classList.remove('active'));
-      btn.classList.add('active');
-      state.simpleMedia = btn.dataset.media;
-      localStorage.setItem('studio_simple_media', state.simpleMedia);
-      populateSimpleModels();
-      populateSimplePresets();
-    });
-  });
+  function switchTab(name) {
+    if (!VALID_TABS.includes(name)) name = 'easy';
+    state.tab = name;
+    LS.set('studio_tab', name);
+    document.querySelectorAll('.nav-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
+    document.querySelectorAll('.view-pane').forEach((p) => p.classList.toggle('active', p.id === 'pane-' + name));
+    $('sys-popover').classList.add('hidden');
+    $('sys-toggle-btn').setAttribute('aria-expanded', 'false');
 
-  document.querySelectorAll('#simple-style-group .chip-opt').forEach((btn) => {
-    const isActive = btn.dataset.style === state.simpleStyle;
-    btn.classList.toggle('active', isActive && state.simpleStyle !== 'unfiltered');
-    btn.classList.toggle('active-unfiltered', isActive && state.simpleStyle === 'unfiltered');
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('#simple-style-group .chip-opt').forEach((b) => b.classList.remove('active', 'active-unfiltered'));
-      state.simpleStyle = btn.dataset.style;
-      btn.classList.add(state.simpleStyle === 'unfiltered' ? 'active-unfiltered' : 'active');
-      populateSimpleModels();
-    });
-  });
+    clearUnusedVideos(name);
 
-  document.querySelectorAll('#simple-quality-group .chip-opt').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('#simple-quality-group .chip-opt').forEach((b) => b.classList.remove('active'));
-      btn.classList.add('active');
-      state.simpleDraft = btn.dataset.quality === 'draft';
-      updateSimpleRoutingSummary();
-    });
-  });
+    if (name === 'easy') renderEasyAll();
+    else if (name === 'image') renderImageAll();
+    else if (name === 'video') renderVideoAll();
+    else if (name === 'enhance') renderEnhanceAll();
+    else if (name === 'models') renderModelsView();
+    else if (name === 'gallery') renderGalleryView();
+  }
 
-  const syncSimpleLengthUI = () => {
-    const secs = Math.min(15, Math.max(1, Math.round((state.simpleFrames - 1) / 24)));
-    state.simpleFrames = secs * 24 + 1;
-    const slider = $('simple-length-slider');
-    if (slider) slider.value = String(secs);
-    const valEl = $('simple-length-val');
-    if (valEl) {
-      valEl.textContent = secs > 8
-        ? `${secs}s (${state.simpleFrames}f · heavy)`
-        : `${secs}s (${state.simpleFrames}f)`;
-    }
-  };
-  syncSimpleLengthUI();
-  $('simple-length-slider')?.addEventListener('input', (e) => {
-    const secs = Math.min(15, Math.max(1, Number(e.target.value) || 2));
-    state.simpleFrames = secs * 24 + 1;
-    localStorage.setItem('studio_simple_frames', String(state.simpleFrames));
-    syncSimpleLengthUI();
-    updateSimpleRoutingSummary();
-  });
-
-  $('simple-enhance-chip').addEventListener('click', () => {
-    state.simpleEnhance = !state.simpleEnhance;
-    $('simple-enhance-chip').classList.toggle('on', state.simpleEnhance);
-    $('simple-enhance-chip').textContent = `✨ LLM Enhance: ${state.simpleEnhance ? 'ON' : 'OFF'}`;
-  });
-
-  $('simple-model-select').addEventListener('change', updateSimpleRoutingSummary);
-
-  $('simple-download-rec-btn').addEventListener('click', () => {
-    if (state.simpleRecDownloadId) window.triggerDownload(state.simpleRecDownloadId);
-  });
-
-  $('simple-attach-btn').addEventListener('click', () => $('simple-frame-file').click());
-  $('simple-frame-file').addEventListener('change', async () => {
-    const f = $('simple-frame-file').files?.[0];
-    if (!f) return;
+  /* ---------------- Upload Helper ---------------- */
+  async function uploadFile(file) {
+    if (!file) return null;
     const fd = new FormData();
-    fd.append('file', f);
-    const res = await api('/api/upload', { method: 'POST', body: fd });
-    setSimpleKeyframe(res.path, res.url);
-  });
+    fd.append('file', file);
+    const data = await api('/api/upload', { method: 'POST', body: fd });
+    toast(`Uploaded ${file.name || 'image'} (${data.width}×${data.height})`, 'ok');
+    return data;
+  }
 
-  $('simple-clear-frame-btn').addEventListener('click', () => {
-    state.simpleFramePath = '';
-    state.simpleFrameUrl = '';
-    updateSimpleRoutingSummary();
-  });
+  function wireDropzone(dropEl, inputEl, onUploaded) {
+    dropEl.addEventListener('click', () => inputEl.click());
+    dropEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); inputEl.click(); }
+    });
+    dropEl.addEventListener('dragover', (e) => { e.preventDefault(); dropEl.classList.add('dragover'); });
+    dropEl.addEventListener('dragleave', () => dropEl.classList.remove('dragover'));
+    dropEl.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      dropEl.classList.remove('dragover');
+      const f = e.dataTransfer?.files?.[0];
+      if (!f) return;
+      try {
+        const res = await uploadFile(f);
+        if (res) onUploaded(res);
+      } catch (err) {
+        toast(`Upload failed: ${err.message}`, 'danger');
+      }
+    });
+    inputEl.addEventListener('change', async () => {
+      const f = inputEl.files?.[0];
+      inputEl.value = '';
+      if (!f) return;
+      try {
+        const res = await uploadFile(f);
+        if (res) onUploaded(res);
+      } catch (err) {
+        toast(`Upload failed: ${err.message}`, 'danger');
+      }
+    });
+  }
 
-  $('simple-stop-btn').addEventListener('click', async () => {
-    await api('/api/jobs/kill', { method: 'POST' });
-    setSimpleProgress(false);
-    await refreshStatus();
-  });
+  /* ---------------- Progress & SSE Job Streaming ---------------- */
+  function setJobUi(running, label = '', pct = 0) {
+    $('topbar-stop-btn').classList.toggle('hidden', !running);
+    $('footer-dot').className = running ? 'sq-dot signal' : 'sq-dot ok';
+    $('logs-dot').className = running ? 'sq-dot signal' : 'sq-dot ok';
+    $('footer-status').textContent = running ? `RUNNING · ${label || 'Working...'}` : 'IDLE · Local MLX ready';
 
-  $('simple-upgrade-btn').addEventListener('click', () => {
-    if (state.simpleHeroItem) window.promoteItem(state.simpleHeroItem.id);
-  });
+    const sets = [
+      ['easy-prog-wrap', 'easy-prog-label', 'easy-prog-pct', 'easy-prog-fill', 'easy-go-btn', 'easy-stop-btn'],
+      ['img-prog-wrap', 'img-prog-label', 'img-prog-pct', 'img-prog-fill', 'img-gen-btn', 'img-stop-btn'],
+      ['vid-prog-wrap', 'vid-prog-label', 'vid-prog-pct', 'vid-prog-fill', 'vid-gen-btn', 'vid-stop-btn'],
+      ['enh-prog-wrap', 'enh-prog-label', 'enh-prog-pct', 'enh-prog-fill', 'enh-run-btn', 'enh-stop-btn']
+    ];
+    sets.forEach(([wrapId, lblId, pctId, fillId, runId, stopId]) => {
+      $(wrapId).classList.toggle('hidden', !running);
+      $(stopId).classList.toggle('hidden', !running);
+      $(runId).disabled = running;
+      if (running) {
+        $(lblId).textContent = label || 'Working...';
+        const p = Math.max(0, Math.min(100, Math.round(pct)));
+        $(pctId).textContent = `${p}%`;
+        $(fillId).style.width = `${p}%`;
+      } else {
+        $(pctId).textContent = '0%';
+        $(fillId).style.width = '0%';
+      }
+    });
 
-  $('simple-enhance-photo-btn')?.addEventListener('click', () => {
-    if (state.simpleHeroItem) sendImageToEnhance(state.simpleHeroItem);
-  });
-
-  $('simple-edit-btn')?.addEventListener('click', () => {
-    const item = state.simpleHeroItem;
-    if (!item || item.media_type !== 'image') return;
-    state.simpleMedia = 'image';
-    localStorage.setItem('studio_simple_media', 'image');
-    document.querySelectorAll('#simple-media-group .chip-opt').forEach((b) =>
-      b.classList.toggle('active', b.dataset.media === 'image')
-    );
-    state.simpleFramePath = item.output_path;
-    state.simpleFrameUrl = item.output_url;
-    populateSimpleModels();
-    populateSimplePresets();
-    if (item.prompt) $('simple-prompt').value = item.prompt;
-    $('simple-prompt').focus();
-  });
-
-  $('simple-qa-btn').addEventListener('click', () => {
-    if (state.simpleHeroItem) {
-      runQwenInspection(state.simpleHeroItem.output_path, state.simpleHeroItem.prompt, $('simple-qa-card'), $('simple-prompt'));
+    $('models-prog-bar').classList.toggle('hidden', !running || state.tab !== 'models');
+    if (running && state.tab === 'models') {
+      $('models-prog-label').textContent = label || 'Downloading...';
+      $('models-prog-pct').textContent = `${Math.round(pct)}%`;
+      $('models-prog-fill').style.width = `${Math.round(pct)}%`;
     }
-  });
+  }
 
-  $('simple-animate-btn').addEventListener('click', async () => {
-    if (!state.simpleHeroItem) return;
-    setSimpleKeyframe(state.simpleHeroItem.output_path, state.simpleHeroItem.output_url);
-    $('simple-animate-btn').disabled = true;
-    setSimpleProgress(true, 'Analyzing keyframe with local vision LLM…', 25);
+  function detachStream() {
+    if (state.activeSource) {
+      state.activeSource.close();
+      state.activeSource = null;
+    }
+  }
+
+  function attachJobStream(jobId, label, onDone) {
+    if (!jobId) return;
+    if (state.activeJobId === jobId && state.activeSource) return;
+    detachStream();
+    state.activeJobId = jobId;
+    state.activeJobLabel = label || 'Running job';
+    setJobUi(true, state.activeJobLabel, 2);
+    addLog(`JOB START [${jobId.slice(0, 8)}] ${state.activeJobLabel}`, 'signal');
+
+    const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
+    state.activeSource = es;
+
+    es.onmessage = async (ev) => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+      if (msg.type === 'progress') {
+        const pct = typeof msg.progress === 'number' ? msg.progress : (msg.percent || 0);
+        const base = msg.phase || msg.message || msg.stage || state.activeJobLabel;
+        const extras = [];
+        if (msg.rate && msg.rate !== '--') extras.push(String(msg.rate));
+        if (typeof msg.eta_sec === 'number' && msg.eta_sec > 0) extras.push(`ETA ${Math.round(msg.eta_sec)}s`);
+        const text = extras.length ? `${base} · ${extras.join(' · ')}` : base;
+        state.activeJobLabel = text;
+        setJobUi(true, text, pct);
+      } else if (msg.type === 'log') {
+        if (msg.line || msg.message) addLog(msg.line || msg.message);
+      } else if (msg.type === 'done') {
+        detachStream();
+        state.activeJobId = null;
+        setJobUi(false);
+        addLog(`JOB DONE [${jobId.slice(0, 8)}]`, 'signal');
+        await Promise.all([refreshStatus(), refreshModels(), refreshHistory()]);
+        if (typeof onDone === 'function') onDone(msg);
+        toast('Render complete.', 'ok');
+      } else if (msg.type === 'error' || msg.type === 'killed') {
+        detachStream();
+        state.activeJobId = null;
+        setJobUi(false);
+        const errText = msg.error || msg.message || (msg.type === 'killed' ? 'Render stopped.' : 'Job failed.');
+        addLog(`JOB ${msg.type.toUpperCase()}: ${errText}`, 'error');
+        toast(errText, 'danger', 5000);
+        refreshStatus();
+      }
+    };
+
+    es.onerror = () => {
+      // Keep quiet on transient EOF after completion
+      if (!state.activeJobId) {
+        detachStream();
+      }
+    };
+  }
+
+  async function killActiveJob() {
     try {
-      const res = await api('/api/qwen/i2v-motion', {
+      const res = await api('/api/jobs/kill', { method: 'POST' });
+      detachStream();
+      state.activeJobId = null;
+      setJobUi(false);
+      addLog(`KILLED active job · RAM ${res.ram_after_gb ?? '--'} GB used`, 'error');
+      toast(res.killed ? `Stopped render. RAM available: ${res.available_gb ?? '--'} GB.` : 'No active render running.', res.killed ? 'danger' : 'default');
+      refreshStatus();
+    } catch (err) {
+      toast(`Stop failed: ${err.message}`, 'danger');
+    }
+  }
+
+  /* ---------------- Data Refresh ---------------- */
+  let statusInFlight = false;
+  async function refreshStatus() {
+    if (statusInFlight) return;
+    statusInFlight = true;
+    try {
+      const d = await api('/api/status');
+      state.config = d.config || {};
+      state.machine = d.machine || {};
+      state.omlxOnline = !!d.omlx?.online;
+
+      const llmMem = d.omlx?.model_memory_gb;
+      $('topbar-llm-dot').className = state.omlxOnline ? 'sq-dot ok' : 'sq-dot danger';
+      $('topbar-llm-text').textContent = state.omlxOnline
+        ? `LLM ${llmMem != null ? llmMem.toFixed(1) + 'G' : 'ON'}`
+        : 'LLM OFF';
+
+      const used = d.memory?.used_gb ?? 0;
+      const total = d.memory?.total_gb ?? 0;
+      const pct = d.memory?.percent ?? 0;
+      $('topbar-ram-text').textContent = `RAM ${used.toFixed(1)}/${total.toFixed(0)}G`;
+      const fill = $('topbar-ram-fill');
+      fill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+      fill.classList.toggle('high', pct >= 85);
+
+      $('sys-machine-short').textContent = total ? `${total.toFixed(0)}GB ${state.machine.chip ? state.machine.chip.replace('Apple ', '') : ''}` : 'LOCAL';
+      $('sys-llm-model').textContent = d.omlx?.model_id || (state.omlxOnline ? 'Online' : 'Offline');
+      $('sys-offline-switch').classList.toggle('on', !!state.config.offline_lock);
+      $('sys-offload-switch').classList.toggle('on', !!state.config.auto_offload_omlx);
+
+      const q = state.config.ltx_default_quant || 'q8';
+      document.querySelectorAll('#sys-quant-seg button').forEach((b) => b.classList.toggle('active', b.dataset.quant === q));
+
+      $('hf-status-text').textContent = state.config.offline_lock ? 'Offline Lock is ON (disable in System)' : 'Ready to scan Hugging Face';
+
+      if (d.active_job && d.active_job.id) {
+        if (!state.activeSource || state.activeJobId !== d.active_job.id) {
+          attachJobStream(d.active_job.id, d.active_job.message || d.active_job.kind || 'Active job');
+        }
+      } else if (state.activeJobId && !state.activeSource) {
+        state.activeJobId = null;
+        setJobUi(false);
+      }
+    } catch {
+      $('topbar-llm-dot').className = 'sq-dot danger';
+      $('topbar-llm-text').textContent = 'OFFLINE';
+    } finally {
+      statusInFlight = false;
+    }
+  }
+
+  async function refreshModels() {
+    try {
+      const d = await api('/api/models');
+      state.models = Array.isArray(d.models) ? d.models : [];
+      populateImageSelects();
+      populateVideoSelects();
+      renderEasyAutoLine();
+      renderEnhanceSeedvr2Row();
+      if (state.tab === 'models') renderModelsView();
+    } catch (err) {
+      addLog(`Failed to load models: ${err.message}`, 'error');
+    }
+  }
+
+  async function refreshPresets() {
+    try {
+      const d = await api('/api/presets');
+      state.presets = {
+        image: Array.isArray(d.image) ? d.image : [],
+        video: Array.isArray(d.video) ? d.video : []
+      };
+      const imgSel = $('img-preset-select');
+      imgSel.innerHTML = state.presets.image.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join('') || '<option value="img_auto">Auto Director</option>';
+      const vidSel = $('vid-preset-select');
+      vidSel.innerHTML = state.presets.video.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join('') || '<option value="auto">Auto Director</option>';
+    } catch {}
+  }
+
+  async function refreshHistory() {
+    try {
+      const d = await api('/api/history');
+      state.history = Array.isArray(d.items) ? d.items : [];
+      if (state.tab === 'easy') renderEasyStageAndStrip();
+      if (state.tab === 'image') renderImageStageAndStrip();
+      if (state.tab === 'video') renderVideoStageAndStrip();
+      if (state.tab === 'enhance') renderEnhanceStrip();
+      if (state.tab === 'gallery') renderGalleryView();
+    } catch (err) {
+      addLog(`Failed to load history: ${err.message}`, 'error');
+    }
+  }
+
+  /* ---------------- Shared Stage Builders ---------------- */
+  function renderFilmstripHtml(items, activeId, kindLabelFn, attrName) {
+    if (!items.length) {
+      return '<div class="mono dim" style="font-size:11px; padding:0 8px;">No recent renders yet.</div>';
+    }
+    return items.slice(0, 24).map((item) => {
+      const active = item.id === activeId ? 'active' : '';
+      const isVid = item.media_type === 'video';
+      const url = thumbUrl(item.output_url, 240);
+      const meta = kindLabelFn(item);
+      return `
+        <button class="thumb-card ${active}" type="button" data-${attrName}="${escapeHtml(item.id)}">
+          <div class="thumb-art">
+            <img src="${escapeHtml(url)}" loading="lazy" alt="" />
+            ${isVid ? '<span class="thumb-kind">VID</span>' : ''}
+          </div>
+          <div class="thumb-info">
+            <div class="thumb-title">${escapeHtml(item.prompt || 'Untitled')}</div>
+            <div class="thumb-meta">${escapeHtml(meta)}</div>
+          </div>
+        </button>
+      `;
+    }).join('');
+  }
+
+  function renderQaBox(containerEl, qa, onApplyPrompt, onClose) {
+    if (!qa) { containerEl.classList.add('hidden'); containerEl.innerHTML = ''; return; }
+    containerEl.classList.remove('hidden');
+    const score = qa.score != null ? `Score ${qa.score}/10` : '';
+    const verdict = qa.recommend_promote_hq ? 'READY FOR HQ' : 'SUGGEST REFINE';
+    const cls = qa.recommend_promote_hq ? 'qa-box' : 'qa-box warn';
+    containerEl.innerHTML = `
+      <div class="${cls}">
+        <div class="qa-head">
+          <span>LLM Inspection · ${escapeHtml(verdict)} ${score ? '· ' + escapeHtml(score) : ''}</span>
+          <button class="btn btn-sm btn-ghost" type="button" data-qa-close>Close</button>
+        </div>
+        <div class="qa-text">${escapeHtml(qa.critique || qa.summary || qa.notes || JSON.stringify(qa))}</div>
+        ${qa.refined_prompt ? `<div class="flex-row"><button class="btn btn-sm btn-primary" type="button" data-qa-apply>Apply Refined Prompt</button></div>` : ''}
+      </div>
+    `;
+    containerEl.querySelector('[data-qa-close]')?.addEventListener('click', onClose);
+    containerEl.querySelector('[data-qa-apply]')?.addEventListener('click', () => onApplyPrompt(qa.refined_prompt));
+  }
+
+  async function deleteHistoryItem(id, onAfter) {
+    try {
+      await api(`/api/history/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      toast('Deleted from gallery.', 'danger');
+      await refreshHistory();
+      if (typeof onAfter === 'function') onAfter();
+    } catch (err) {
+      toast(`Delete failed: ${err.message}`, 'danger');
+    }
+  }
+
+  async function promoteToHQ(item) {
+    if (!item) return;
+    try {
+      const { job_id } = await api('/api/promote-hq', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          image_path: state.simpleHeroItem.output_path,
-          user_hint: $('simple-prompt').value.trim(),
-          sync_audio: true,
-        }),
+        body: JSON.stringify({ history_id: item.id, use_seedvr2: true })
       });
-      if (res.motion_prompt) $('simple-prompt').value = res.motion_prompt;
-    } finally {
-      $('simple-animate-btn').disabled = false;
-      setSimpleProgress(false);
-    }
-  });
-
-  $('simple-create-btn').addEventListener('click', async () => {
-    let prompt = $('simple-prompt').value.trim();
-    if (!prompt) return alert('Enter a description first.');
-    const modelId = $('simple-model-select').value;
-    if (!modelId) return alert('No downloaded model available for this mode yet. Click Download Recommended or switch to Advanced.');
-    const m = modelById(modelId);
-
-    $('simple-create-btn').disabled = true;
-    try {
-      if (state.simpleEnhance && state.status?.omlx?.online) {
-        setSimpleProgress(true, 'Enhancing prompt with local LLM…', 15);
-        const mt = state.simpleMedia === 'image' ? 'image' : (state.simpleFramePath ? 'i2v' : 'video');
-        const enh = await api('/api/enhance', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            raw_prompt: prompt,
-            media_type: mt,
-            sync_audio: !!m?.supports_audio,
-            preset_id: $('simple-preset-select').value || 'auto',
-          }),
-        });
-        if (enh.enhanced_prompt && !enh.fallback) {
-          if (state.undoSimplePrompt === null) state.undoSimplePrompt = prompt;
-          prompt = enh.enhanced_prompt;
-          $('simple-prompt').value = prompt;
-          $('simple-undo-btn').classList.remove('hidden');
+      attachJobStream(job_id, 'Rendering HQ version...', () => {
+        const newest = state.history[0];
+        if (newest) {
+          if (newest.media_type === 'video') state.vidSelectedId = newest.id;
+          else state.imgSelectedId = newest.id;
         }
+        if (state.tab === 'image') renderImageStageAndStrip();
+        if (state.tab === 'video') renderVideoStageAndStrip();
+        if (state.tab === 'easy') renderEasyStageAndStrip();
+      });
+    } catch (err) {
+      toast(`HQ promote failed: ${err.message}`, 'danger');
+    }
+  }
+
+  async function triggerDownloadModel(repoId) {
+    if (!repoId) return;
+    try {
+      const { job_id } = await api('/api/download', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repo_id: repoId })
+      });
+      attachJobStream(job_id, `Downloading ${repoId}...`, () => {
+        toast(`Downloaded ${repoId}`, 'ok');
+      });
+    } catch (err) {
+      toast(`Download failed: ${err.message}`, 'danger');
+    }
+  }
+
+  async function inspectItem(item, targetQaKey) {
+    if (!item) return;
+    toast('Running local LLM inspection...');
+    try {
+      const qa = await api('/api/qwen/inspect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ media_path: item.output_path, original_prompt: item.prompt || '' })
+      });
+      state[targetQaKey] = qa;
+      if (targetQaKey === 'imgQa') renderImageStageAndStrip();
+      else renderVideoStageAndStrip();
+      toast('Inspection complete.', 'ok');
+    } catch (err) {
+      toast(`Inspect failed: ${err.message}`, 'danger');
+    }
+  }
+
+  /* ---------------- VIEW 1: EASY ---------------- */
+  function setEasyMode(mode) {
+    if (!VALID_EASY.includes(mode)) mode = 'image';
+    state.easyMode = mode;
+    LS.set('studio_easy_mode', mode);
+    state.easyConfirmDelId = null;
+
+    document.querySelectorAll('#easy-mode-group .easy-mode-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.easyMode === mode);
+    });
+
+    const isI2V = mode === 'i2v';
+    $('easy-upload-section').classList.toggle('hidden', !isI2V);
+
+    if (mode === 'image') {
+      $('easy-prompt-label').textContent = 'What image do you want to make?';
+      $('easy-prompt').placeholder = 'Example: A cozy cabin in snowy mountains at sunset...';
+      $('easy-go-btn').textContent = 'Make Image';
+    } else if (mode === 'video') {
+      $('easy-prompt-label').textContent = 'What video do you want to make?';
+      $('easy-prompt').placeholder = 'Example: Ocean waves crashing softly on dark sand at dusk...';
+      $('easy-go-btn').textContent = 'Make Video';
+    } else {
+      $('easy-prompt-label').textContent = 'How should this photo move? (optional)';
+      $('easy-prompt').placeholder = 'Leave blank and we will animate it naturally...';
+      $('easy-go-btn').textContent = 'Make Video from Image';
+    }
+
+    renderEasyUploadState();
+    renderEasyAutoLine();
+    renderEasyStageAndStrip();
+  }
+
+  function renderEasyUploadState() {
+    const has = !!state.easyFramePath;
+    $('easy-dropzone').classList.toggle('hidden', has);
+    $('easy-source-card').classList.toggle('hidden', !has);
+    if (has) {
+      $('easy-source-img').src = state.easyFrameUrl || thumbUrl('/outputs/' + state.easyFramePath.split('/outputs/').pop(), 200);
+      $('easy-source-name').textContent = state.easyFrameName || 'photo.png';
+      $('easy-source-meta').textContent = state.easyFrameMeta || 'Ready';
+    }
+  }
+
+  function renderEasyAutoLine() {
+    const line = $('easy-auto-line');
+    const txt = $('easy-auto-text');
+    const badge = $('easy-auto-badge');
+    const actWrap = $('easy-auto-action-wrap');
+
+    const best = pickBestModel(state.easyMode);
+    line.className = 'easy-auto-line';
+    badge.classList.add('hidden');
+    actWrap.classList.add('hidden');
+    actWrap.innerHTML = '';
+
+    if (!best) {
+      line.classList.add('is-missing');
+      const rec = pickRecommendedUncached(state.easyMode);
+      txt.textContent = `No local model ready for ${state.easyMode === 'image' ? 'images' : 'video'}.`;
+      if (rec) {
+        actWrap.classList.remove('hidden');
+        actWrap.innerHTML = `<button class="btn btn-sm btn-primary btn-full" type="button" id="easy-dl-rec-btn">Download Recommended Model</button>`;
+        $('easy-dl-rec-btn').addEventListener('click', () => triggerDownloadModel(rec.repo_id));
+      }
+      return;
+    }
+
+    const sName = shortModelName(best.id);
+    if (best.unfiltered) {
+      line.classList.add('is-unfiltered');
+      txt.textContent = `Auto: ${sName}`;
+      badge.classList.remove('hidden');
+    } else {
+      txt.textContent = `Using ${sName} · No uncensored ${state.easyMode === 'image' ? 'image' : 'video'} model cached yet`;
+      actWrap.classList.remove('hidden');
+      actWrap.innerHTML = `<button class="btn-link" type="button" id="easy-get-unf-btn">Get Uncensored</button>`;
+      $('easy-get-unf-btn').addEventListener('click', () => {
+        state.modelsUnfilteredOnly = true;
+        state.modelsStatus = 'all';
+        $('models-unf-toggle').classList.add('btn-active-filter');
+        document.querySelectorAll('#models-status-seg button').forEach((b) => b.classList.toggle('active', b.dataset.status === 'all'));
+        $('models-cat-select').value = state.easyMode === 'image' ? 'unfiltered' : 'unfiltered_video';
+        switchTab('models');
+      });
+    }
+  }
+
+  function renderEasyStageAndStrip() {
+    const wantVideo = state.easyMode !== 'image';
+    const items = state.history.filter((h) => wantVideo ? h.media_type === 'video' : h.media_type === 'image');
+    if (!items.some((x) => x.id === state.easySelectedId)) {
+      state.easySelectedId = items[0]?.id || null;
+    }
+    const item = items.find((x) => x.id === state.easySelectedId) || null;
+    const frame = $('easy-stage-frame');
+    const acts = $('easy-stage-actions');
+
+    if (!item) {
+      frame.classList.add('is-empty');
+      frame.innerHTML = `<div class="stage-empty">${wantVideo ? 'No videos yet. Write what you want and click Make Video.' : 'No images yet. Write what you want and click Make Image.'}</div>`;
+      $('easy-stage-badge').textContent = 'READY';
+      $('easy-stage-meta').textContent = 'Best settings automatic';
+      acts.innerHTML = '';
+    } else {
+      frame.classList.remove('is-empty');
+      $('easy-stage-badge').textContent = wantVideo ? 'VIDEO' : 'IMAGE';
+      $('easy-stage-meta').textContent = `${item.width || '--'}×${item.height || '--'} · ${fmtTime(item.render_time_sec)}`;
+
+      if (wantVideo) {
+        frame.innerHTML = `<video src="${escapeHtml(item.output_url)}" controls preload="metadata" playsinline></video>`;
+        acts.innerHTML = `
+          <a class="btn btn-sm" href="${escapeHtml(item.output_url)}" download>Download</a>
+          <button class="btn btn-sm" type="button" id="easy-act-expand">Expand</button>
+          <button class="btn btn-sm ${state.easyConfirmDelId === item.id ? 'btn-danger-solid' : 'btn-danger'}" type="button" id="easy-act-del">${state.easyConfirmDelId === item.id ? 'Confirm?' : 'Delete'}</button>
+        `;
+      } else {
+        frame.innerHTML = `<img src="${escapeHtml(item.output_url)}" class="clickable" alt="${escapeHtml(item.prompt || '')}" />`;
+        frame.querySelector('img')?.addEventListener('click', () => openLightbox(items, item.id));
+        acts.innerHTML = `
+          <button class="btn btn-sm btn-primary" type="button" id="easy-act-animate">Animate This</button>
+          <button class="btn btn-sm" type="button" id="easy-act-enhance">Enhance</button>
+          <a class="btn btn-sm" href="${escapeHtml(item.output_url)}" download>Download</a>
+          <button class="btn btn-sm" type="button" id="easy-act-expand">Expand</button>
+          <button class="btn btn-sm ${state.easyConfirmDelId === item.id ? 'btn-danger-solid' : 'btn-danger'}" type="button" id="easy-act-del">${state.easyConfirmDelId === item.id ? 'Confirm?' : 'Delete'}</button>
+        `;
+        $('easy-act-animate')?.addEventListener('click', () => sendItemToEasyI2V(item));
+        $('easy-act-enhance')?.addEventListener('click', () => sendItemToEnhance(item));
       }
 
-      if (state.simpleMedia === 'image') {
+      $('easy-act-expand')?.addEventListener('click', () => openLightbox(items, item.id));
+      $('easy-act-del')?.addEventListener('click', () => {
+        if (state.easyConfirmDelId !== item.id) {
+          state.easyConfirmDelId = item.id;
+          renderEasyStageAndStrip();
+          setTimeout(() => {
+            if (state.easyConfirmDelId === item.id) { state.easyConfirmDelId = null; if (state.tab === 'easy') renderEasyStageAndStrip(); }
+          }, 3500);
+          return;
+        }
+        state.easyConfirmDelId = null;
+        deleteHistoryItem(item.id);
+      });
+    }
+
+    const strip = $('easy-strip');
+    strip.innerHTML = renderFilmstripHtml(
+      items,
+      state.easySelectedId,
+      (x) => `${x.width || '--'}×${x.height || '--'}`,
+      'easy-pick'
+    );
+    strip.querySelectorAll('[data-easy-pick]').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.easySelectedId = b.dataset.easyPick;
+        state.easyConfirmDelId = null;
+        renderEasyStageAndStrip();
+      });
+    });
+  }
+
+  function renderEasyAll() {
+    setEasyMode(state.easyMode);
+  }
+
+  function sendItemToEasyI2V(item) {
+    state.easyFramePath = item.output_path;
+    state.easyFrameUrl = thumbUrl(item.output_url, 240);
+    state.easyFrameName = item.output_path.split('/').pop();
+    state.easyFrameMeta = `${item.width || '--'}×${item.height || '--'}`;
+    setEasyMode('i2v');
+    switchTab('easy');
+    toast('Loaded image for animation.', 'ok');
+  }
+
+  async function runEasyGenerate() {
+    if (state.activeJobId) {
+      toast('A render is already running. Stop it first.', 'danger');
+      return;
+    }
+    const mode = state.easyMode;
+    const best = pickBestModel(mode);
+    if (!best) {
+      toast('No model is downloaded for this mode yet.', 'danger');
+      return;
+    }
+    let prompt = $('easy-prompt').value.trim();
+
+    if (mode === 'i2v' && !state.easyFramePath) {
+      toast('Choose a photo first.', 'danger');
+      return;
+    }
+    if (mode !== 'i2v' && !prompt) {
+      toast('Type what you want to make first.', 'danger');
+      $('easy-prompt').focus();
+      return;
+    }
+
+    $('easy-go-btn').disabled = true;
+    try {
+      if (mode === 'image') {
+        if (state.omlxOnline) {
+          try {
+            const e = await api('/api/enhance', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ raw_prompt: prompt, media_type: 'image', sync_audio: false, preset_id: 'img_auto' })
+            });
+            if (e.enhanced_prompt) prompt = e.enhanced_prompt;
+          } catch {}
+        }
         const { job_id } = await api('/api/generate/image', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            prompt,
-            model: modelId,
-            draft_preview: state.simpleDraft,
-            input_image: state.simpleFramePath,
-          }),
+          body: JSON.stringify({ prompt, model: best.id, draft_preview: false, input_image: '' })
         });
-        attachJobStream(job_id);
-      } else {
+        attachJobStream(job_id, `Making image (${shortModelName(best.id)})...`, () => {
+          const newest = state.history.find((h) => h.media_type === 'image');
+          if (newest) state.easySelectedId = newest.id;
+          renderEasyStageAndStrip();
+        });
+      } else if (mode === 'video') {
+        if (state.omlxOnline) {
+          try {
+            const e = await api('/api/enhance', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ raw_prompt: prompt, media_type: 'video', sync_audio: !!best.supports_audio, preset_id: 'auto' })
+            });
+            if (e.enhanced_prompt) prompt = e.enhanced_prompt;
+          } catch {}
+        }
         const { job_id } = await api('/api/generate/video', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            prompt,
-            model: modelId,
-            frames: state.simpleFrames,
-            sync_audio: !!m?.supports_audio,
-            draft_preview: state.simpleDraft,
-            image_path: state.simpleFramePath,
-          }),
+          body: JSON.stringify({ prompt, model: best.id, frames: 97, sync_audio: !!best.supports_audio, draft_preview: false, image_path: '' })
         });
-        attachJobStream(job_id);
+        attachJobStream(job_id, `Making video (${shortModelName(best.id)})...`, () => {
+          const newest = state.history.find((h) => h.media_type === 'video');
+          if (newest) state.easySelectedId = newest.id;
+          renderEasyStageAndStrip();
+        });
+      } else {
+        if (!prompt) {
+          if (state.omlxOnline) {
+            try {
+              const m = await api('/api/qwen/i2v-motion', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ image_path: state.easyFramePath, user_hint: '', sync_audio: !!best.supports_audio })
+              });
+              prompt = m.motion_prompt || m.prompt || '';
+            } catch {}
+          }
+          if (!prompt) prompt = 'Subtle natural cinematic motion with gentle camera drift';
+        } else if (state.omlxOnline) {
+          try {
+            const e = await api('/api/enhance', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ raw_prompt: prompt, media_type: 'i2v', sync_audio: !!best.supports_audio, preset_id: 'auto' })
+            });
+            if (e.enhanced_prompt) prompt = e.enhanced_prompt;
+          } catch {}
+        }
+        const { job_id } = await api('/api/generate/video', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt, model: best.id, frames: 97, sync_audio: !!best.supports_audio, draft_preview: false, image_path: state.easyFramePath })
+        });
+        attachJobStream(job_id, `Animating photo (${shortModelName(best.id)})...`, () => {
+          const newest = state.history.find((h) => h.media_type === 'video');
+          if (newest) state.easySelectedId = newest.id;
+          renderEasyStageAndStrip();
+        });
       }
     } catch (err) {
-      const hasActive = isJobActive() || /another job is currently active/i.test(err.message);
-      if (!hasActive) setSimpleProgress(false);
-      alert(err.message);
-    } finally {
-      $('simple-create-btn').disabled = false;
+      $('easy-go-btn').disabled = false;
+      toast(`Failed to start: ${err.message}`, 'danger');
     }
-  });
+  }
 
-  // Advanced view events
-  $('img-base-select').addEventListener('change', refreshImageSelectionMeta);
-  $('img-unfiltered-select').addEventListener('change', refreshImageSelectionMeta);
-  $('img-lora-select').addEventListener('change', refreshImageSelectionMeta);
-  $('img-lora-scale').addEventListener('input', (e) => {
-    $('img-lora-scale-val').textContent = Number(e.target.value).toFixed(2);
-  });
+  /* ---------------- VIEW 2: IMAGE ---------------- */
+  function populateImageSelects() {
+    const sel = $('img-model-select');
+    const prev = sel.value;
+    const checkpoints = sortModelsForSelect(
+      state.models.filter((m) => m.role === 'checkpoint' && (m.supports_t2i || m.category === 'image' || m.category === 'unfiltered')),
+      false
+    );
+    sel.innerHTML = checkpoints.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(formatModelOptionLabel(m))}</option>`).join('');
+    if (prev && checkpoints.some((m) => m.id === prev)) sel.value = prev;
+    else if (checkpoints.length) sel.value = checkpoints[0].id;
 
-  $('vid-base-select').addEventListener('change', refreshVideoSelectionMeta);
-  $('vid-unfiltered-select').addEventListener('change', refreshVideoSelectionMeta);
-  $('vid-lora-select').addEventListener('change', refreshVideoSelectionMeta);
-  $('vid-lora-scale').addEventListener('input', (e) => {
-    $('vid-lora-scale-val').textContent = Number(e.target.value).toFixed(2);
-  });
+    const loras = sortModelsForSelect(
+      state.models.filter((m) => m.role === 'lora' && (m.category === 'lora' && !/wan|ltx/i.test(m.family || ''))),
+      false
+    );
+    const lSel = $('img-lora-select');
+    const lPrev = lSel.value;
+    lSel.innerHTML = '<option value="">None</option>' + loras.map((l) => `<option value="${escapeHtml(l.id)}">${escapeHtml(formatModelOptionLabel(l))}</option>`).join('');
+    if (lPrev && loras.some((l) => l.id === lPrev)) lSel.value = lPrev;
 
-  document.querySelectorAll('#img-mode-toggle .toggle-opt').forEach((b) => {
-    b.addEventListener('click', () => {
-      document.querySelectorAll('#img-mode-toggle .toggle-opt').forEach((x) => x.classList.remove('active'));
-      b.classList.add('active');
-      state.imgDraft = b.dataset.draft === 'true';
+    syncImageModelMeta();
+  }
+
+  function syncImageModelMeta() {
+    const m = modelById($('img-model-select').value);
+    const tag = $('img-model-tag');
+    const dlRow = $('img-dl-row');
+    if (!m) { tag.textContent = '--'; dlRow.classList.add('hidden'); return; }
+
+    const parts = [];
+    if (m.unfiltered) parts.push('UNFILTERED');
+    parts.push(m.downloaded ? (m.disk_size_human || 'CACHED') : 'NOT CACHED');
+    if (m.hw_fit === 'recommended') parts.push('FIT');
+    tag.textContent = parts.join(' · ');
+    tag.className = 'tag ' + (m.downloaded ? (m.unfiltered ? 'ok' : 'strong') : 'signal');
+    dlRow.classList.toggle('hidden', !!m.downloaded);
+
+    const defSteps = state.imgQuality === 'draft' ? (m.default_steps_draft || 4) : (m.default_steps_hq || 9);
+    $('img-steps').value = String(defSteps);
+    $('img-steps-val').textContent = String(defSteps);
+    syncRangeFill($('img-steps'));
+  }
+
+  function applyLevelToggle(group, isPro) {
+    const segId = group === 'image' ? 'img-level-seg' : 'vid-level-seg';
+    document.querySelectorAll(`#${segId} button`).forEach((b) => {
+      b.classList.toggle('active', (b.dataset.level === 'pro') === isPro);
     });
-  });
-
-  document.querySelectorAll('#vid-mode-toggle .toggle-opt').forEach((b) => {
-    b.addEventListener('click', () => {
-      document.querySelectorAll('#vid-mode-toggle .toggle-opt').forEach((x) => x.classList.remove('active'));
-      b.classList.add('active');
-      state.vidDraft = b.dataset.draft === 'true';
-    });
-  });
-
-  for (const [btnId, drawerId] of [
-    ['toggle-custom-img', 'custom-drawer-img'],
-    ['toggle-custom-vid', 'custom-drawer-vid'],
-    ['toggle-custom-mgr', 'custom-drawer-mgr'],
-  ]) {
-    $(btnId).addEventListener('click', () => {
-      const d = $(drawerId);
-      if (d.classList.contains('hidden')) {
-        renderCustomDrawer(d);
-        d.classList.remove('hidden');
-      } else {
-        d.classList.add('hidden');
-      }
+    document.querySelectorAll(`.acc[data-acc-group="${group}"]`).forEach((acc) => {
+      acc.classList.toggle('open', isPro);
     });
   }
 
-  document.querySelectorAll('.preset-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('.preset-btn').forEach((b) => b.classList.remove('active'));
-      btn.classList.add('active');
-      state.scanPreset = btn.dataset.preset;
-      $('hf-scan-query').value = '';
-      runHfDiscovery(state.scanPreset, '');
-    });
-  });
-
-  $('hf-scan-btn').addEventListener('click', () => {
-    runHfDiscovery(state.scanPreset, $('hf-scan-query').value.trim());
-  });
-
-  $('simple-rewrite-btn').addEventListener('click', () => runPresetRewrite('simple'));
-  $('simple-undo-btn').addEventListener('click', () => undoPromptRewrite('simple'));
-
-  $('img-enhance-btn').addEventListener('click', () => runPresetRewrite('img'));
-  $('img-undo-btn').addEventListener('click', () => undoPromptRewrite('img'));
-
-  $('vid-enhance-btn').addEventListener('click', () => runPresetRewrite('vid'));
-  $('vid-undo-btn').addEventListener('click', () => undoPromptRewrite('vid'));
-
-  $('vid-qwen-motion-btn').addEventListener('click', async () => {
-    if (!state.vidI2VPath) return;
-    $('vid-qwen-motion-btn').disabled = true;
-    try {
-      const res = await api('/api/qwen/i2v-motion', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          image_path: state.vidI2VPath,
-          user_hint: $('vid-prompt').value.trim(),
-          sync_audio: $('vid-sync-audio').checked,
-        }),
-      });
-      $('vid-prompt').value = res.motion_prompt || $('vid-prompt').value;
-      appendLog(`Local vision LLM generated I2V motion prompt (${res.model_id || 'fallback'})`);
-    } finally {
-      $('vid-qwen-motion-btn').disabled = false;
+  function renderImageStageAndStrip() {
+    const items = state.history.filter((h) => h.media_type === 'image');
+    if (!items.some((x) => x.id === state.imgSelectedId)) {
+      state.imgSelectedId = items[0]?.id || null;
     }
-  });
+    const item = items.find((x) => x.id === state.imgSelectedId) || null;
+    const frame = $('img-stage-frame');
+    const acts = $('img-stage-actions');
 
-  setupDropzone($('img-i2i-drop'), $('img-i2i-file'), (res) => {
-    state.imgI2IPath = res.path;
-    $('img-i2i-drop').classList.add('has-image');
-    $('img-i2i-drop').innerHTML = `<img src="${res.url}" alt="Reference" /><div class="mono" style="font-size:11px;">${res.filename}</div>`;
-    $('img-i2i-clear').classList.remove('hidden');
-  });
+    if (!item) {
+      frame.classList.add('is-empty');
+      frame.innerHTML = '<div class="stage-empty">Generate an image or pick one from Recent below.</div>';
+      $('img-stage-badge').textContent = 'IMAGE';
+      $('img-stage-meta').textContent = 'Ready';
+      acts.innerHTML = '';
+    } else {
+      frame.classList.remove('is-empty');
+      $('img-stage-badge').textContent = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width || '--'}×${item.height || '--'}`;
+      $('img-stage-meta').textContent = `${shortModelName(item.model)} · Seed ${item.seed ?? '--'} · ${fmtTime(item.render_time_sec)}`;
+      frame.innerHTML = `<img src="${escapeHtml(item.output_url)}" class="clickable" alt="${escapeHtml(item.prompt || '')}" />`;
+      frame.querySelector('img')?.addEventListener('click', () => openLightbox(items, item.id));
 
-  $('img-i2i-clear').addEventListener('click', () => {
-    state.imgI2IPath = '';
-    $('img-i2i-drop').classList.remove('has-image');
-    $('img-i2i-drop').textContent = 'Drop image here or click to attach (optional I2I)';
-    $('img-i2i-clear').classList.add('hidden');
-  });
+      acts.innerHTML = `
+        ${item.draft_preview ? '<button class="btn btn-sm btn-primary" type="button" id="img-act-hq">Render HQ</button>' : ''}
+        <button class="btn btn-sm" type="button" id="img-act-enh">Enhance</button>
+        <button class="btn btn-sm" type="button" id="img-act-anim">Animate</button>
+        <button class="btn btn-sm" type="button" id="img-act-inspect">Inspect</button>
+        <button class="btn btn-sm" type="button" id="img-act-expand">Expand</button>
+        <a class="btn btn-sm" href="${escapeHtml(item.output_url)}" download>Download</a>
+      `;
+      $('img-act-hq')?.addEventListener('click', () => promoteToHQ(item));
+      $('img-act-enh')?.addEventListener('click', () => sendItemToEnhance(item));
+      $('img-act-anim')?.addEventListener('click', () => sendItemToVideoI2V(item));
+      $('img-act-inspect')?.addEventListener('click', () => inspectItem(item, 'imgQa'));
+      $('img-act-expand')?.addEventListener('click', () => openLightbox(items, item.id));
+    }
 
-  setupDropzone($('vid-i2v-drop'), $('vid-i2i-file'), (res) => {
-    setVideoKeyframe(res.path, res.url);
-  });
+    renderQaBox(
+      $('img-qa-wrap'),
+      state.imgQa,
+      (rp) => { $('img-prompt').value = rp; state.imgQa = null; renderImageStageAndStrip(); toast('Refined prompt applied.', 'ok'); },
+      () => { state.imgQa = null; renderImageStageAndStrip(); }
+    );
 
-  $('vid-i2v-clear').addEventListener('click', () => {
-    state.vidI2VPath = '';
-    state.vidI2VUrl = '';
-    $('vid-i2v-drop').classList.remove('has-image');
-    $('vid-i2v-drop').textContent = 'Drop start keyframe image for I2V, click to upload, or use "Send to I2V" from Image Studio';
-    $('vid-i2v-controls').classList.add('hidden');
-  });
+    const strip = $('img-strip');
+    strip.innerHTML = renderFilmstripHtml(
+      items,
+      state.imgSelectedId,
+      (x) => `${x.width || '--'}×${x.height || '--'} · ${x.draft_preview ? 'DRAFT' : 'HQ'}`,
+      'img-pick'
+    );
+    strip.querySelectorAll('[data-img-pick]').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.imgSelectedId = b.dataset.imgPick;
+        state.imgQa = null;
+        renderImageStageAndStrip();
+      });
+    });
+  }
 
-  $('img-generate-btn').addEventListener('click', async () => {
+  function renderImageAll() {
+    applyLevelToggle('image', state.imgPro);
+    syncImageModelMeta();
+    renderImageStageAndStrip();
+  }
+
+  async function runImageGenerate() {
+    if (state.activeJobId) { toast('A render is already running.', 'danger'); return; }
     const prompt = $('img-prompt').value.trim();
-    if (!prompt) return alert('Enter a prompt first.');
-    const activeModel = activeImageModelEntry()?.id || $('img-base-select').value;
+    if (!prompt) { toast('Enter a prompt first.', 'danger'); $('img-prompt').focus(); return; }
+    const modelId = $('img-model-select').value;
+    const m = modelById(modelId);
+    if (!m || !m.downloaded) { toast('Download this model first.', 'danger'); return; }
+
+    const rawSeed = parseInt($('img-seed').value, 10);
+    const seed = Number.isFinite(rawSeed) && rawSeed >= 0 ? rawSeed : -1;
+    const steps = parseInt($('img-steps').value, 10) || 4;
+    const lora = $('img-lora-select').value || '';
+    const loraScale = parseFloat($('img-lora-scale').value) || 0.7;
+    const imageStrength = parseFloat($('img-strength').value) || 0.75;
+    const guidanceRaw = parseFloat($('img-guidance').value);
+    const guidance = Number.isFinite(guidanceRaw) && guidanceRaw > 0 ? guidanceRaw : 0;
+
     try {
       const { job_id } = await api('/api/generate/image', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           prompt,
-          model: activeModel,
-          lora: $('img-lora-select').value,
-          lora_scale: Number($('img-lora-scale').value),
-          draft_preview: state.imgDraft,
-          steps: Number($('img-steps').value),
-          seed: Number($('img-seed').value),
-          input_image: state.imgI2IPath,
-        }),
+          model: modelId,
+          lora,
+          lora_scale: loraScale,
+          draft_preview: state.imgQuality === 'draft',
+          steps,
+          seed,
+          input_image: state.imgI2IPath || '',
+          image_strength: imageStrength,
+          guidance
+        })
       });
-      attachJobStream(job_id, renderImageResult);
+      attachJobStream(job_id, `Generating image (${shortModelName(modelId)})...`, () => {
+        const newest = state.history.find((h) => h.media_type === 'image');
+        if (newest) state.imgSelectedId = newest.id;
+        renderImageStageAndStrip();
+      });
     } catch (err) {
-      alert(err.message);
+      toast(`Image render failed: ${err.message}`, 'danger');
     }
-  });
+  }
 
-  $('vid-generate-btn').addEventListener('click', async () => {
+  /* ---------------- VIEW 3: VIDEO ---------------- */
+  function populateVideoSelects() {
+    const sel = $('vid-model-select');
+    const prev = sel.value;
+    const checkpoints = sortModelsForSelect(
+      state.models.filter((m) => m.role === 'checkpoint' && (m.supports_t2v || m.supports_i2v)),
+      true
+    );
+    sel.innerHTML = checkpoints.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(formatModelOptionLabel(m))}</option>`).join('');
+    if (prev && checkpoints.some((m) => m.id === prev)) sel.value = prev;
+    else if (checkpoints.length) sel.value = checkpoints[0].id;
+
+    const loras = sortModelsForSelect(
+      state.models.filter((m) => m.role === 'lora' && /wan|ltx|minimax/i.test((m.family || '') + ' ' + (m.name || ''))),
+      true
+    );
+    const lSel = $('vid-lora-select');
+    const lPrev = lSel.value;
+    lSel.innerHTML = '<option value="">None</option>' + loras.map((l) => `<option value="${escapeHtml(l.id)}">${escapeHtml(formatModelOptionLabel(l))}</option>`).join('');
+    if (lPrev && loras.some((l) => l.id === lPrev)) lSel.value = lPrev;
+
+    syncVideoModelMeta();
+  }
+
+  function syncVideoModelMeta() {
+    const m = modelById($('vid-model-select').value);
+    const tag = $('vid-model-tag');
+    const dlRow = $('vid-dl-row');
+    const audioRow = $('vid-audio-row');
+
+    if (!m) { tag.textContent = '--'; dlRow.classList.add('hidden'); return; }
+    const parts = [];
+    if (m.unfiltered) parts.push('UNFILTERED');
+    if (m.supports_audio) parts.push('AUDIO');
+    parts.push(m.downloaded ? (m.disk_size_human || 'CACHED') : 'NOT CACHED');
+    tag.textContent = parts.join(' · ');
+    tag.className = 'tag ' + (m.downloaded ? (m.unfiltered ? 'ok' : 'strong') : 'signal');
+    dlRow.classList.toggle('hidden', !!m.downloaded);
+
+    const canAudio = !!m.supports_audio;
+    audioRow.classList.toggle('disabled', !canAudio);
+    state.vidAudio = canAudio ? state.vidAudio : false;
+    if (canAudio && audioRow.dataset.userOff !== '1') state.vidAudio = true;
+    renderVidAudioCheckbox();
+  }
+
+  function renderVidAudioCheckbox() {
+    const box = $('vid-audio-box');
+    box.classList.toggle('checked', state.vidAudio);
+    $('vid-audio-row').setAttribute('aria-checked', String(state.vidAudio));
+    box.innerHTML = state.vidAudio ? '<svg class="ico ico-sm" viewBox="0 0 12 12"><path d="M2 6l3 3 5-6" stroke-width="1.8"/></svg>' : '';
+  }
+
+  function sendItemToVideoI2V(item) {
+    state.vidI2VPath = item.output_path;
+    $('vid-i2v-drop').classList.add('hidden');
+    $('vid-i2v-card').classList.remove('hidden');
+    $('vid-i2v-thumb').src = thumbUrl(item.output_url, 200);
+    $('vid-i2v-name').textContent = item.output_path.split('/').pop();
+    $('vid-i2v-meta').textContent = `${item.width || '--'}×${item.height || '--'}`;
+    state.vidPro = true;
+    LS.set('studio_vid_pro', '1');
+    switchTab('video');
+    toast('Loaded image as Video I2V keyframe.', 'ok');
+  }
+
+  function renderVideoStageAndStrip() {
+    const items = state.history.filter((h) => h.media_type === 'video');
+    if (!items.some((x) => x.id === state.vidSelectedId)) {
+      state.vidSelectedId = items[0]?.id || null;
+    }
+    const item = items.find((x) => x.id === state.vidSelectedId) || null;
+    const frame = $('vid-stage-frame');
+    const acts = $('vid-stage-actions');
+
+    if (!item) {
+      frame.classList.add('is-empty');
+      frame.innerHTML = '<div class="stage-empty">Generate a video or pick one from Recent below.</div>';
+      $('vid-stage-badge').textContent = 'VIDEO';
+      $('vid-stage-meta').textContent = 'Ready';
+      acts.innerHTML = '';
+    } else {
+      frame.classList.remove('is-empty');
+      const dur = item.frames ? `${((item.frames - 1) / (item.fps || 24)).toFixed(1)}s` : '';
+      $('vid-stage-badge').textContent = `${item.draft_preview ? 'DRAFT' : 'HQ'} · ${item.width || '--'}×${item.height || '--'}`;
+      $('vid-stage-meta').textContent = `${shortModelName(item.model)}${dur ? ' · ' + dur : ''} · ${fmtTime(item.render_time_sec)}`;
+      frame.innerHTML = `<video src="${escapeHtml(item.output_url)}" controls preload="metadata" playsinline></video>`;
+
+      acts.innerHTML = `
+        ${item.draft_preview ? '<button class="btn btn-sm btn-primary" type="button" id="vid-act-hq">Render HQ</button>' : ''}
+        <button class="btn btn-sm" type="button" id="vid-act-inspect">Inspect</button>
+        <button class="btn btn-sm" type="button" id="vid-act-expand">Expand</button>
+        <a class="btn btn-sm" href="${escapeHtml(item.output_url)}" download>Download</a>
+      `;
+      $('vid-act-hq')?.addEventListener('click', () => promoteToHQ(item));
+      $('vid-act-inspect')?.addEventListener('click', () => inspectItem(item, 'vidQa'));
+      $('vid-act-expand')?.addEventListener('click', () => openLightbox(items, item.id));
+    }
+
+    renderQaBox(
+      $('vid-qa-wrap'),
+      state.vidQa,
+      (rp) => { $('vid-prompt').value = rp; state.vidQa = null; renderVideoStageAndStrip(); toast('Refined motion prompt applied.', 'ok'); },
+      () => { state.vidQa = null; renderVideoStageAndStrip(); }
+    );
+
+    const strip = $('vid-strip');
+    strip.innerHTML = renderFilmstripHtml(
+      items,
+      state.vidSelectedId,
+      (x) => `${x.width || '--'}×${x.height || '--'} · ${x.draft_preview ? 'DRAFT' : 'HQ'}`,
+      'vid-pick'
+    );
+    strip.querySelectorAll('[data-vid-pick]').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.vidSelectedId = b.dataset.vidPick;
+        state.vidQa = null;
+        renderVideoStageAndStrip();
+      });
+    });
+  }
+
+  function renderVideoAll() {
+    applyLevelToggle('video', state.vidPro);
+    syncVideoModelMeta();
+    renderVideoStageAndStrip();
+  }
+
+  async function runVideoGenerate() {
+    if (state.activeJobId) { toast('A render is already running.', 'danger'); return; }
     const prompt = $('vid-prompt').value.trim();
-    if (!prompt) return alert('Enter a video or motion prompt first.');
-    const activeModel = activeVideoModelEntry()?.id || $('vid-base-select').value;
+    if (!prompt) { toast('Enter a video or motion prompt first.', 'danger'); $('vid-prompt').focus(); return; }
+    const modelId = $('vid-model-select').value;
+    const m = modelById(modelId);
+    if (!m || !m.downloaded) { toast('Download this model first.', 'danger'); return; }
+
+    const rawSeed = parseInt($('vid-seed').value, 10);
+    const seed = Number.isFinite(rawSeed) && rawSeed >= 0 ? rawSeed : -1;
+    const frames = parseInt($('vid-frames').value, 10) || 97;
+    const strength = parseFloat($('vid-strength').value) || 0.75;
+    const lora = $('vid-lora-select').value || '';
+    const loraScale = parseFloat($('vid-lora-scale').value) || 0.8;
+
     try {
       const { job_id } = await api('/api/generate/video', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           prompt,
-          model: activeModel,
-          lora: $('vid-lora-select').value,
-          lora_scale: Number($('vid-lora-scale').value),
-          sync_audio: $('vid-sync-audio').checked,
-          draft_preview: state.vidDraft,
-          frames: Number($('vid-frames').value),
-          strength: Number($('vid-strength').value),
-          seed: Number($('vid-seed').value),
-          image_path: state.vidI2VPath,
-        }),
+          model: modelId,
+          lora,
+          lora_scale: loraScale,
+          sync_audio: !!state.vidAudio && !!m.supports_audio,
+          draft_preview: state.vidQuality === 'draft',
+          frames,
+          strength,
+          seed,
+          image_path: state.vidI2VPath || ''
+        })
       });
-      attachJobStream(job_id, renderVideoResult);
+      attachJobStream(job_id, `Generating video (${shortModelName(modelId)})...`, () => {
+        const newest = state.history.find((h) => h.media_type === 'video');
+        if (newest) state.vidSelectedId = newest.id;
+        renderVideoStageAndStrip();
+      });
     } catch (err) {
-      alert(err.message);
+      toast(`Video render failed: ${err.message}`, 'danger');
     }
-  });
+  }
 
-  $('img-promote-btn').addEventListener('click', () => {
-    if (state.lastImgItem) window.promoteItem(state.lastImgItem.id);
-  });
+  async function rewritePrompt(target) {
+    const isImg = target === 'image';
+    const ta = $(isImg ? 'img-prompt' : 'vid-prompt');
+    const raw = ta.value.trim();
+    if (!raw) { toast('Enter a short prompt first.', 'danger'); ta.focus(); return; }
 
-  $('img-edit-btn')?.addEventListener('click', () => {
-    const item = state.lastImgItem;
-    if (!item) return;
-    state.imgI2IPath = item.output_path;
-    const fname = (item.output_path || '').split('/').pop() || 'Reference image';
-    $('img-i2i-drop').classList.add('has-image');
-    $('img-i2i-drop').innerHTML = `<img src="${item.output_url}" alt="Reference" /><div class="mono" style="font-size:11px;">${fname}</div>`;
-    $('img-i2i-clear').classList.remove('hidden');
-    if (item.prompt) $('img-prompt').value = item.prompt;
-    $('img-prompt').focus();
-  });
-  $('vid-promote-btn').addEventListener('click', () => {
-    if (state.lastVidItem) window.promoteItem(state.lastVidItem.id);
-  });
-  $('img-send-i2v-btn').addEventListener('click', () => {
-    if (state.lastImgItem) {
-      setVideoKeyframe(state.lastImgItem.output_path, state.lastImgItem.output_url);
-      switchTab('video');
-    }
-  });
-  $('img-inspect-btn').addEventListener('click', () => {
-    if (state.lastImgItem) runQwenInspection(state.lastImgItem.output_path, state.lastImgItem.prompt, $('img-qwen-box'), $('img-prompt'));
-  });
-  $('vid-inspect-btn').addEventListener('click', () => {
-    if (state.lastVidItem) runQwenInspection(state.lastVidItem.output_path, state.lastVidItem.prompt, $('vid-qwen-box'), $('vid-prompt'));
-  });
+    const presetId = $(isImg ? 'img-preset-select' : 'vid-preset-select').value || (isImg ? 'img_auto' : 'auto');
+    const mediaType = isImg ? 'image' : (state.vidI2VPath ? 'i2v' : 'video');
+    const syncAudio = !isImg && !!state.vidAudio;
 
-  $('model-filter-cat').addEventListener('change', renderModelsGrid);
-  $('refresh-models-btn').addEventListener('click', refreshModels);
-  $('refresh-gallery-btn').addEventListener('click', refreshHistory);
-
-  // Lightbox controls
-  $('lb-close').addEventListener('click', closeLightbox);
-  $('media-lightbox').addEventListener('click', (e) => {
-    if (e.target === $('media-lightbox')) closeLightbox();
-  });
-  $('lb-prev').addEventListener('click', () => stepLightbox(-1));
-  $('lb-next').addEventListener('click', () => stepLightbox(1));
-  $('lb-zoom-fit').addEventListener('click', () => {
-    state.lbZoomMode = 'fit';
-    renderLightboxMedia();
-  });
-  $('lb-zoom-100').addEventListener('click', () => {
-    state.lbZoomMode = 'zoom';
-    state.lbScale = 1.0;
-    renderLightboxMedia();
-  });
-  $('lb-zoom-in').addEventListener('click', () => {
-    state.lbZoomMode = 'zoom';
-    state.lbScale = Math.min(3.0, +(state.lbScale + 0.25).toFixed(2));
-    renderLightboxMedia();
-  });
-  $('lb-zoom-out').addEventListener('click', () => {
-    state.lbZoomMode = 'zoom';
-    state.lbScale = Math.max(0.5, +(state.lbScale - 0.25).toFixed(2));
-    renderLightboxMedia();
-  });
-  $('lb-upgrade').addEventListener('click', () => {
-    const id = state.lbItem?.id;
-    closeLightbox();
-    if (id) window.promoteItem(id);
-  });
-  $('lb-enhance')?.addEventListener('click', () => {
-    const item = state.lbItem;
-    closeLightbox();
-    if (item) sendImageToEnhance(item);
-  });
-  $('lb-animate').addEventListener('click', () => {
-    const item = state.lbItem;
-    closeLightbox();
-    if (!item) return;
-    if (state.viewMode === 'simple') {
-      renderSimpleHero(item);
-      $('simple-animate-btn').click();
-    } else {
-      window.sendHistoryToI2V(item.id);
-    }
-  });
-  $('simple-hero-caption')?.addEventListener('click', () => {
-    if (state.simpleHeroItem?.prompt) openPromptModal(state.simpleHeroItem);
-  });
-
-  // Full Prompt Pop-Out Modal controls
-  $('prompt-modal-close')?.addEventListener('click', closePromptModal);
-  $('prompt-modal')?.addEventListener('click', (e) => {
-    if (e.target === $('prompt-modal')) closePromptModal();
-  });
-  $('prompt-modal-copy')?.addEventListener('click', async () => {
-    const text = $('prompt-modal-text')?.textContent || '';
-    if (!text) return;
-    let copied = false;
-    try {
-      await navigator.clipboard.writeText(text);
-      copied = true;
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      copied = document.execCommand('copy');
-      ta.remove();
-    }
-    if (copied) {
-      const btn = $('prompt-modal-copy');
-      btn.textContent = '✓ Copied!';
-      setTimeout(() => {
-        if ($('prompt-modal-copy')) $('prompt-modal-copy').textContent = 'Copy Prompt';
-      }, 1500);
-    }
-  });
-  $('prompt-modal-use')?.addEventListener('click', () => {
-    const item = state.promptModalItem;
-    const text = $('prompt-modal-text')?.textContent || '';
-    if (!text) return;
-    closePromptModal();
-    if (state.viewMode === 'simple') {
-      $('simple-prompt').value = text;
-      $('simple-prompt').focus();
-    } else if (item?.media_type === 'video') {
-      switchTab('video');
-      $('vid-prompt').value = text;
-      $('vid-prompt').focus();
-    } else {
-      switchTab('image');
-      $('img-prompt').value = text;
-      $('img-prompt').focus();
-    }
-  });
-
-  // Photo Enhance 10,000x controls
-  const applyUploadedEnhancePhoto = (res) => {
-    const dims = res.width && res.height ? `${res.width}×${res.height}` : 'Uploaded photo';
-    const sz = res.file_size_mb ? ` · ${res.file_size_mb} MB` : '';
-    setEnhanceSource(res.path, res.url, res.filename, `${dims}${sz}`, Number(res.width) || 0, Number(res.height) || 0);
-  };
-  const uploadEnhanceFile = async (file) => {
-    if (!file) return;
-    try {
-      const fd = new FormData();
-      fd.append('file', file);
-      const res = await api('/api/upload', { method: 'POST', body: fd });
-      applyUploadedEnhancePhoto(res);
-    } catch (err) {
-      alert(err.message);
-    } finally {
-      if ($('enhance-file-input')) $('enhance-file-input').value = '';
-    }
-  };
-  setupDropzone($('enhance-dropzone'), $('enhance-file-input'), applyUploadedEnhancePhoto);
-
-  $('enhance-upload-top-btn')?.addEventListener('click', () => $('enhance-file-input')?.click());
-  $('enhance-source-change')?.addEventListener('click', () => $('enhance-file-input')?.click());
-  $('enhance-thumb-btn')?.addEventListener('click', () => $('enhance-file-input')?.click());
-
-  [$('enhance-source-card'), $('enhance-stage-frame')].forEach((zone) => {
-    if (!zone) return;
-    zone.addEventListener('dragover', (e) => {
-      if (!e.dataTransfer?.types?.includes('Files')) return;
-      e.preventDefault();
-      zone.classList.add('drop-active');
-    });
-    zone.addEventListener('dragleave', (e) => {
-      if (!zone.contains(e.relatedTarget)) zone.classList.remove('drop-active');
-    });
-    zone.addEventListener('drop', (e) => {
-      if (!e.dataTransfer?.files?.length) return;
-      e.preventDefault();
-      zone.classList.remove('drop-active');
-      const file = [...e.dataTransfer.files].find((f) => f.type.startsWith('image/')) || e.dataTransfer.files[0];
-      if (file) uploadEnhanceFile(file);
-    });
-  });
-
-  document.addEventListener('paste', (e) => {
-    if (state.viewMode !== 'enhance') return;
-    const items = [...(e.clipboardData?.items || [])];
-    const imgItem = items.find((it) => it.type?.startsWith('image/'));
-    if (!imgItem) return;
-    const file = imgItem.getAsFile();
-    if (file) {
-      e.preventDefault();
-      uploadEnhanceFile(file);
-    }
-  });
-
-  $('enhance-source-clear')?.addEventListener('click', clearEnhanceSource);
-
-  $('enhance-diagnose-btn')?.addEventListener('click', async () => {
-    if (!state.enhanceSourcePath) return alert('Upload or select a photo first.');
-    const btn = $('enhance-diagnose-btn');
-    const box = $('enhance-diagnosis-box');
+    const btn = $(isImg ? 'img-rewrite-btn' : 'vid-rewrite-btn');
     btn.disabled = true;
-    box.classList.remove('hidden');
-    box.innerHTML = 'Inspecting photo with local vision LLM…';
     try {
-      const res = await api('/api/qwen/diagnose-photo', {
+      const d = await api('/api/enhance', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          image_path: state.enhanceSourcePath,
-          preset: $('enhance-preset-select')?.value || 'ultra_10000x',
-        }),
+        body: JSON.stringify({ raw_prompt: raw, media_type: mediaType, sync_audio: syncAudio, preset_id: presetId })
       });
-      box.innerHTML = `
-        <div><strong>Local Vision LLM Diagnosis</strong>${res.model_id ? ` <span class="mono" style="font-size:11px;color:var(--muted);">(${_escHtml(res.model_id)})</span>` : ''}</div>
-        <div style="margin-top:4px;">${_escHtml(res.diagnosis || '')}</div>
-        ${res.recommended_preset ? `<div style="margin-top:4px;font-size:11.5px;color:var(--muted);">Recommended preset: <strong class="mono">${_escHtml(res.recommended_preset)}</strong></div>` : ''}
-      `;
-      if (res.enhancement_prompt && !$('enhance-prompt').value.trim()) {
-        $('enhance-prompt').value = res.enhancement_prompt;
-      }
-      if (res.recommended_preset && $('enhance-preset-select')) {
-        $('enhance-preset-select').value = res.recommended_preset;
-        state.enhancePreset = res.recommended_preset;
+      if (d.enhanced_prompt) {
+        if (isImg) state.imgPromptPrev = raw; else state.vidPromptPrev = raw;
+        ta.value = d.enhanced_prompt;
+        $(isImg ? 'img-undo-btn' : 'vid-undo-btn').classList.remove('hidden');
+        toast(d.fallback ? 'Applied template polish (LLM unavailable).' : 'Prompt rewritten via local LLM.', 'ok');
       }
     } catch (err) {
-      box.innerHTML = `Diagnosis failed: ${_escHtml(err.message)}`;
+      toast(`Rewrite failed: ${err.message}`, 'danger');
     } finally {
       btn.disabled = false;
     }
-  });
+  }
 
-  document.querySelectorAll('#enhance-mode-group .chip-opt').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.enhanceMode = btn.dataset.enhMode;
-      document.querySelectorAll('#enhance-mode-group .chip-opt').forEach((b) =>
-        b.classList.toggle('active', b === btn)
-      );
-      syncEnhanceModeUI();
-    });
-  });
+  /* ---------------- VIEW 4: ENHANCE ---------------- */
+  function renderEnhanceSeedvr2Row() {
+    const svr = state.models.find((m) => /seedvr2/i.test(m.id || '') || m.category === 'upscaler');
+    const row = $('enh-seedvr2-row');
+    const txt = $('enh-seedvr2-text');
+    const btn = $('enh-seedvr2-dl-btn');
+    if (svr && svr.downloaded) {
+      row.classList.add('ok');
+      txt.textContent = 'SeedVR2 3B ready locally';
+      btn.classList.add('hidden');
+    } else {
+      row.classList.remove('ok');
+      txt.textContent = 'SeedVR2 3B not cached (~9 GB)';
+      btn.classList.remove('hidden');
+    }
+  }
 
-  document.querySelectorAll('#enhance-scale-group .chip-opt').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.enhanceScale = Number(btn.dataset.enhScale) || 2;
-      document.querySelectorAll('#enhance-scale-group .chip-opt').forEach((b) =>
-        b.classList.toggle('active', b === btn)
-      );
-      updateEnhanceScaleNote();
-    });
-  });
-
-  $('enhance-preset-select')?.addEventListener('change', (e) => {
-    state.enhancePreset = e.target.value;
-  });
-
-  [
-    ['enh-detail', 'enh-detail-val'],
-    ['enh-denoise', 'enh-denoise-val'],
-    ['enh-color', 'enh-color-val'],
-    ['enh-ai-strength', 'enh-ai-strength-val'],
-  ].forEach(([inId, lblId]) => {
-    $(inId)?.addEventListener('input', (e) => {
-      if ($(lblId)) $(lblId).textContent = `${e.target.value}%`;
-    });
-  });
-
-  $('enhance-vision-chip')?.addEventListener('click', () => {
-    state.enhanceVision = !state.enhanceVision;
-    $('enhance-vision-chip').classList.toggle('on', state.enhanceVision);
-    $('enhance-vision-chip').textContent = `✨ LLM Vision Auto-Prompt: ${state.enhanceVision ? 'ON' : 'OFF'}`;
-  });
-
-  document.querySelectorAll('#enhance-view-group .chip-opt').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.enhanceCompareView = btn.dataset.compare || 'split';
-      document.querySelectorAll('#enhance-view-group .chip-opt').forEach((b) =>
-        b.classList.toggle('active', b === btn)
-      );
-      renderEnhanceStage();
-    });
-  });
-
-  $('enhance-stop-btn')?.addEventListener('click', async () => {
-    await api('/api/jobs/kill', { method: 'POST' });
-    setSimpleProgress(false);
-    setEnhanceNotice('');
-    await refreshStatus();
-  });
-
-  $('enhance-fullscreen-btn')?.addEventListener('click', () => {
-    if (state.enhanceResultItem) openLightbox(state.enhanceResultItem);
-  });
-
-  $('enhance-specs-btn')?.addEventListener('click', () => {
-    if (state.enhanceResultItem) openPromptModal(state.enhanceResultItem);
-  });
-
-  $('enhance-again-btn')?.addEventListener('click', () => {
-    const item = state.enhanceResultItem;
+  function sendItemToEnhance(item) {
     if (!item) return;
-    const sz = formatSizeMb(item);
-    setEnhanceSource(
-      item.output_path,
-      item.output_url,
-      (item.output_path || '').split('/').pop() || 'enhanced.png',
-      `${item.width}×${item.height}${sz ? ` · ${sz}` : ''}`,
-      item.width,
-      item.height,
-    );
-  });
+    if (item.mode === 'enhance' && item.source_url) {
+      state.enhSourcePath = item.source_image || '';
+      state.enhSourceUrl = item.source_url;
+      state.enhSourceName = (item.source_image || item.source_url).split('/').pop();
+      state.enhSourceMeta = `${item.source_width || '--'}×${item.source_height || '--'}`;
+      state.enhResult = item;
+    } else {
+      state.enhSourcePath = item.output_path;
+      state.enhSourceUrl = item.output_url;
+      state.enhSourceName = (item.output_path || '').split('/').pop();
+      state.enhSourceMeta = `${item.width || '--'}×${item.height || '--'}`;
+      state.enhResult = null;
+    }
+    state.enhDiagnosis = null;
+    switchTab('enhance');
+    toast('Loaded photo in Enhance workspace.', 'ok');
+  }
 
-  $('enhance-animate-btn')?.addEventListener('click', () => {
-    const item = state.enhanceResultItem;
-    if (!item) return;
-    setViewMode('simple');
-    renderSimpleHero(item);
-    $('simple-animate-btn')?.click();
-  });
+  function setEnhSplit(pct) {
+    state.enhSplitPct = Math.max(0, Math.min(100, pct));
+    $('enh-before-layer').style.clipPath = `inset(0 ${(100 - state.enhSplitPct).toFixed(2)}% 0 0)`;
+    $('enh-divider').style.left = `${state.enhSplitPct}%`;
+    $('enh-grip').style.left = `${state.enhSplitPct}%`;
+    $('enh-split-pct').textContent = `${Math.round(state.enhSplitPct)}%`;
+  }
 
-  $('enhance-run-btn')?.addEventListener('click', async () => {
-    if (!state.enhanceSourcePath) {
-      setEnhanceNotice('Upload, drop, paste, or pick a Recent Photo first.');
+  function renderEnhanceStage() {
+    const hasSrc = !!state.enhSourceUrl;
+    $('enh-dropzone').classList.toggle('hidden', hasSrc);
+    $('enh-source-card').classList.toggle('hidden', !hasSrc);
+    if (hasSrc) {
+      $('enh-source-img').src = state.enhSourceUrl;
+      $('enh-source-name').textContent = state.enhSourceName || 'photo.png';
+      $('enh-source-meta').textContent = state.enhSourceMeta || 'Ready';
+    }
+
+    const diagBox = $('enh-diagnosis-box');
+    if (state.enhDiagnosis) {
+      diagBox.classList.remove('hidden');
+      const d = state.enhDiagnosis;
+      const diagText = d.diagnosis || d.summary || d.enhancement_prompt || '';
+      diagBox.innerHTML = `
+        <div class="qa-head">
+          <span>Photo Diagnosis${d.recommended_preset ? ' · ' + escapeHtml(d.recommended_preset) : ''}</span>
+          <button class="btn btn-sm btn-ghost" type="button" id="enh-diag-close">Close</button>
+        </div>
+        <div class="qa-text">${escapeHtml(diagText)}</div>
+      `;
+      $('enh-diag-close')?.addEventListener('click', () => { state.enhDiagnosis = null; renderEnhanceStage(); });
+    } else {
+      diagBox.classList.add('hidden');
+      diagBox.innerHTML = '';
+    }
+
+    const empty = $('enh-empty-frame');
+    const compare = $('enh-compare-frame');
+    const side = $('enh-side-grid');
+    const metrics = $('enh-metrics-strip');
+    const acts = $('enh-stage-actions');
+
+    if (!hasSrc) {
+      empty.classList.remove('hidden');
+      compare.classList.add('hidden');
+      side.classList.add('hidden');
+      metrics.classList.add('hidden');
+      $('enh-split-pct').classList.add('hidden');
+      acts.innerHTML = '';
       return;
     }
-    setEnhanceNotice('');
-    const btn = $('enhance-run-btn');
-    btn.disabled = true;
+
+    empty.classList.add('hidden');
+    const hasResult = !!(state.enhResult && state.enhResult.output_url);
+    const beforeUrl = hasResult ? (state.enhResult.source_url || state.enhSourceUrl) : state.enhSourceUrl;
+    const afterUrl = hasResult ? state.enhResult.output_url : state.enhSourceUrl;
+
+    $('enh-before-img').src = beforeUrl;
+    $('enh-after-img').src = afterUrl;
+    $('enh-side-before-img').src = beforeUrl;
+    $('enh-side-after-img').src = afterUrl;
+
+    const isSide = hasResult && state.enhView === 'side';
+    compare.classList.toggle('hidden', isSide);
+    side.classList.toggle('hidden', !isSide);
+
+    if (!isSide) {
+      const showSplit = hasResult && state.enhView === 'split';
+      $('enh-divider').classList.toggle('hidden', !showSplit);
+      $('enh-grip').classList.toggle('hidden', !showSplit);
+      $('enh-split-pct').classList.toggle('hidden', !showSplit);
+      $('enh-lbl-before').classList.toggle('hidden', !hasResult || state.enhView === 'after');
+      $('enh-lbl-after').classList.toggle('hidden', !hasResult || state.enhView === 'before');
+      $('enh-lbl-after').textContent = hasResult ? `AFTER · ${state.enhResult.enhance_scale || state.enhScale}×` : 'SOURCE';
+      if (!hasResult) setEnhSplit(0);
+      else if (state.enhView === 'before') setEnhSplit(100);
+      else if (state.enhView === 'after') setEnhSplit(0);
+      else setEnhSplit(state.enhSplitPct === 0 || state.enhSplitPct === 100 ? 50 : state.enhSplitPct);
+    }
+
+    if (hasResult) {
+      const r = state.enhResult;
+      metrics.classList.remove('hidden');
+      const gain = r.sharpness_gain_pct != null ? `Sharpness +${Number(r.sharpness_gain_pct).toFixed(1)}%` : '';
+      metrics.innerHTML = `
+        <span>${r.source_width || '--'}×${r.source_height || '--'} → ${r.width || '--'}×${r.height || '--'}</span>
+        <span>${[gain, fmtTime(r.render_time_sec)].filter(Boolean).join(' · ')}</span>
+      `;
+      acts.innerHTML = `
+        <button class="btn btn-sm" type="button" id="enh-act-anim">Animate</button>
+        <button class="btn btn-sm" type="button" id="enh-act-expand">Fullscreen</button>
+        <a class="btn btn-sm" href="${escapeHtml(r.output_url)}" download>Download</a>
+      `;
+      $('enh-act-anim')?.addEventListener('click', () => sendItemToEasyI2V(r));
+      $('enh-act-expand')?.addEventListener('click', () => openLightbox([r], r.id));
+    } else {
+      metrics.classList.add('hidden');
+      acts.innerHTML = '';
+    }
+  }
+
+  function renderEnhanceStrip() {
+    const photos = state.history.filter((h) => h.media_type === 'image');
+    const activeId = state.enhResult?.id || null;
+    const strip = $('enh-strip');
+    strip.innerHTML = renderFilmstripHtml(
+      photos,
+      activeId,
+      (x) => `${x.mode === 'enhance' ? 'ENH · ' : ''}${x.width || '--'}×${x.height || '--'}`,
+      'enh-pick'
+    );
+    strip.querySelectorAll('[data-enh-pick]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const item = photos.find((p) => p.id === b.dataset.enhPick);
+        if (item) sendItemToEnhance(item);
+      });
+    });
+  }
+
+  function renderEnhanceAll() {
+    renderEnhanceSeedvr2Row();
+    renderEnhanceStage();
+    renderEnhanceStrip();
+  }
+
+  async function runEnhancePhoto() {
+    if (state.activeJobId) { toast('A render is already running.', 'danger'); return; }
+    if (!state.enhSourcePath) { toast('Upload or select a photo first.', 'danger'); return; }
     try {
       const { job_id } = await api('/api/enhance/photo', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          input_image: state.enhanceSourcePath,
-          mode: state.enhanceMode,
-          scale: state.enhanceScale,
-          preset: $('enhance-preset-select')?.value || 'ultra_10000x',
-          detail_boost: (Number($('enh-detail')?.value ?? 75)) / 100,
-          denoise_strength: (Number($('enh-denoise')?.value ?? 35)) / 100,
-          color_boost: (Number($('enh-color')?.value ?? 65)) / 100,
-          ai_strength: (Number($('enh-ai-strength')?.value ?? 28)) / 100,
-          prompt: $('enhance-prompt')?.value.trim() || '',
-          use_qwen_vision: state.enhanceVision,
-        }),
+          input_image: state.enhSourcePath,
+          mode: state.enhMode,
+          scale: state.enhScale,
+          preset: $('enh-preset-select').value || 'ultra_10000x',
+          detail_boost: (parseFloat($('enh-detail').value) || 75) / 100,
+          denoise_strength: (parseFloat($('enh-denoise').value) || 35) / 100,
+          color_boost: (parseFloat($('enh-color').value) || 65) / 100,
+          ai_strength: Math.max(0.10, Math.min(0.55, (parseFloat($('enh-ai').value) || 28) / 100)),
+          prompt: $('enh-prompt').value.trim(),
+          use_qwen_vision: state.enhVision
+        })
       });
-      attachJobStream(job_id, renderEnhanceResult);
+      attachJobStream(job_id, `Enhancing photo (${state.enhScale}× ${state.enhMode})...`, () => {
+        const newest = state.history.find((h) => h.mode === 'enhance') || state.history.find((h) => h.media_type === 'image');
+        if (newest) state.enhResult = newest;
+        state.enhView = 'split';
+        document.querySelectorAll('#enh-view-seg button').forEach((b) => b.classList.toggle('active', b.dataset.view === 'split'));
+        renderEnhanceStage();
+        renderEnhanceStrip();
+      });
     } catch (err) {
-      const hasActive = isJobActive() || /another job is currently active/i.test(err.message);
-      if (!hasActive) setSimpleProgress(false);
-      setEnhanceNotice(err.message);
-      await refreshStatus();
-    } finally {
-      syncActiveJobButtons();
+      toast(`Enhance failed: ${err.message}`, 'danger');
     }
-  });
+  }
 
-  syncEnhanceModeUI();
+  /* ---------------- VIEW 5: MODELS ---------------- */
+  function renderModelsView() {
+    const q = $('models-search').value.trim().toLowerCase();
+    const cat = $('models-cat-select').value;
+    let list = state.models.filter((m) => {
+      if (state.modelsStatus === 'downloaded' && !m.downloaded) return false;
+      if (state.modelsStatus === 'missing' && m.downloaded) return false;
+      if (state.modelsUnfilteredOnly && !m.unfiltered) return false;
+      if (cat === 'recommended' && !m.recommended) return false;
+      else if (cat !== 'all' && cat !== 'recommended' && m.category !== cat) return false;
+      if (q) {
+        const hay = `${m.name || ''} ${m.repo_id || ''} ${m.description || ''} ${m.family || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
 
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && state.promptModalItem) {
-      closePromptModal();
+    list.sort((a, b) => {
+      if (!!a.downloaded !== !!b.downloaded) return a.downloaded ? -1 : 1;
+      if (!!a.unfiltered !== !!b.unfiltered) return a.unfiltered ? -1 : 1;
+      if (!!a.recommended !== !!b.recommended) return a.recommended ? -1 : 1;
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    });
+
+    $('models-count').textContent = `${list.length} model${list.length === 1 ? '' : 's'}`;
+    const grid = $('models-grid');
+    if (!list.length) {
+      grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1;">No models match the current filter.</div>';
       return;
     }
-    if (!state.lbItem) return;
-    if (e.key === 'Escape') closeLightbox();
-    else if (e.key === 'ArrowLeft') stepLightbox(-1);
-    else if (e.key === 'ArrowRight') stepLightbox(1);
-    else if (e.key === '+' || e.key === '=') $('lb-zoom-in').click();
-    else if (e.key === '-') $('lb-zoom-out').click();
-    else if (e.key === '0') $('lb-zoom-fit').click();
-  });
-}
 
-function initTopbarSizing() {
-  const topbar = document.querySelector('.topbar');
-  if (!topbar) return;
-  const sync = () => {
-    const h = Math.ceil(topbar.getBoundingClientRect().height);
-    if (h > 0) document.documentElement.style.setProperty('--topbar-h', `${h}px`);
-  };
-  sync();
-  if (typeof ResizeObserver !== 'undefined') {
-    new ResizeObserver(sync).observe(topbar);
+    grid.innerHTML = list.map((m) => {
+      const sizeTag = m.downloaded ? (m.disk_size_human || 'CACHED') : (m.est_ram_gb ? `~${m.est_ram_gb} GB` : 'REMOTE');
+      const thirdTag = m.gated && !m.hf_token_present ? '<span class="tag danger">GATED</span>' : (m.hw_fit === 'recommended' ? '<span class="tag">64GB FIT</span>' : (m.family ? `<span class="tag">${escapeHtml(String(m.family).toUpperCase())}</span>` : ''));
+      return `
+        <div class="m-card">
+          <div>
+            <div class="m-card-head">
+              <div style="min-width:0;">
+                <div class="m-card-title">${escapeHtml(m.name || m.repo_id)}</div>
+                <div class="m-card-repo">${escapeHtml(m.repo_id)}</div>
+              </div>
+              <span class="sq-dot ${m.downloaded ? 'ok' : ''}" title="${m.downloaded ? 'Cached' : 'Not cached'}"></span>
+            </div>
+            ${m.description ? `<div class="m-card-desc" style="margin-top:8px;">${escapeHtml(m.description)}</div>` : ''}
+            <div class="m-card-tags" style="margin-top:9px;">
+              ${m.unfiltered ? '<span class="tag ok">UNFILTERED</span>' : `<span class="tag">${escapeHtml(String(m.category || 'MODEL').toUpperCase())}</span>`}
+              <span class="tag">${escapeHtml(sizeTag)}</span>
+              ${thirdTag}
+            </div>
+          </div>
+          <div class="m-card-foot">
+            <span class="mono dim" style="font-size:11px;">${m.downloaded ? 'CACHED' : 'REMOTE'}</span>
+            ${m.downloaded
+              ? '<span class="btn btn-sm" style="cursor:default;">Ready</span>'
+              : `<button class="btn btn-sm btn-primary" type="button" data-dl-repo="${escapeHtml(m.repo_id)}">Download</button>`}
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    grid.querySelectorAll('[data-dl-repo]').forEach((b) => {
+      b.addEventListener('click', () => triggerDownloadModel(b.dataset.dlRepo));
+    });
   }
-  window.addEventListener('resize', sync);
-}
 
-(async function boot() {
-  initTopbarSizing();
-  setDockPos(state.dockPos);
-  setViewMode(state.viewMode);
-  initEvents();
-  await Promise.all([refreshStatus(), refreshModels(), refreshPresets()]);
-  await refreshHistory();
-  setInterval(() => {
-    if (!document.hidden) refreshStatus();
-  }, 4000);
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) refreshStatus();
-  });
+  function renderHfResults() {
+    const grid = $('hf-results-grid');
+    if (!state.hfResults.length) {
+      grid.classList.add('hidden');
+      grid.innerHTML = '';
+      return;
+    }
+    grid.classList.remove('hidden');
+    grid.innerHTML = state.hfResults.map((entry, idx) => `
+      <div class="m-card">
+        <div>
+          <div class="m-card-title">${escapeHtml(entry.name || entry.repo_id)}</div>
+          <div class="m-card-repo">${escapeHtml(entry.repo_id)}</div>
+          <div class="m-card-tags" style="margin-top:8px;">
+            ${entry.unfiltered ? '<span class="tag ok">UNFILTERED</span>' : ''}
+            ${entry.family ? `<span class="tag">${escapeHtml(entry.family)}</span>` : ''}
+            ${entry.downloads != null ? `<span class="tag">${entry.downloads} DL</span>` : ''}
+          </div>
+        </div>
+        <div class="m-card-foot">
+          <span class="mono dim" style="font-size:11px;">${entry.already_in_catalog ? 'IN CATALOG' : 'DISCOVERED'}</span>
+          <button class="btn btn-sm ${entry.already_in_catalog ? '' : 'btn-primary'}" type="button" data-hf-import="${idx}" ${entry.already_in_catalog ? 'disabled' : ''}>${entry.already_in_catalog ? 'Added' : 'Import'}</button>
+        </div>
+      </div>
+    `).join('');
+
+    grid.querySelectorAll('[data-hf-import]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const entry = state.hfResults[Number(b.dataset.hfImport)];
+        if (!entry) return;
+        try {
+          await api('/api/models/import', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(entry)
+          });
+          entry.already_in_catalog = true;
+          toast(`Imported ${entry.repo_id}`, 'ok');
+          renderHfResults();
+          await refreshModels();
+        } catch (err) {
+          toast(`Import failed: ${err.message}`, 'danger');
+        }
+      });
+    });
+  }
+
+  /* ---------------- VIEW 6: GALLERY ---------------- */
+  function renderGalleryView() {
+    const q = $('gallery-search').value.trim().toLowerCase();
+    const list = state.history.filter((g) => {
+      if (state.galType !== 'all' && g.media_type !== state.galType) return false;
+      if (state.galQual === 'draft' && !g.draft_preview) return false;
+      if (state.galQual === 'hq' && g.draft_preview) return false;
+      if (q && !String(g.prompt || '').toLowerCase().includes(q) && !String(g.model || '').toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    $('gallery-count').textContent = `${list.length} item${list.length === 1 ? '' : 's'}`;
+    const grid = $('gallery-grid');
+    if (!list.length) {
+      grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1;">No gallery items match the current filter.</div>';
+      return;
+    }
+
+    grid.innerHTML = list.map((g) => {
+      const isVid = g.media_type === 'video';
+      const isDel = state.galConfirmDelId === g.id;
+      const qual = g.mode === 'enhance' ? 'ENH' : (g.draft_preview ? 'DRAFT' : 'HQ');
+      return `
+        <div class="g-card">
+          <div class="g-thumb" data-gal-open="${escapeHtml(g.id)}">
+            <img src="${escapeHtml(thumbUrl(g.output_url, 420))}" loading="lazy" alt="" />
+            <span class="tag strong g-thumb-tag">${isVid ? 'VID' : 'IMG'} · ${qual}</span>
+          </div>
+          <div class="g-body">
+            <div class="g-prompt">${escapeHtml(g.prompt || 'Untitled')}</div>
+            <div class="g-meta">${g.width || '--'}×${g.height || '--'} · ${escapeHtml(shortModelName(g.model))} · ${fmtTime(g.render_time_sec)}</div>
+            <div class="g-actions">
+              <button class="btn btn-sm" type="button" data-gal-open="${escapeHtml(g.id)}">Expand</button>
+              <button class="btn btn-sm" type="button" data-gal-specs="${escapeHtml(g.id)}">Specs</button>
+              ${!isVid ? `<button class="btn btn-sm" type="button" data-gal-enh="${escapeHtml(g.id)}">Enhance</button>` : ''}
+              ${!isVid ? `<button class="btn btn-sm" type="button" data-gal-anim="${escapeHtml(g.id)}">Animate</button>` : ''}
+              <button class="btn btn-sm ${isDel ? 'btn-danger-solid' : 'btn-danger'}" type="button" data-gal-del="${escapeHtml(g.id)}">${isDel ? 'Confirm?' : 'Delete'}</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    grid.querySelectorAll('[data-gal-open]').forEach((el) => el.addEventListener('click', () => openLightbox(list, el.dataset.galOpen)));
+    grid.querySelectorAll('[data-gal-specs]').forEach((el) => el.addEventListener('click', () => {
+      const item = list.find((x) => x.id === el.dataset.galSpecs);
+      if (item) openSpecsModal(item);
+    }));
+    grid.querySelectorAll('[data-gal-enh]').forEach((el) => el.addEventListener('click', () => {
+      const item = list.find((x) => x.id === el.dataset.galEnh);
+      if (item) sendItemToEnhance(item);
+    }));
+    grid.querySelectorAll('[data-gal-anim]').forEach((el) => el.addEventListener('click', () => {
+      const item = list.find((x) => x.id === el.dataset.galAnim);
+      if (item) sendItemToEasyI2V(item);
+    }));
+    grid.querySelectorAll('[data-gal-del]').forEach((el) => el.addEventListener('click', () => {
+      const id = el.dataset.galDel;
+      if (state.galConfirmDelId !== id) {
+        state.galConfirmDelId = id;
+        renderGalleryView();
+        setTimeout(() => {
+          if (state.galConfirmDelId === id) { state.galConfirmDelId = null; if (state.tab === 'gallery') renderGalleryView(); }
+        }, 3500);
+        return;
+      }
+      state.galConfirmDelId = null;
+      deleteHistoryItem(id);
+    }));
+  }
+
+  /* ---------------- Lightbox & Specs Modals ---------------- */
+  function openLightbox(items, targetId) {
+    if (!items || !items.length) return;
+    state.lbItems = items;
+    state.lbIndex = Math.max(0, items.findIndex((x) => x.id === targetId));
+    state.lbZoom = null;
+    renderLightbox();
+    $('lightbox-modal').classList.remove('hidden');
+  }
+
+  function renderLightbox() {
+    const item = state.lbItems[state.lbIndex];
+    if (!item) return;
+    const isVid = item.media_type === 'video';
+    $('lb-tag').textContent = `${isVid ? 'VIDEO' : 'IMAGE'} · ${item.draft_preview ? 'DRAFT' : 'HQ'}`;
+    $('lb-title').textContent = `${shortModelName(item.model)} · ${item.width || '--'}×${item.height || '--'}`;
+    $('lb-prompt').textContent = item.prompt || '';
+    $('lb-meta').textContent = `Seed ${item.seed ?? '--'} · ${fmtTime(item.render_time_sec)} (${state.lbIndex + 1}/${state.lbItems.length})`;
+    $('lb-raw-link').href = item.output_url;
+
+    $('lb-hq-btn').classList.toggle('hidden', !item.draft_preview);
+    $('lb-enh-btn').classList.toggle('hidden', isVid);
+    $('lb-anim-btn').classList.toggle('hidden', isVid);
+
+    const wrap = $('lb-media-wrap');
+    if (isVid) {
+      wrap.innerHTML = `<video src="${escapeHtml(item.output_url)}" controls playsinline preload="metadata"></video>`;
+    } else {
+      wrap.innerHTML = `<img src="${escapeHtml(item.output_url)}" alt="${escapeHtml(item.prompt || '')}" />`;
+    }
+    wrap.style.transform = state.lbZoom ? `scale(${state.lbZoom})` : 'none';
+    $('lb-zoom-val').textContent = state.lbZoom ? `${Math.round(state.lbZoom * 100)}%` : 'Fit';
+  }
+
+  function closeLightbox() {
+    const vid = $('lb-media-wrap').querySelector('video');
+    if (vid) { vid.pause(); vid.removeAttribute('src'); vid.load(); }
+    $('lb-media-wrap').innerHTML = '';
+    $('lightbox-modal').classList.add('hidden');
+  }
+
+  function openSpecsModal(item) {
+    state.specsItem = item;
+    $('specs-title').textContent = `${item.media_type === 'video' ? 'Video' : 'Image'} Specs · ${item.id}`;
+    const pairs = [
+      ['Model', item.model || '--'],
+      ['Resolution', `${item.width || '--'}×${item.height || '--'}`],
+      ['Mode', item.mode || '--'],
+      ['Quality', item.draft_preview ? 'Draft' : 'HQ'],
+      ['Seed', item.seed ?? '--'],
+      ['Render Time', fmtTime(item.render_time_sec)],
+      ['File Size', item.file_size_mb != null ? `${item.file_size_mb} MB` : '--'],
+      ['Audio', item.sync_audio ? '48kHz Sync' : 'None']
+    ];
+    if (item.frames) pairs.push(['Frames', `${item.frames}f @ ${item.fps || 24}fps`]);
+    if (item.lora) pairs.push(['LoRA', `${item.lora} (${item.lora_scale ?? 0.7})`]);
+    $('specs-grid').innerHTML = pairs.map(([k, v]) => `<div class="spec-cell"><div class="spec-k">${escapeHtml(k)}</div><div class="spec-v">${escapeHtml(v)}</div></div>`).join('');
+    $('specs-prompt').textContent = item.prompt || '';
+    $('specs-modal').classList.remove('hidden');
+  }
+
+  /* ---------------- Event Binding ---------------- */
+  function bindEvents() {
+    // Tabs
+    document.querySelectorAll('.nav-tab').forEach((b) => b.addEventListener('click', () => switchTab(b.dataset.tab)));
+
+    // Theme
+    $('theme-toggle-btn').addEventListener('click', () => {
+      applyTheme(state.theme === 'dark' ? 'light' : 'dark');
+    });
+
+    // System Popover
+    $('sys-toggle-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      const open = $('sys-popover').classList.toggle('hidden') === false;
+      $('sys-toggle-btn').setAttribute('aria-expanded', String(open));
+    });
+    document.addEventListener('click', (e) => {
+      const pop = $('sys-popover');
+      if (!pop.classList.contains('hidden') && !pop.contains(e.target) && !e.target.closest('#sys-toggle-btn')) {
+        pop.classList.add('hidden');
+        $('sys-toggle-btn').setAttribute('aria-expanded', 'false');
+      }
+    });
+
+    $('sys-offline-switch').addEventListener('click', async () => {
+      const next = !state.config.offline_lock;
+      try {
+        await api('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ offline_lock: next }) });
+        await refreshStatus();
+        toast(`Offline Lock ${next ? 'enabled' : 'disabled'}.`);
+      } catch (err) { toast(`Config error: ${err.message}`, 'danger'); }
+    });
+    $('sys-offload-switch').addEventListener('click', async () => {
+      const next = !state.config.auto_offload_omlx;
+      try {
+        await api('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ auto_offload_omlx: next }) });
+        await refreshStatus();
+        toast(`Auto-Offload LLM ${next ? 'enabled' : 'disabled'}.`);
+      } catch (err) { toast(`Config error: ${err.message}`, 'danger'); }
+    });
+    document.querySelectorAll('#sys-quant-seg button').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          await api('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ltx_default_quant: btn.dataset.quant }) });
+          await refreshStatus();
+          toast(`LTX default set to ${btn.dataset.quant.toUpperCase()}.`);
+        } catch (err) { toast(`Config error: ${err.message}`, 'danger'); }
+      });
+    });
+    $('sys-open-logs-btn').addEventListener('click', () => {
+      $('sys-popover').classList.add('hidden');
+      $('logs-drawer').classList.remove('hidden');
+      renderLogs();
+    });
+    $('sys-update-btn').addEventListener('click', () => {
+      $('sys-popover').classList.add('hidden');
+      triggerStudioUpdate();
+    });
+    $('sys-kill-btn').addEventListener('click', () => {
+      $('sys-popover').classList.add('hidden');
+      killActiveJob();
+    });
+    $('topbar-stop-btn').addEventListener('click', killActiveJob);
+
+    // Logs drawer
+    $('logs-toggle-btn').addEventListener('click', () => { $('logs-drawer').classList.toggle('hidden'); renderLogs(); });
+    $('logs-close-btn').addEventListener('click', () => $('logs-drawer').classList.add('hidden'));
+    $('logs-clear-btn').addEventListener('click', () => { state.logs = []; renderLogs(); });
+
+    // Filmstrip scroll buttons
+    document.querySelectorAll('[data-scroll-strip]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const el = $(b.dataset.scrollStrip);
+        if (el) el.scrollBy({ left: Number(b.dataset.dir) * 240, behavior: 'smooth' });
+      });
+    });
+
+    // Easy view events
+    document.querySelectorAll('#easy-mode-group .easy-mode-btn').forEach((b) => {
+      b.addEventListener('click', () => setEasyMode(b.dataset.easyMode));
+    });
+    wireDropzone($('easy-dropzone'), $('easy-file-input'), (d) => {
+      state.easyFramePath = d.path;
+      state.easyFrameUrl = d.url;
+      state.easyFrameName = d.filename;
+      state.easyFrameMeta = `${d.width}×${d.height} · ${d.file_size_mb} MB`;
+      renderEasyUploadState();
+    });
+    $('easy-replace-btn').addEventListener('click', () => $('easy-file-input').click());
+    $('easy-clear-btn').addEventListener('click', () => {
+      state.easyFramePath = ''; state.easyFrameUrl = ''; state.easyFrameName = ''; state.easyFrameMeta = '';
+      renderEasyUploadState();
+    });
+    $('easy-go-btn').addEventListener('click', runEasyGenerate);
+    $('easy-stop-btn').addEventListener('click', killActiveJob);
+
+    // Image view events
+    document.querySelectorAll('#img-level-seg button').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.imgPro = b.dataset.level === 'pro';
+        LS.set('studio_img_pro', state.imgPro ? '1' : '0');
+        applyLevelToggle('image', state.imgPro);
+      });
+    });
+    document.querySelectorAll('.acc-head').forEach((h) => {
+      h.addEventListener('click', () => h.parentElement.classList.toggle('open'));
+    });
+    $('img-model-select').addEventListener('change', syncImageModelMeta);
+    $('img-dl-btn').addEventListener('click', () => triggerDownloadModel($('img-model-select').value));
+    document.querySelectorAll('#img-quality-seg button').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('#img-quality-seg button').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        state.imgQuality = b.dataset.quality;
+        $('img-res-readout').textContent = state.imgQuality === 'draft' ? '512×512' : '1024×1024';
+        syncImageModelMeta();
+      });
+    });
+    wireDropzone($('img-i2i-drop'), $('img-i2i-input'), (d) => {
+      state.imgI2IPath = d.path;
+      $('img-i2i-drop').classList.add('hidden');
+      $('img-i2i-card').classList.remove('hidden');
+      $('img-i2i-thumb').src = d.url;
+      $('img-i2i-name').textContent = d.filename;
+      $('img-i2i-meta').textContent = `${d.width}×${d.height} · ${d.file_size_mb} MB`;
+    });
+    $('img-i2i-clear').addEventListener('click', () => {
+      state.imgI2IPath = '';
+      $('img-i2i-card').classList.add('hidden');
+      $('img-i2i-drop').classList.remove('hidden');
+    });
+    $('img-lora-scale').addEventListener('input', (e) => { $('img-lora-scale-val').textContent = Number(e.target.value).toFixed(2); });
+    $('img-strength').addEventListener('input', (e) => { $('img-strength-val').textContent = Number(e.target.value).toFixed(2); });
+    $('img-steps').addEventListener('input', (e) => { $('img-steps-val').textContent = e.target.value; });
+    $('img-rand-seed').addEventListener('click', () => { $('img-seed').value = String(Math.floor(Math.random() * 2147483647)); });
+    $('img-rewrite-btn').addEventListener('click', () => rewritePrompt('image'));
+    $('img-undo-btn').addEventListener('click', () => {
+      if (state.imgPromptPrev !== null) { $('img-prompt').value = state.imgPromptPrev; state.imgPromptPrev = null; $('img-undo-btn').classList.add('hidden'); }
+    });
+    $('img-gen-btn').addEventListener('click', runImageGenerate);
+    $('img-stop-btn').addEventListener('click', killActiveJob);
+
+    // Video view events
+    document.querySelectorAll('#vid-level-seg button').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.vidPro = b.dataset.level === 'pro';
+        LS.set('studio_vid_pro', state.vidPro ? '1' : '0');
+        applyLevelToggle('video', state.vidPro);
+      });
+    });
+    $('vid-model-select').addEventListener('change', syncVideoModelMeta);
+    $('vid-dl-btn').addEventListener('click', () => triggerDownloadModel($('vid-model-select').value));
+    document.querySelectorAll('#vid-quality-seg button').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('#vid-quality-seg button').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        state.vidQuality = b.dataset.quality;
+        $('vid-res-readout').textContent = state.vidQuality === 'draft' ? '512×288' : '1280×704';
+      });
+    });
+    $('vid-frames').addEventListener('input', (e) => {
+      const f = Number(e.target.value);
+      $('vid-frames-val').textContent = `${f}f · ${((f - 1) / 24).toFixed(1)}s`;
+    });
+    const toggleVidAudio = () => {
+      if ($('vid-audio-row').classList.contains('disabled')) return;
+      state.vidAudio = !state.vidAudio;
+      $('vid-audio-row').dataset.userOff = state.vidAudio ? '0' : '1';
+      renderVidAudioCheckbox();
+    };
+    $('vid-audio-row').addEventListener('click', toggleVidAudio);
+    $('vid-audio-row').addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); toggleVidAudio(); } });
+    wireDropzone($('vid-i2v-drop'), $('vid-i2v-input'), (d) => {
+      state.vidI2VPath = d.path;
+      $('vid-i2v-drop').classList.add('hidden');
+      $('vid-i2v-card').classList.remove('hidden');
+      $('vid-i2v-thumb').src = d.url;
+      $('vid-i2v-name').textContent = d.filename;
+      $('vid-i2v-meta').textContent = `${d.width}×${d.height} · ${d.file_size_mb} MB`;
+    });
+    $('vid-i2v-clear').addEventListener('click', () => {
+      state.vidI2VPath = '';
+      $('vid-i2v-card').classList.add('hidden');
+      $('vid-i2v-drop').classList.remove('hidden');
+    });
+    $('vid-suggest-motion-btn').addEventListener('click', async () => {
+      if (!state.vidI2VPath) return;
+      try {
+        const d = await api('/api/qwen/i2v-motion', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ image_path: state.vidI2VPath, user_hint: $('vid-prompt').value.trim(), sync_audio: !!state.vidAudio })
+        });
+        const mp = d.motion_prompt || d.prompt || '';
+        if (mp) { $('vid-prompt').value = mp; toast('Motion prompt suggested.', 'ok'); }
+      } catch (err) { toast(`Motion suggest failed: ${err.message}`, 'danger'); }
+    });
+    $('vid-lora-scale').addEventListener('input', (e) => { $('vid-lora-scale-val').textContent = Number(e.target.value).toFixed(2); });
+    $('vid-strength').addEventListener('input', (e) => { $('vid-strength-val').textContent = Number(e.target.value).toFixed(2); });
+    $('vid-rand-seed').addEventListener('click', () => { $('vid-seed').value = String(Math.floor(Math.random() * 2147483647)); });
+    $('vid-rewrite-btn').addEventListener('click', () => rewritePrompt('video'));
+    $('vid-undo-btn').addEventListener('click', () => {
+      if (state.vidPromptPrev !== null) { $('vid-prompt').value = state.vidPromptPrev; state.vidPromptPrev = null; $('vid-undo-btn').classList.add('hidden'); }
+    });
+    $('vid-gen-btn').addEventListener('click', runVideoGenerate);
+    $('vid-stop-btn').addEventListener('click', killActiveJob);
+
+    // Enhance view events
+    wireDropzone($('enh-dropzone'), $('enh-file-input'), (d) => {
+      state.enhSourcePath = d.path;
+      state.enhSourceUrl = d.url;
+      state.enhSourceName = d.filename;
+      state.enhSourceMeta = `${d.width}×${d.height} · ${d.file_size_mb} MB`;
+      state.enhResult = null;
+      state.enhDiagnosis = null;
+      renderEnhanceStage();
+    });
+    $('enh-replace-btn').addEventListener('click', () => $('enh-file-input').click());
+    $('enh-clear-btn').addEventListener('click', () => {
+      state.enhSourcePath = ''; state.enhSourceUrl = ''; state.enhSourceName = ''; state.enhSourceMeta = '';
+      state.enhResult = null; state.enhDiagnosis = null;
+      renderEnhanceStage();
+    });
+    $('enh-diagnose-btn').addEventListener('click', async () => {
+      if (!state.enhSourcePath) { toast('Upload or select a photo first.', 'danger'); return; }
+      toast('Running photo diagnosis...');
+      try {
+        const d = await api('/api/qwen/diagnose-photo', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ image_path: state.enhSourcePath, preset: $('enh-preset-select').value || 'ultra_10000x' })
+        });
+        state.enhDiagnosis = d;
+        const suggested = d.enhancement_prompt || d.guidance_prompt || '';
+        if (suggested && !$('enh-prompt').value.trim()) $('enh-prompt').value = suggested;
+        if (d.recommended_preset && [...$('enh-preset-select').options].some((o) => o.value === d.recommended_preset)) {
+          $('enh-preset-select').value = d.recommended_preset;
+        }
+        renderEnhanceStage();
+        toast('Diagnosis ready.', 'ok');
+      } catch (err) { toast(`Diagnosis failed: ${err.message}`, 'danger'); }
+    });
+    document.querySelectorAll('#enh-engine-grid .engine-btn').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('#enh-engine-grid .engine-btn').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        state.enhMode = b.dataset.mode;
+      });
+    });
+    $('enh-seedvr2-dl-btn').addEventListener('click', () => triggerDownloadModel('AbstractFramework/seedvr2-3b-8bit'));
+    document.querySelectorAll('#enh-scale-seg button').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('#enh-scale-seg button').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        state.enhScale = Number(b.dataset.scale);
+      });
+    });
+    [
+      ['enh-detail', 'enh-detail-val'],
+      ['enh-denoise', 'enh-denoise-val'],
+      ['enh-color', 'enh-color-val'],
+      ['enh-ai', 'enh-ai-val']
+    ].forEach(([id, out]) => {
+      $(id).addEventListener('input', (e) => { $(out).textContent = `${e.target.value}%`; });
+    });
+    $('enh-vision-btn').addEventListener('click', () => {
+      state.enhVision = !state.enhVision;
+      $('enh-vision-btn').textContent = `Vision Auto: ${state.enhVision ? 'ON' : 'OFF'}`;
+    });
+    document.querySelectorAll('#enh-view-seg button').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('#enh-view-seg button').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        state.enhView = b.dataset.view;
+        renderEnhanceStage();
+      });
+    });
+    $('enh-run-btn').addEventListener('click', runEnhancePhoto);
+    $('enh-stop-btn').addEventListener('click', killActiveJob);
+
+    // Interactive split drag
+    let draggingSplit = false;
+    const compareFrame = $('enh-compare-frame');
+    const moveSplit = (clientX) => {
+      const r = compareFrame.getBoundingClientRect();
+      if (!r.width) return;
+      setEnhSplit(((clientX - r.left) / r.width) * 100);
+    };
+    compareFrame.addEventListener('pointerdown', (e) => {
+      if (!state.enhResult || state.enhView !== 'split') return;
+      draggingSplit = true;
+      compareFrame.setPointerCapture(e.pointerId);
+      moveSplit(e.clientX);
+    });
+    compareFrame.addEventListener('pointermove', (e) => { if (draggingSplit) moveSplit(e.clientX); });
+    compareFrame.addEventListener('pointerup', () => { draggingSplit = false; });
+    compareFrame.addEventListener('pointercancel', () => { draggingSplit = false; });
+
+    // Models view events
+    $('models-search').addEventListener('input', renderModelsView);
+    $('models-cat-select').addEventListener('change', renderModelsView);
+    document.querySelectorAll('#models-status-seg button').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('#models-status-seg button').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        state.modelsStatus = b.dataset.status;
+        renderModelsView();
+      });
+    });
+    $('models-unf-toggle').addEventListener('click', () => {
+      state.modelsUnfilteredOnly = !state.modelsUnfilteredOnly;
+      $('models-unf-toggle').classList.toggle('btn-active-filter', state.modelsUnfilteredOnly);
+      renderModelsView();
+    });
+    $('models-rescan-btn').addEventListener('click', async () => {
+      try { await refreshModels(); toast('Local model cache rescanned.', 'ok'); }
+      catch (err) { toast(`Rescan failed: ${err.message}`, 'danger'); }
+    });
+    $('hf-scan-toggle').addEventListener('click', () => $('hf-panel').classList.toggle('hidden'));
+    document.querySelectorAll('#hf-preset-seg button').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('#hf-preset-seg button').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        state.hfPreset = b.dataset.preset;
+        state.hfResults = [];
+        renderHfResults();
+        $('hf-status-text').textContent = state.config.offline_lock ? 'Offline Lock is ON (disable in System)' : 'Click Scan to search this preset';
+      });
+    });
+    $('hf-run-btn').addEventListener('click', async () => {
+      $('hf-run-btn').disabled = true;
+      $('hf-status-text').textContent = 'Scanning Hugging Face...';
+      try {
+        const d = await api('/api/models/discover', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ preset: state.hfPreset, query: $('hf-query-input').value.trim(), limit: 24 })
+        });
+        state.hfResults = Array.isArray(d.results) ? d.results : [];
+        $('hf-status-text').textContent = `Found ${state.hfResults.length} repos`;
+        renderHfResults();
+      } catch (err) {
+        $('hf-status-text').textContent = err.message;
+        toast(`HF scan failed: ${err.message}`, 'danger');
+      } finally {
+        $('hf-run-btn').disabled = false;
+      }
+    });
+
+    // Custom Repo Modal
+    $('open-custom-modal-btn').addEventListener('click', () => $('custom-modal').classList.remove('hidden'));
+    $('cm-save-btn').addEventListener('click', async () => {
+      const repo = $('cm-repo').value.trim();
+      if (!repo) { toast('Enter a Hugging Face repo ID.', 'danger'); $('cm-repo').focus(); return; }
+      try {
+        await api('/api/models/custom', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            repo_id: repo,
+            filename: $('cm-filename').value.trim() || null,
+            family: $('cm-family').value,
+            entry_type: $('cm-type').value
+          })
+        });
+        $('cm-repo').value = '';
+        $('cm-filename').value = '';
+        $('custom-modal').classList.add('hidden');
+        toast(`Added ${repo} to catalog.`, 'ok');
+        await refreshModels();
+      } catch (err) {
+        toast(`Save failed: ${err.message}`, 'danger');
+      }
+    });
+
+    // Gallery view events
+    $('gallery-search').addEventListener('input', renderGalleryView);
+    document.querySelectorAll('#gallery-type-seg button').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('#gallery-type-seg button').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        state.galType = b.dataset.type;
+        renderGalleryView();
+      });
+    });
+    document.querySelectorAll('#gallery-qual-seg button').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('#gallery-qual-seg button').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        state.galQual = b.dataset.qual;
+        renderGalleryView();
+      });
+    });
+    $('gallery-refresh-btn').addEventListener('click', async () => {
+      try { await refreshHistory(); toast('Gallery refreshed.'); }
+      catch (err) { toast(`Refresh failed: ${err.message}`, 'danger'); }
+    });
+
+    // Lightbox events
+    $('lb-prev-btn').addEventListener('click', () => {
+      if (!state.lbItems.length) return;
+      state.lbIndex = (state.lbIndex - 1 + state.lbItems.length) % state.lbItems.length;
+      state.lbZoom = null;
+      renderLightbox();
+    });
+    $('lb-next-btn').addEventListener('click', () => {
+      if (!state.lbItems.length) return;
+      state.lbIndex = (state.lbIndex + 1) % state.lbItems.length;
+      state.lbZoom = null;
+      renderLightbox();
+    });
+    $('lb-zoom-fit').addEventListener('click', () => { state.lbZoom = null; renderLightbox(); });
+    $('lb-zoom-100').addEventListener('click', () => { state.lbZoom = 1; renderLightbox(); });
+    $('lb-zoom-in').addEventListener('click', () => { state.lbZoom = Math.min(3, (state.lbZoom || 1) + 0.25); renderLightbox(); });
+    $('lb-zoom-out').addEventListener('click', () => { state.lbZoom = Math.max(0.5, (state.lbZoom || 1) - 0.25); renderLightbox(); });
+    $('lb-hq-btn').addEventListener('click', () => {
+      const it = state.lbItems[state.lbIndex];
+      closeLightbox();
+      promoteToHQ(it);
+    });
+    $('lb-enh-btn').addEventListener('click', () => {
+      const it = state.lbItems[state.lbIndex];
+      closeLightbox();
+      sendItemToEnhance(it);
+    });
+    $('lb-anim-btn').addEventListener('click', () => {
+      const it = state.lbItems[state.lbIndex];
+      closeLightbox();
+      sendItemToEasyI2V(it);
+    });
+
+    // Specs modal
+    $('specs-copy-btn').addEventListener('click', async () => {
+      const text = state.specsItem?.prompt || '';
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          ta.remove();
+        }
+        toast('Prompt copied.', 'ok');
+      } catch { toast('Clipboard unavailable.', 'danger'); }
+    });
+    $('specs-use-btn').addEventListener('click', () => {
+      const it = state.specsItem;
+      if (!it) return;
+      $('specs-modal').classList.add('hidden');
+      if (it.media_type === 'video') {
+        $('vid-prompt').value = it.prompt || '';
+        switchTab('video');
+      } else {
+        $('img-prompt').value = it.prompt || '';
+        switchTab('image');
+      }
+      toast('Prompt loaded.', 'ok');
+    });
+
+    // Modal close buttons & backdrop clicks
+    document.querySelectorAll('[data-close-modal]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const id = b.dataset.closeModal;
+        if (id === 'lightbox-modal') closeLightbox();
+        else $(id).classList.add('hidden');
+      });
+    });
+    document.querySelectorAll('.modal-backdrop').forEach((bd) => {
+      bd.addEventListener('click', (e) => {
+        if (e.target === bd) {
+          if (bd.id === 'lightbox-modal') closeLightbox();
+          else bd.classList.add('hidden');
+        }
+      });
+    });
+
+    // Global image paste (Cmd+V)
+    document.addEventListener('paste', async (e) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      const imgEntry = [...items].find((it) => it.type && it.type.startsWith('image/'));
+      if (!imgEntry) return;
+      const file = imgEntry.getAsFile();
+      if (!file) return;
+      if (!['easy', 'enhance', 'image', 'video'].includes(state.tab)) return;
+      try {
+        const d = await uploadFile(file);
+        if (!d) return;
+        if (state.tab === 'easy') {
+          state.easyFramePath = d.path; state.easyFrameUrl = d.url; state.easyFrameName = d.filename;
+          state.easyFrameMeta = `${d.width}×${d.height} · ${d.file_size_mb} MB`;
+          setEasyMode('i2v');
+        } else if (state.tab === 'enhance') {
+          state.enhSourcePath = d.path; state.enhSourceUrl = d.url; state.enhSourceName = d.filename;
+          state.enhSourceMeta = `${d.width}×${d.height} · ${d.file_size_mb} MB`;
+          state.enhResult = null;
+          renderEnhanceStage();
+        } else if (state.tab === 'image') {
+          state.imgI2IPath = d.path;
+          $('img-i2i-drop').classList.add('hidden');
+          $('img-i2i-card').classList.remove('hidden');
+          $('img-i2i-thumb').src = d.url;
+          $('img-i2i-name').textContent = d.filename;
+          $('img-i2i-meta').textContent = `${d.width}×${d.height} · ${d.file_size_mb} MB`;
+        } else if (state.tab === 'video') {
+          state.vidI2VPath = d.path;
+          $('vid-i2v-drop').classList.add('hidden');
+          $('vid-i2v-card').classList.remove('hidden');
+          $('vid-i2v-thumb').src = d.url;
+          $('vid-i2v-name').textContent = d.filename;
+          $('vid-i2v-meta').textContent = `${d.width}×${d.height} · ${d.file_size_mb} MB`;
+        }
+      } catch (err) { toast(`Paste upload failed: ${err.message}`, 'danger'); }
+    });
+
+    // Keyboard shortcuts
+    document.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        if (document.querySelector('.modal-backdrop:not(.hidden)')) return;
+        e.preventDefault();
+        if (state.tab === 'easy') runEasyGenerate();
+        else if (state.tab === 'image') runImageGenerate();
+        else if (state.tab === 'video') runVideoGenerate();
+        else if (state.tab === 'enhance') runEnhancePhoto();
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (!$('lightbox-modal').classList.contains('hidden')) closeLightbox();
+        $('custom-modal').classList.add('hidden');
+        $('specs-modal').classList.add('hidden');
+        $('sys-popover').classList.add('hidden');
+        $('sys-toggle-btn').setAttribute('aria-expanded', 'false');
+        $('logs-drawer').classList.add('hidden');
+        return;
+      }
+      if (!$('lightbox-modal').classList.contains('hidden')) {
+        if (e.key === 'ArrowLeft') $('lb-prev-btn').click();
+        if (e.key === 'ArrowRight') $('lb-next-btn').click();
+      }
+    });
+  }
+
+  async function refreshAppVersions() {
+    try {
+      const v = await api('/api/app/version');
+      const commit = v.studio_commit ? ` (${v.studio_commit})` : '';
+      $('sys-app-versions').textContent = `v${v.studio_version}${commit} · mlx-gen ${v.mlx_gen} · ltx ${v.ltx_2_mlx}`;
+    } catch {}
+  }
+
+  async function triggerStudioUpdate() {
+    if (state.activeJobId) {
+      toast('Stop the active render before updating.', 'danger');
+      return;
+    }
+    try {
+      const { job_id } = await api('/api/app/update', { method: 'POST' });
+      $('logs-drawer').classList.remove('hidden');
+      renderLogs();
+      attachJobStream(job_id, 'Updating app & MLX engines...', async () => {
+        await refreshAppVersions();
+        toast('Update complete. Restart the app to apply any code updates.', 'ok', 5000);
+      });
+    } catch (err) {
+      toast(`Update failed: ${err.message}`, 'danger');
+    }
+  }
+  window.triggerStudioUpdate = triggerStudioUpdate;
+
+  /* ---------------- Boot ---------------- */
+  (async function boot() {
+    applyTheme(state.theme);
+    initFlatRanges();
+    bindEvents();
+    addLog('AI Media Studio UI initialized.');
+
+    // Render initial tab immediately
+    switchTab(state.tab);
+
+    await Promise.allSettled([refreshStatus(), refreshModels(), refreshPresets(), refreshHistory(), refreshAppVersions()]);
+    renderEasyAutoLine();
+
+    // 4s visibility-aware poll
+    setInterval(() => {
+      if (!document.hidden) refreshStatus();
+    }, 4000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) refreshStatus();
+    });
+  })();
 })();

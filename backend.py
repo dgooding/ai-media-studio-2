@@ -14,6 +14,7 @@ from typing import Any
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
@@ -49,7 +50,9 @@ from studio_core.presets import get_presets_grouped
 from studio_core.runner import (
     JOB_MANAGER,
     delete_history_item,
+    get_app_versions,
     load_history,
+    start_app_update_job,
     start_download_job,
     start_enhance_job,
     start_image_job,
@@ -62,14 +65,25 @@ UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 THUMBS_DIR.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(title="AI Media Studio", version="1.0.0")
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "::1"])
 
 
 @app.middleware("http")
 async def _cache_outputs_headers(request: Request, call_next: Any) -> Response:
+    path = request.url.path
+    if path.startswith("/outputs/"):
+        rel = path[len("/outputs/") :]
+        parts = [p for p in rel.split("/") if p]
+        if (
+            rel == "history.json"
+            or path.endswith(".log")
+            or any(p.startswith(".") for p in parts)
+        ):
+            return Response(status_code=404)
     response = await call_next(request)
     if (
         request.method == "GET"
-        and request.url.path.startswith("/outputs/")
+        and path.startswith("/outputs/")
         and response.status_code < 400
         and "cache-control" not in response.headers
     ):
@@ -132,7 +146,7 @@ class QwenRecommendReq(BaseModel):
 
 class ImageGenReq(BaseModel):
     prompt: str
-    model: str = "AbstractFramework/z-image-turbo-8bit"
+    model: str = "darknight9121/FLUX.2-klein-base-9B-bucket-uncensored"
     lora: str = ""
     lora_scale: float = Field(default=0.8, ge=0.0, le=1.5)
     draft_preview: bool = True
@@ -149,7 +163,7 @@ class ImageGenReq(BaseModel):
 
 class VideoGenReq(BaseModel):
     prompt: str
-    model: str = "dgrauet/ltx-2.3-mlx-q8"
+    model: str = "MLXBits/ltx-2.3-10eros-v1.3-dmd-mlx-q4"
     lora: str = ""
     lora_scale: float = Field(default=0.8, ge=0.0, le=1.5)
     sync_audio: bool = True
@@ -306,11 +320,25 @@ def serve_thumbnail(rel_path: str, w: int = Query(default=360, ge=64, le=1600)) 
     )
 
 
+@app.get("/api/app/version")
+def api_app_version() -> dict[str, Any]:
+    return get_app_versions()
+
+
+@app.post("/api/app/update")
+def api_app_update() -> dict[str, Any]:
+    try:
+        return {"job_id": start_app_update_job()}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @app.get("/api/status")
 def api_status() -> dict[str, Any]:
     cfg = load_config()
+    safe_cfg = {k: v for k, v in cfg.items() if k != "omlx_admin_token"}
     return {
-        "config": cfg,
+        "config": safe_cfg,
         "memory": get_memory_telemetry(),
         "machine": get_machine_info(),
         "omlx": get_omlx_status(timeout=1.5),
