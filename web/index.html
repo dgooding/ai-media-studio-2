@@ -67,7 +67,7 @@
 
       <button class="btn btn-sm btn-danger-solid hidden" id="topbar-stop-btn" title="Stop active render">Stop</button>
 
-      <button class="btn btn-sm" id="open-simple-btn" type="button" title="Switch to easy Simple Mode">Simple</button>
+      <button class="btn btn-sm btn-easy-return" id="open-simple-btn" type="button" title="Return to Easy Mode (⌘⇧E)">&larr; Easy Mode</button>
 
       <button class="btn btn-sm" id="theme-toggle-btn" title="Switch Dark / Light theme">Light</button>
 
@@ -114,6 +114,8 @@
 
         <div style="display:flex; flex-direction:column; gap:6px; padding-top:6px; border-top:1px solid var(--border);">
           <div class="sys-row-sub" id="sys-app-versions" style="text-align:center;">v1.0.0</div>
+          <button class="btn btn-sm btn-easy-return btn-full" id="sys-easy-mode-btn" type="button">&larr; Switch to Easy Mode</button>
+          <button class="btn btn-sm btn-full" id="sys-check-release-btn" type="button">Check for App Release Update</button>
           <button class="btn btn-sm btn-full" id="sys-update-btn" type="button">Update App &amp; Engines</button>
           <button class="btn btn-sm btn-full" id="sys-open-logs-btn" type="button">Open Runner Logs</button>
           <button class="btn btn-sm btn-danger btn-full" id="sys-kill-btn" type="button">Kill Active Render &amp; Free RAM</button>
@@ -1238,6 +1240,7 @@
         <span class="tag signal" id="footer-queue-badge">QUEUE 0</span>
         <button class="bottom-bar-btn" id="footer-queue-clear" type="button" style="border-left:0; padding:0 10px;">Clear</button>
       </div>
+      <button class="bottom-bar-btn bottom-bar-easy" id="footer-easy-btn" type="button" title="Return to Easy Mode (⌘⇧E)">&larr; Easy Mode</button>
       <button class="bottom-bar-btn" id="logs-toggle-btn" type="button">
         <span>Logs</span>
         <span id="logs-count-badge">0</span>
@@ -1251,15 +1254,16 @@
       <div class="smp-brand">
         <div class="brand-mark">MLX</div>
         <span class="smp-brand-title">AI Media Studio</span>
+        <span class="smp-mode-pill">Easy Mode</span>
         <span class="smp-privacy" id="smp-privacy-pill" title="Everything runs privately on your Mac">
           <span class="sq-dot ok" id="smp-privacy-dot"></span>
-          <span id="smp-privacy-text">Private · Offline</span>
+          <span id="smp-privacy-text">Private · On-Device</span>
         </span>
       </div>
       <div class="smp-top-actions">
         <button class="btn smp-top-btn" id="smp-gallery-btn" type="button">My Creations</button>
         <button class="btn smp-top-btn" id="smp-theme-btn" type="button">Light</button>
-        <button class="btn smp-top-btn btn-primary" id="open-studio-btn" type="button" title="Open the full 8-tab Studio workbench">Studio Mode</button>
+        <button class="btn smp-top-btn btn-primary" id="open-studio-btn" type="button" title="Open the full 8-tab Studio workbench (press ⌘⇧E anytime to return to Easy Mode)">Studio Mode</button>
       </div>
     </header>
 
@@ -1282,8 +1286,22 @@
           <p class="smp-sub">Everything stays private on your Mac. Pick one option below to start.</p>
         </div>
 
+        <div class="smp-onboarding-card hidden" id="smp-onboarding-card" role="region" aria-label="First-time setup">
+          <div class="smp-onboard-copy">
+            <strong>Get Ready in One Click</strong>
+            <span class="smp-onboard-hw" id="smp-onboard-hw">Apple Silicon · On-Device</span>
+            <p>Fix a Photo works right away with zero downloads. Download a free on-device starter model once to unlock instant offline picture creation.</p>
+          </div>
+          <div class="smp-onboard-actions">
+            <button class="btn btn-primary smp-btn-md" id="smp-onboard-dl-btn" type="button">Download Starter Model</button>
+            <button class="btn smp-btn-md" id="smp-onboard-models-btn" type="button">Browse All Models</button>
+            <button class="btn btn-ghost smp-btn-md" id="smp-onboard-dismiss" type="button">Dismiss</button>
+          </div>
+        </div>
+
         <div class="smp-card-grid">
           <button class="smp-card" type="button" data-smp-go="fix">
+            <span class="smp-card-badge is-ready" id="smp-badge-fix">Ready Now</span>
             <span class="smp-card-icon">
               <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16"/><path d="M12 4v16"/><path d="M7 9l2 2-2 2M17 9l-2 2 2 2"/></svg>
             </span>
@@ -1293,6 +1311,7 @@
           </button>
 
           <button class="smp-card" type="button" data-smp-go="3d">
+            <span class="smp-card-badge" id="smp-badge-3d">Checking…</span>
             <span class="smp-card-icon">
               <svg viewBox="0 0 24 24"><path d="M12 3l9 5v8l-9 5-9-5V8l9-5z"/><path d="M12 13v8M12 13l9-5M12 13L3 8"/></svg>
             </span>
@@ -1302,6 +1321,7 @@
           </button>
 
           <button class="smp-card" type="button" data-smp-go="animate">
+            <span class="smp-card-badge" id="smp-badge-animate">Checking…</span>
             <span class="smp-card-icon">
               <svg viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="14"/><path d="M16 10l6-3.5v11L16 14"/><path d="M7 10v4l3.5-2L7 10z"/></svg>
             </span>
@@ -1311,6 +1331,7 @@
           </button>
 
           <button class="smp-card" type="button" data-smp-go="picture">
+            <span class="smp-card-badge" id="smp-badge-picture">Checking…</span>
             <span class="smp-card-icon">
               <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16"/><path d="M3 16l5-5 4 4 4-4 5 5"/><rect x="7" y="7.5" width="2.5" height="2.5"/></svg>
             </span>

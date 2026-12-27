@@ -141,6 +141,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         // View menu
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
+        let easyModeItem = viewMenu.addItem(withTitle: "Switch to Easy Mode", action: #selector(switchToEasyMode), keyEquivalent: "e")
+        easyModeItem.keyEquivalentModifierMask = [.command, .shift]
+        viewMenu.addItem(withTitle: "Switch to Studio Mode", action: #selector(switchToStudioMode), keyEquivalent: "")
+        viewMenu.addItem(.separator())
         viewMenu.addItem(withTitle: "Reload", action: #selector(reloadPage), keyEquivalent: "r")
         viewMenu.addItem(.separator())
         viewMenu.addItem(withTitle: "Actual Size", action: #selector(zoomReset), keyEquivalent: "0")
@@ -168,6 +172,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     @objc private func reloadPage() {
         webView.reload()
+    }
+
+    @objc private func switchToEasyMode() {
+        webView.evaluateJavaScript("window.setStudioUiMode && window.setStudioUiMode('simple')", completionHandler: nil)
+    }
+
+    @objc private func switchToStudioMode() {
+        webView.evaluateJavaScript("window.setStudioUiMode && window.setStudioUiMode('studio')", completionHandler: nil)
     }
 
     @objc private func checkForUpdates() {

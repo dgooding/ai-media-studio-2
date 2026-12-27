@@ -182,6 +182,7 @@
     smpAnimResult: null,
     smpPicLook: 'natural realistic photograph, crisp clear detail, authentic lighting',
     smpPicResult: null,
+    smpOnboardDismissed: false,
 
     // Lightbox & Specs
     lbItems: [],
@@ -302,11 +303,21 @@
     return false;
   }
 
-  function pickBestModel(mode) {
+  function pickBestModel(mode, opts = {}) {
+    const commercialFirst = !!opts.commercialFirst;
+    const totalRam = (state.machine && state.machine.ram_gb) || 64;
     const cached = state.models.filter((m) => m.downloaded && m.role === 'checkpoint' && supportsMode(m, mode));
     if (!cached.length) return null;
     cached.sort((a, b) => {
-      if (!!a.unfiltered !== !!b.unfiltered) return a.unfiltered ? -1 : 1;
+      if (commercialFirst) {
+        if (!!a.commercial_ok !== !!b.commercial_ok) return a.commercial_ok ? -1 : 1;
+        if (!!a.unfiltered !== !!b.unfiltered) return a.unfiltered ? 1 : -1;
+        const aFit = (a.est_ram_gb || 16) <= totalRam * 0.6;
+        const bFit = (b.est_ram_gb || 16) <= totalRam * 0.6;
+        if (aFit !== bFit) return aFit ? -1 : 1;
+      } else {
+        if (!!a.unfiltered !== !!b.unfiltered) return a.unfiltered ? -1 : 1;
+      }
       if (!!a.recommended !== !!b.recommended) return a.recommended ? -1 : 1;
       if (mode !== 'image' && !!a.supports_audio !== !!b.supports_audio) return a.supports_audio ? -1 : 1;
       return (a.est_ram_gb || 16) - (b.est_ram_gb || 16);
@@ -314,10 +325,20 @@
     return cached[0];
   }
 
-  function pickRecommendedUncached(mode) {
+  function pickRecommendedUncached(mode, opts = {}) {
+    const commercialFirst = !!opts.commercialFirst;
+    const totalRam = (state.machine && state.machine.ram_gb) || 64;
     const candidates = state.models.filter((m) => !m.downloaded && !m.gated && m.role === 'checkpoint' && supportsMode(m, mode));
     candidates.sort((a, b) => {
-      if (!!a.unfiltered !== !!b.unfiltered) return a.unfiltered ? -1 : 1;
+      if (commercialFirst) {
+        if (!!a.commercial_ok !== !!b.commercial_ok) return a.commercial_ok ? -1 : 1;
+        if (!!a.unfiltered !== !!b.unfiltered) return a.unfiltered ? 1 : -1;
+        const aFit = (a.est_ram_gb || 16) <= totalRam * 0.6;
+        const bFit = (b.est_ram_gb || 16) <= totalRam * 0.6;
+        if (aFit !== bFit) return aFit ? -1 : 1;
+      } else {
+        if (!!a.unfiltered !== !!b.unfiltered) return a.unfiltered ? -1 : 1;
+      }
       if (!!a.recommended !== !!b.recommended) return a.recommended ? -1 : 1;
       if (mode !== 'image' && !!a.supports_audio !== !!b.supports_audio) return a.supports_audio ? -1 : 1;
       return (a.est_ram_gb || 16) - (b.est_ram_gb || 16);
@@ -729,8 +750,9 @@
       if (smpPill) {
         smpPill.classList.toggle('is-online', !netLocked);
         $('smp-privacy-dot').className = netLocked ? 'sq-dot ok' : 'sq-dot signal';
-        $('smp-privacy-text').textContent = netLocked ? 'Private · Offline' : 'Online Allowed';
+        $('smp-privacy-text').textContent = netLocked ? 'Private · On-Device' : 'Online Allowed';
       }
+      renderSimpleOnboardingAndBadges();
 
       $('hf-status-text').textContent = netLocked
         ? 'Offline Lock active — clicking Scan will ask to allow once'
@@ -765,6 +787,7 @@
       if (state.tab === 'scene') renderSceneRail();
       if (state.tab === 'world') renderWorldEngineRow();
       renderSimpleDownloadBoxes();
+      renderSimpleOnboardingAndBadges();
     } catch (err) {
       addLog(`Failed to load models: ${err.message}`, 'error');
     }
@@ -2561,9 +2584,11 @@
       const isPartial = !m.downloaded && !!m.incomplete;
       const isDel = state.modelConfirmDelRepo === m.repo_id;
       const sizeTag = m.downloaded ? (m.disk_size_human || 'CACHED') : (m.est_ram_gb ? `~${m.est_ram_gb} GB` : 'REMOTE');
+      const ramGb = (state.machine && state.machine.ram_gb) || 64;
       const thirdTag = isPartial
         ? `<span class="tag danger">PARTIAL ${escapeHtml(m.partial_size_human || '')}</span>`
-        : (m.gated && !m.hf_token_present ? '<span class="tag danger">GATED</span>' : (m.hw_fit === 'recommended' ? '<span class="tag">64GB FIT</span>' : (m.family ? `<span class="tag">${escapeHtml(String(m.family).toUpperCase())}</span>` : '')));
+        : (m.gated && !m.hf_token_present ? '<span class="tag danger">GATED</span>' : (m.hw_fit === 'recommended' ? `<span class="tag">${ramGb}GB FIT</span>` : (m.family ? `<span class="tag">${escapeHtml(String(m.family).toUpperCase())}</span>` : '')));
+      const licTag = `<span class="tag ${m.commercial_ok ? 'ok' : ''}" title="${m.commercial_ok ? 'Permissive commercial license' : 'Check model license before commercial use'}">${escapeHtml(String(m.license || 'COMMUNITY').toUpperCase())}</span>`;
       let actionsHtml = '';
       if (m.downloaded) {
         actionsHtml = `<button class="btn btn-sm ${isDel ? 'btn-danger-solid' : 'btn-danger'}" type="button" data-del-cache="${escapeHtml(m.repo_id)}">${isDel ? 'Confirm?' : 'Delete'}</button>`;
@@ -2587,6 +2612,7 @@
               ${m.unfiltered ? '<span class="tag ok">UNFILTERED</span>' : `<span class="tag">${escapeHtml(String(m.category || 'MODEL').toUpperCase())}</span>`}
               <span class="tag">${escapeHtml(sizeTag)}</span>
               ${thirdTag}
+              ${licTag}
             </div>
           </div>
           <div class="m-card-foot">
@@ -2869,12 +2895,14 @@
       clearUnusedVideos('__none__');
       renderSimpleView();
       renderSimpleDownloadBoxes();
+      renderSimpleOnboardingAndBadges();
       renderSimpleRecentAndCreations();
     } else {
       destroySimple3dViewer();
       switchTab(state.tab);
     }
   }
+  window.setStudioUiMode = applyUiMode;
 
   function openSimpleView(view, task = null) {
     state.smpView = view;
@@ -2933,8 +2961,8 @@
     const box3d = $('smp-3d-dl-box');
     if (box3d) box3d.classList.toggle('hidden', sharpOk || !state.models.length);
 
-    const bestVid = pickBestModel('i2v');
-    const uncachedVid = !bestVid ? pickRecommendedUncached('i2v') : null;
+    const bestVid = pickBestModel('i2v', { commercialFirst: true });
+    const uncachedVid = !bestVid ? pickRecommendedUncached('i2v', { commercialFirst: true }) : null;
     const boxAnim = $('smp-anim-dl-box');
     if (boxAnim) {
       boxAnim.classList.toggle('hidden', !!bestVid || !uncachedVid);
@@ -2944,14 +2972,56 @@
       }
     }
 
-    const bestImg = pickBestModel('image');
-    const uncachedImg = !bestImg ? pickRecommendedUncached('image') : null;
+    const bestImg = pickBestModel('image', { commercialFirst: true });
+    const uncachedImg = !bestImg ? pickRecommendedUncached('image', { commercialFirst: true }) : null;
     const boxPic = $('smp-pic-dl-box');
     if (boxPic) {
       boxPic.classList.toggle('hidden', !!bestImg || !uncachedImg);
       if (uncachedImg) {
         $('smp-pic-dl-text').textContent = `Download ${shortModelName(uncachedImg.id)} once so picture creation works offline.`;
         $('smp-pic-dl-btn').dataset.repo = uncachedImg.repo_id || uncachedImg.id;
+      }
+    }
+  }
+
+  function renderSimpleOnboardingAndBadges() {
+    const setBadge = (id, ready, readyLabel, setupLabel) => {
+      const el = $(id);
+      if (!el) return;
+      el.textContent = ready ? readyLabel : setupLabel;
+      el.classList.toggle('is-ready', !!ready);
+      el.classList.toggle('is-setup', !ready);
+    };
+
+    if (!state.models.length) {
+      setBadge('smp-badge-fix', true, 'Ready Now', 'Ready Now');
+      return;
+    }
+
+    const sharp = state.models.find((m) => m.id === 'apple/Sharp' || m.engine === 'ml-sharp');
+    const bestVid = pickBestModel('i2v', { commercialFirst: true });
+    const bestImg = pickBestModel('image', { commercialFirst: true });
+
+    setBadge('smp-badge-fix', true, 'Ready Now', 'Ready Now');
+    setBadge('smp-badge-3d', !!(sharp && sharp.downloaded), 'Ready', '1-click setup');
+    setBadge('smp-badge-animate', !!bestVid, 'Ready', '1-click setup');
+    setBadge('smp-badge-picture', !!bestImg, 'Ready', '1-click setup');
+
+    const card = $('smp-onboarding-card');
+    if (!card) return;
+    const starterImg = !bestImg ? pickRecommendedUncached('image', { commercialFirst: true }) : null;
+    const shouldShow = !state.smpOnboardDismissed && !bestImg && !!starterImg;
+    card.classList.toggle('hidden', !shouldShow);
+    if (shouldShow) {
+      const hw = state.machine && state.machine.summary
+        ? state.machine.summary
+        : `${(state.machine && state.machine.ram_gb) || 64} GB Unified Memory`;
+      const hwEl = $('smp-onboard-hw');
+      if (hwEl) hwEl.textContent = hw;
+      const dlBtn = $('smp-onboard-dl-btn');
+      if (dlBtn) {
+        dlBtn.dataset.repo = starterImg.repo_id || starterImg.id;
+        dlBtn.textContent = `Download Starter (${shortModelName(starterImg.id)})`;
       }
     }
   }
@@ -3183,7 +3253,7 @@
       toast('Choose a photo first.', 'danger');
       return;
     }
-    const best = pickBestModel('i2v');
+    const best = pickBestModel('i2v', { commercialFirst: true });
     if (!best) {
       toast('Click Download Helper first to install a video model.', 'danger');
       return;
@@ -3227,7 +3297,7 @@
       $('smp-pic-prompt').focus();
       return;
     }
-    const best = pickBestModel('image');
+    const best = pickBestModel('image', { commercialFirst: true });
     if (!best) {
       toast('Click Download Helper first to install a picture model.', 'danger');
       return;
@@ -3266,8 +3336,29 @@
   }
 
   function bindSimpleEvents() {
-    $('open-simple-btn').addEventListener('click', () => applyUiMode('simple'));
-    $('open-studio-btn').addEventListener('click', () => applyUiMode('studio'));
+    const returnToEasy = () => {
+      applyUiMode('simple');
+      toast('Switched to Easy Mode', 'ok', 2000);
+    };
+    $('open-simple-btn').addEventListener('click', returnToEasy);
+    $('footer-easy-btn')?.addEventListener('click', returnToEasy);
+    $('sys-easy-mode-btn')?.addEventListener('click', returnToEasy);
+    $('open-studio-btn').addEventListener('click', () => {
+      applyUiMode('studio');
+      toast('Studio Mode — press ⌘⇧E or click ← Easy Mode anytime to return', 'ok', 3000);
+    });
+    $('smp-onboard-dl-btn')?.addEventListener('click', () => {
+      const repo = $('smp-onboard-dl-btn')?.dataset.repo;
+      if (repo) triggerDownloadModel(repo);
+    });
+    $('smp-onboard-models-btn')?.addEventListener('click', () => {
+      applyUiMode('studio');
+      switchTab('models');
+    });
+    $('smp-onboard-dismiss')?.addEventListener('click', () => {
+      state.smpOnboardDismissed = true;
+      $('smp-onboarding-card')?.classList.add('hidden');
+    });
     $('smp-theme-btn').addEventListener('click', () => applyTheme(state.theme === 'dark' ? 'light' : 'dark'));
     $('smp-gallery-btn').addEventListener('click', () => openSimpleView('creations'));
     $('smp-see-all-btn').addEventListener('click', () => openSimpleView('creations'));
@@ -3487,6 +3578,10 @@
       $('sys-popover').classList.add('hidden');
       $('logs-drawer').classList.remove('hidden');
       renderLogs();
+    });
+    $('sys-check-release-btn')?.addEventListener('click', () => {
+      $('sys-popover').classList.add('hidden');
+      checkForReleaseUpdate();
     });
     $('sys-update-btn').addEventListener('click', () => {
       $('sys-popover').classList.add('hidden');
@@ -4198,6 +4293,19 @@
 
     // Keyboard shortcuts
     document.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'e') {
+        e.preventDefault();
+        const next = state.uiMode === 'studio' ? 'simple' : 'studio';
+        applyUiMode(next);
+        toast(
+          next === 'simple'
+            ? 'Switched to Easy Mode'
+            : 'Studio Mode — press ⌘⇧E or click ← Easy Mode anytime to return',
+          'ok',
+          2400
+        );
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         if (document.querySelector('.modal-backdrop:not(.hidden)')) return;
         e.preventDefault();
@@ -4244,6 +4352,28 @@
     } catch {}
   }
 
+  async function checkForReleaseUpdate() {
+    const allowed = await confirmOnlineAction({
+      action: 'Check GitHub Releases for a newer app version',
+      target: 'api.github.com'
+    });
+    if (!allowed) return;
+    try {
+      const res = await api('/api/app/check-release', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ allow_online_once: true })
+      });
+      if (res.update_available) {
+        toast(`Update available: v${res.latest_version} (current v${res.current_version})`, 'ok', 6000);
+      } else {
+        toast(`You are up to date (v${res.current_version})`, 'ok', 3500);
+      }
+    } catch (err) {
+      toast(`Release check failed: ${err.message}`, 'danger');
+    }
+  }
+
   async function triggerStudioUpdate() {
     if (state.activeJobId) {
       toast('Stop the active render before updating.', 'danger');
@@ -4285,6 +4415,7 @@
     await Promise.allSettled([refreshStatus(), refreshModels(), refreshPresets(), refreshHistory(), refreshAppVersions()]);
     renderEasyAutoLine();
     renderSimpleDownloadBoxes();
+    renderSimpleOnboardingAndBadges();
     renderSimpleRecentAndCreations();
 
     // 4s visibility-aware poll
