@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>AI Media Studio</title>
 <link rel="icon" href="/favicon.ico" />
-<script>(function(){try{var t=localStorage.getItem('studio_theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<script src="/theme.js"></script>
 <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -44,6 +44,10 @@
     </nav>
 
     <div class="top-right">
+      <div class="status-readout" id="topbar-net" title="Strict offline mode — outbound network blocked unless you confirm an action">
+        <span class="sq-dot ok" id="topbar-net-dot"></span>
+        <span id="topbar-net-text">OFFLINE</span>
+      </div>
       <div class="status-readout hide-md" id="topbar-llm" title="Local oMLX status">
         <span class="sq-dot" id="topbar-llm-dot"></span>
         <span id="topbar-llm-text">LLM --</span>
@@ -72,7 +76,7 @@
         <div class="sys-row">
           <div>
             <div class="sys-row-title">Offline Lock</div>
-            <div class="sys-row-sub">Block Hugging Face calls</div>
+            <div class="sys-row-sub">Zero outbound calls; online actions ask first</div>
           </div>
           <button class="switch on" id="sys-offline-switch" aria-label="Toggle Offline Lock"></button>
         </div>
@@ -1010,6 +1014,35 @@
       <div class="lb-foot">
         <span id="lb-prompt" class="muted truncate"></span>
         <span class="mono dim" style="white-space:nowrap;" id="lb-meta"></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- One-Time Online Action Confirmation Modal -->
+  <div class="modal-backdrop hidden" id="online-confirm-modal" role="dialog" aria-modal="true" aria-label="Allow One-Time Online Action">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span class="modal-title">Allow One-Time Online Action</span>
+        <button class="btn btn-sm" id="oc-close-btn" type="button">Close</button>
+      </div>
+      <div class="modal-body">
+        <div class="specs-grid">
+          <div class="spec-cell">
+            <div class="spec-k">Action</div>
+            <div class="spec-v" id="oc-action">--</div>
+          </div>
+          <div class="spec-cell">
+            <div class="spec-k">Destination</div>
+            <div class="spec-v mono" id="oc-target">--</div>
+          </div>
+        </div>
+        <div class="muted" style="font-size:12px; line-height:1.5;">
+          Offline Lock is active. Allow a single outbound request for this action only? Offline Lock stays ON afterward.
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" id="oc-cancel-btn" type="button">Cancel</button>
+        <button class="btn btn-primary" id="oc-confirm-btn" type="button">Allow Once</button>
       </div>
     </div>
   </div>

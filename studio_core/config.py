@@ -127,10 +127,11 @@ def load_config() -> dict[str, Any]:
 
 
 def save_config(cfg: dict[str, Any]) -> dict[str, Any]:
-    """Persist config.json atomically."""
+    """Persist config.json atomically with owner-only permissions (0600)."""
     STUDIO_HOME.mkdir(parents=True, exist_ok=True)
     tmp_path = CONFIG_PATH.with_suffix(".tmp")
     tmp_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    os.chmod(tmp_path, 0o600)
     os.replace(tmp_path, CONFIG_PATH)
     return cfg
 

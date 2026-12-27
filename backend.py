@@ -5,11 +5,23 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
+
+# Strict offline & zero-telemetry process defaults (set before importing huggingface_hub/mlx callers)
+os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+os.environ["DO_NOT_TRACK"] = "1"
+os.environ["ANONYMIZED_TELEMETRY"] = "False"
+os.environ["DISABLE_TELEMETRY"] = "1"
+os.environ["PYTORCH_NO_TELEMETRY"] = "1"
+os.environ["GRADIO_ANALYTICS_ENABLED"] = "False"
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
@@ -71,8 +83,47 @@ app = FastAPI(title="AI Media Studio", version="1.0.0")
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "::1"])
 
 
+_CSP_HEADER = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "media-src 'self' blob:; "
+    "connect-src 'self'; "
+    "font-src 'self'; "
+    "object-src 'none'; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
+
+
 @app.middleware("http")
 async def _cache_outputs_headers(request: Request, call_next: Any) -> Response:
+    # Block cross-site / CSRF mutating requests from external origins
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        sec_fetch = (request.headers.get("sec-fetch-site") or "").strip().lower()
+        if sec_fetch and sec_fetch not in {"same-origin", "none"}:
+            return Response(
+                status_code=403,
+                content=json.dumps({"detail": "Cross-site request blocked."}),
+                media_type="application/json",
+            )
+        origin = (request.headers.get("origin") or "").strip()
+        if origin:
+            parsed = urlparse(origin)
+            host_hdr = (request.headers.get("host") or "").strip().lower()
+            if (
+                parsed.scheme != "http"
+                or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
+                or parsed.netloc.lower() != host_hdr
+            ):
+                return Response(
+                    status_code=403,
+                    content=json.dumps({"detail": "Cross-origin request blocked."}),
+                    media_type="application/json",
+                )
+
     path = request.url.path
     if path.startswith("/outputs/"):
         rel = path[len("/outputs/") :]
@@ -84,6 +135,12 @@ async def _cache_outputs_headers(request: Request, call_next: Any) -> Response:
         ):
             return Response(status_code=404)
     response = await call_next(request)
+    response.headers["Content-Security-Policy"] = _CSP_HEADER
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
     if (
         request.method == "GET"
         and path.startswith("/outputs/")
@@ -118,10 +175,24 @@ class DiscoverModelsReq(BaseModel):
     preset: str = "unfiltered_video"
     query: str = ""
     limit: int = Field(default=25, ge=1, le=50)
+    allow_online_once: bool = False
 
 
 class DownloadReq(BaseModel):
     repo_id: str
+    allow_online_once: bool = False
+
+
+class AppUpdateReq(BaseModel):
+    allow_online_once: bool = False
+
+
+def _require_online_permission(allow_online_once: bool, action: str) -> None:
+    if load_config().get("offline_lock", True) and not allow_online_once:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Offline Lock is active. Confirm one-time online access to {action}, or disable Offline Lock in System.",
+        )
 
 
 class EnhanceReq(BaseModel):
@@ -284,6 +355,11 @@ def serve_js() -> FileResponse:
     return FileResponse(WEB_DIR / "app.js", media_type="application/javascript", headers=_NO_CACHE_HEADERS)
 
 
+@app.get("/theme.js")
+def serve_theme_js() -> FileResponse:
+    return FileResponse(WEB_DIR / "theme.js", media_type="application/javascript", headers=_NO_CACHE_HEADERS)
+
+
 @app.get("/api/thumb/{rel_path:path}")
 def serve_thumbnail(rel_path: str, w: int = Query(default=360, ge=64, le=1600)) -> FileResponse:
     """Generate and disk-cache fast JPEG thumbnails/posters for large PNGs and videos."""
@@ -354,7 +430,8 @@ def api_app_version() -> dict[str, Any]:
 
 
 @app.post("/api/app/update")
-def api_app_update() -> dict[str, Any]:
+def api_app_update(req: AppUpdateReq | None = None) -> dict[str, Any]:
+    _require_online_permission(bool(req and req.allow_online_once), "update AI Media Studio and MLX engines")
     try:
         return {"job_id": start_app_update_job()}
     except RuntimeError as exc:
@@ -367,6 +444,12 @@ def api_status() -> dict[str, Any]:
     safe_cfg = {k: v for k, v in cfg.items() if k != "omlx_admin_token"}
     return {
         "config": safe_cfg,
+        "security": {
+            "offline_lock": bool(safe_cfg.get("offline_lock", True)),
+            "loopback_only": True,
+            "csp_enforced": True,
+            "telemetry_disabled": True,
+        },
         "memory": get_memory_telemetry(),
         "machine": get_machine_info(),
         "omlx": get_omlx_status(timeout=1.5),
@@ -452,6 +535,7 @@ def api_add_custom_model(req: CustomModelReq) -> dict[str, Any]:
 
 @app.post("/api/models/discover")
 def api_discover_models(req: DiscoverModelsReq) -> dict[str, Any]:
+    _require_online_permission(req.allow_online_once, "scan Hugging Face Hub for new models")
     omlx_up = get_omlx_status(timeout=0.6).get("online", True)
     results = discover_hf_models(
         preset=req.preset,
@@ -474,6 +558,7 @@ def api_import_model(entry: dict[str, Any]) -> dict[str, Any]:
 
 @app.post("/api/download")
 def api_download(req: DownloadReq) -> dict[str, Any]:
+    _require_online_permission(req.allow_online_once, "download model weights from Hugging Face")
     try:
         job_id = start_download_job(req.repo_id)
         return _job_start_response(job_id)

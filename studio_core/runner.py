@@ -830,8 +830,15 @@ class JobManager:
         cur_path = env.get("PATH", "")
         if venv_bin not in cur_path.split(os.pathsep):
             env["PATH"] = f"{venv_bin}{os.pathsep}{cur_path}" if cur_path else venv_bin
-        cfg = load_config()
-        if cfg.get("offline_lock", True) and not allow_network:
+        # Always disable telemetry in every subprocess
+        env["HF_HUB_DISABLE_TELEMETRY"] = "1"
+        env["DO_NOT_TRACK"] = "1"
+        env["ANONYMIZED_TELEMETRY"] = "False"
+        env["DISABLE_TELEMETRY"] = "1"
+        env["PYTORCH_NO_TELEMETRY"] = "1"
+        env["GRADIO_ANALYTICS_ENABLED"] = "False"
+        if not allow_network:
+            # Inference jobs are unconditionally offline, even if Offline Lock is toggled off
             env["HF_HUB_OFFLINE"] = "1"
             env["TRANSFORMERS_OFFLINE"] = "1"
         else:

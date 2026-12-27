@@ -14,6 +14,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from PIL import Image
@@ -44,7 +45,7 @@ def _wait_omlx(online: bool, timeout: float = 10.0) -> bool:
 def _omlx_server_alive(timeout: float = 0.8) -> bool:
     """True when the oMLX HTTP server process answers /health (model may be lazy-unloaded)."""
     try:
-        with httpx.Client(timeout=timeout) as client:
+        with httpx.Client(timeout=timeout, trust_env=False) as client:
             return client.get(f"{_root_url()}/health").status_code == 200
     except Exception:
         return False
@@ -119,7 +120,11 @@ def _extract_json_block(text: str) -> dict[str, Any] | None:
 
 def _base_url() -> str:
     cfg = load_config()
-    return str(cfg.get("omlx_base_url", "http://127.0.0.1:8000/v1")).rstrip("/")
+    raw = str(cfg.get("omlx_base_url", "http://127.0.0.1:8000/v1")).strip().rstrip("/")
+    parsed = urlparse(raw)
+    if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}:
+        return "http://127.0.0.1:8000/v1"
+    return raw
 
 
 def _root_url() -> str:
@@ -132,7 +137,7 @@ def get_omlx_status(timeout: float = 2.0) -> dict[str, Any]:
     base = _base_url()
     root = _root_url()
     try:
-        with httpx.Client(timeout=timeout) as client:
+        with httpx.Client(timeout=timeout, trust_env=False) as client:
             resp = client.get(f"{base}/models")
             resp.raise_for_status()
             payload = resp.json()
@@ -239,7 +244,7 @@ def offload_omlx_if_needed(required_gb: float, force: bool = False, keep_small_l
     if token:
         headers = {"Authorization": f"Bearer {token}"}
         try:
-            with httpx.Client(timeout=8.0, headers=headers) as client:
+            with httpx.Client(timeout=8.0, headers=headers, trust_env=False) as client:
                 loaded = status.get("loaded_models") or ([status["model_id"]] if status.get("model_id") else [])
                 # Keep small LLMs resident next to renders: unload only models
                 # larger than small_max (big 35B/95B checkpoints).
@@ -436,7 +441,7 @@ def _chat_completion(
         raise RuntimeError("Local oMLX server is offline or has no model loaded.")
     model_id = status["model_id"]
     base = status["base_url"]
-    with httpx.Client(timeout=timeout) as client:
+    with httpx.Client(timeout=timeout, trust_env=False) as client:
         resp = client.post(
             f"{base}/chat/completions",
             json={

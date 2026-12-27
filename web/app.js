@@ -485,6 +485,28 @@
     }
   }
 
+  let _onlineConfirmResolver = null;
+
+  function resolveOnlineConfirm(allowed) {
+    $('online-confirm-modal').classList.add('hidden');
+    if (_onlineConfirmResolver) {
+      const r = _onlineConfirmResolver;
+      _onlineConfirmResolver = null;
+      r(!!allowed);
+    }
+  }
+
+  function confirmOnlineAction({ action, target }) {
+    if (!state.config.offline_lock) return Promise.resolve(true);
+    if (_onlineConfirmResolver) resolveOnlineConfirm(false);
+    $('oc-action').textContent = action || 'Online request';
+    $('oc-target').textContent = target || 'External host';
+    $('online-confirm-modal').classList.remove('hidden');
+    return new Promise((resolve) => {
+      _onlineConfirmResolver = resolve;
+    });
+  }
+
   /* ---------------- Data Refresh ---------------- */
   let statusInFlight = false;
   async function refreshStatus() {
@@ -521,7 +543,16 @@
       const q = state.config.ltx_default_quant || 'q8';
       document.querySelectorAll('#sys-quant-seg button').forEach((b) => b.classList.toggle('active', b.dataset.quant === q));
 
-      $('hf-status-text').textContent = state.config.offline_lock ? 'Offline Lock is ON (disable in System)' : 'Ready to scan Hugging Face';
+      const netLocked = state.config.offline_lock !== false;
+      $('topbar-net-dot').className = netLocked ? 'sq-dot ok' : 'sq-dot signal';
+      $('topbar-net-text').textContent = netLocked ? 'OFFLINE' : 'ONLINE';
+      $('topbar-net').title = netLocked
+        ? 'Strict offline mode — outbound network blocked unless you confirm an action'
+        : 'Offline Lock is disabled — online actions proceed without confirmation';
+
+      $('hf-status-text').textContent = netLocked
+        ? 'Offline Lock active — clicking Scan will ask to allow once'
+        : 'Ready to scan Hugging Face';
 
       if (d.active_job && d.active_job.id) {
         if (!state.activeSource || state.activeJobId !== d.active_job.id) {
@@ -663,11 +694,16 @@
 
   async function triggerDownloadModel(repoId) {
     if (!repoId) return;
+    const allowed = await confirmOnlineAction({
+      action: `Download model ${repoId}`,
+      target: 'huggingface.co'
+    });
+    if (!allowed) return;
     try {
       const res = await api('/api/download', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ repo_id: repoId })
+        body: JSON.stringify({ repo_id: repoId, allow_online_once: true })
       });
       handleJobSubmission(res, `Downloading ${repoId}...`, () => {
         toast(`Downloaded ${repoId}`, 'ok');
@@ -2209,17 +2245,29 @@
         state.hfPreset = b.dataset.preset;
         state.hfResults = [];
         renderHfResults();
-        $('hf-status-text').textContent = state.config.offline_lock ? 'Offline Lock is ON (disable in System)' : 'Click Scan to search this preset';
+        $('hf-status-text').textContent = state.config.offline_lock
+          ? 'Offline Lock active — clicking Scan will ask to allow once'
+          : 'Click Scan to search this preset';
       });
     });
     $('hf-run-btn').addEventListener('click', async () => {
+      const allowed = await confirmOnlineAction({
+        action: 'Scan Hugging Face Hub for new models',
+        target: 'huggingface.co/api/models'
+      });
+      if (!allowed) return;
       $('hf-run-btn').disabled = true;
       $('hf-status-text').textContent = 'Scanning Hugging Face...';
       try {
         const d = await api('/api/models/discover', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ preset: state.hfPreset, query: $('hf-query-input').value.trim(), limit: 24 })
+          body: JSON.stringify({
+            preset: state.hfPreset,
+            query: $('hf-query-input').value.trim(),
+            limit: 24,
+            allow_online_once: true
+          })
         });
         state.hfResults = Array.isArray(d.results) ? d.results : [];
         $('hf-status-text').textContent = `Found ${state.hfResults.length} repos`;
@@ -2347,6 +2395,14 @@
       toast('Prompt loaded.', 'ok');
     });
 
+    // Online confirmation modal events
+    $('oc-close-btn').addEventListener('click', () => resolveOnlineConfirm(false));
+    $('oc-cancel-btn').addEventListener('click', () => resolveOnlineConfirm(false));
+    $('oc-confirm-btn').addEventListener('click', () => resolveOnlineConfirm(true));
+    $('online-confirm-modal').addEventListener('click', (e) => {
+      if (e.target === $('online-confirm-modal')) resolveOnlineConfirm(false);
+    });
+
     // Modal close buttons & backdrop clicks
     document.querySelectorAll('[data-close-modal]').forEach((b) => {
       b.addEventListener('click', () => {
@@ -2415,6 +2471,10 @@
         return;
       }
       if (e.key === 'Escape') {
+        if (!$('online-confirm-modal').classList.contains('hidden')) {
+          resolveOnlineConfirm(false);
+          return;
+        }
         if (!$('lightbox-modal').classList.contains('hidden')) closeLightbox();
         $('custom-modal').classList.add('hidden');
         $('specs-modal').classList.add('hidden');
@@ -2443,8 +2503,17 @@
       toast('Stop the active render before updating.', 'danger');
       return;
     }
+    const allowed = await confirmOnlineAction({
+      action: 'Update AI Media Studio & MLX engines',
+      target: 'github.com · pypi.org'
+    });
+    if (!allowed) return;
     try {
-      const { job_id } = await api('/api/app/update', { method: 'POST' });
+      const { job_id } = await api('/api/app/update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ allow_online_once: true })
+      });
       $('logs-drawer').classList.remove('hidden');
       renderLogs();
       attachJobStream(job_id, 'Updating app & MLX engines...', async () => {

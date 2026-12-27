@@ -486,6 +486,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = "\(NSHomeDirectory())/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         env["PYTHONUNBUFFERED"] = "1"
+        env["HF_HUB_OFFLINE"] = "1"
+        env["TRANSFORMERS_OFFLINE"] = "1"
+        env["HF_HUB_DISABLE_TELEMETRY"] = "1"
+        env["DO_NOT_TRACK"] = "1"
+        env["ANONYMIZED_TELEMETRY"] = "False"
+        env["DISABLE_TELEMETRY"] = "1"
+        env["PYTORCH_NO_TELEMETRY"] = "1"
+        env["GRADIO_ANALYTICS_ENABLED"] = "False"
         proc.environment = env
 
         if let handle = handle {
@@ -626,13 +634,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
     }
 
+    private func isAllowedLocalURL(_ url: URL?) -> Bool {
+        guard let url = url else { return true }
+        if url.absoluteString == "about:blank" { return true }
+        guard url.scheme == "http",
+              let host = url.host?.lowercased(),
+              host == "127.0.0.1" || host == "localhost" else {
+            return false
+        }
+        return url.port == Int(activePort)
+    }
+
     func webView(
         _ webView: WKWebView,
         createWebViewWith configuration: WKWebViewConfiguration,
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        if let url = navigationAction.request.url {
+        if let url = navigationAction.request.url, isAllowedLocalURL(url) {
             NSWorkspace.shared.open(url)
         }
         return nil
@@ -645,6 +664,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
+        if !isAllowedLocalURL(navigationAction.request.url) {
+            decisionHandler(.cancel)
+            return
+        }
         if navigationAction.shouldPerformDownload {
             decisionHandler(.download)
             return
