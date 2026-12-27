@@ -20,6 +20,12 @@
     'smp-privacy-pill': { title: 'Privacy Status', body: 'Shows whether Offline Lock is active. When green, zero data leaves your Mac unless you explicitly approve a download or check.' },
     'smp-privacy-dot': { title: 'Network Indicator', body: 'Green means fully offline on-device. Blue means one-time or unlocked online access is active.' },
     'smp-gallery-btn': { title: 'My Saved Creations', body: 'Open your private local library of finished photos, videos, and 3D scenes with search, sort, favorites, and ZIP export.' },
+    'smp-cmd-btn': { title: 'Command Palette (⌘K)', body: 'Search and jump to any tool, workflow, model, or saved creation from your keyboard.' },
+    'studio-cmd-btn': { title: 'Command Palette (⌘K)', body: 'Open instant keyboard search for tabs, tools, models, and saved creations.' },
+    'smp-prog-elapsed': { title: 'Elapsed Render Time', body: 'Live clock showing how long the current on-device job has been running.' },
+    'smp-fix-view-seg': { title: 'Comparison View', body: 'Switch between the interactive drag Split Curtain and Side-by-Side before/after comparison.' },
+    'smp-fix-curtain': { title: 'Before / After Split Curtain', body: 'Drag left or right (or press ← / → arrow keys) to compare the original photo against the fixed version.' },
+    'global-drop-overlay': { title: 'Drop Anywhere', body: 'Drop a photo onto any box to jump straight into fixing, 3D conversion, or video animation.' },
     'smp-theme-btn': { title: 'Switch Appearance', body: 'Toggle between Dark and Light mode. Also updates the native macOS window frame to match.' },
     'open-studio-btn': { title: 'Studio Mode', body: 'Switch to the full workspace with pro sliders, LoRAs, multi-shot scenes, model manager, and logs.', meta: 'Shortcut: ⌘⇧E' },
     'smp-cancel-btn': { title: 'Cancel Job', body: 'Immediately stops the active render or download and frees unified memory.' },
@@ -235,9 +241,14 @@
   }
 
   function nearestFieldLabel(el) {
-    const wrap = el.closest('div, section, label');
+    const sliderRow = el.closest('.slider-row');
+    if (sliderRow) {
+      const headLbl = sliderRow.querySelector('.slider-head span:first-child');
+      if (headLbl) return cleanText(headLbl.textContent, 50);
+    }
+    const wrap = el.closest('.field-group, div, section, label');
     if (!wrap) return '';
-    const lbl = wrap.querySelector('.field-label .k, .field-label, .smp-step-label, label');
+    const lbl = wrap.querySelector('.slider-head span:first-child, .field-label .k, .field-label, .smp-step-label, label');
     return lbl ? cleanText(lbl.textContent, 50) : '';
   }
 
@@ -339,7 +350,7 @@
         return { el: cur, tip: { title: cleanText(cur.textContent, 36) || 'Info', body: cleanText(nativeTitle, 180) } };
       }
       const aria = cur.getAttribute && cur.getAttribute('aria-label');
-      if (aria) {
+      if (aria && cur.id !== 'simple-shell' && cur.id !== 'studio-app' && !cur.matches('main, section, .smp-view, .smp-main')) {
         return { el: cur, tip: { title: cleanText(aria, 46), body: cur.placeholder ? cleanText(cur.placeholder, 120) : `Interactive control: ${cleanText(aria, 70)}.` } };
       }
       cur = cur.parentElement;
@@ -381,7 +392,7 @@
     }
 
     // Section / container / heading / text catch-all
-    const container = el.closest('h1, h2, h3, .smp-step-label, .field-label, .sys-row, .spec-cell, .smp-step, .rail-head, .stage-head, header, footer, p, .smp-card, .smp-result, .modal-card, .lb-card, section, aside');
+    const container = el.closest('h1, h2, h3, .smp-step-label, .field-label, .sys-row, .spec-cell, .smp-step, .rail-head, .stage-head, header, footer, p, .smp-card, .smp-result, .modal-card, .lb-card');
     if (container && container !== document.body) {
       if (container.id && ID_TIPS[container.id]) {
         return { el: container, tip: ID_TIPS[container.id] };
@@ -415,13 +426,7 @@
       }
     }
 
-    return {
-      el,
-      tip: {
-        title: 'AI Media Studio',
-        body: 'Runs 100% locally on Apple Silicon. Hover any control for an instant explanation, or press ⌘/ to toggle tips.'
-      }
-    };
+    return null;
   }
 
   // Create tooltip DOM

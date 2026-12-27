@@ -61,6 +61,7 @@
     activeJobId: null,
     activeJobLabel: '',
     activeSource: null,
+    jobStartedAt: 0,
     queue: [],
     logs: [],
 
@@ -492,6 +493,24 @@
   }
 
   /* ---------------- Progress & SSE Job Streaming ---------------- */
+  let jobElapsedTimer = null;
+  function formatElapsed(ms) {
+    const totalSec = Math.max(0, Math.floor(ms / 1000));
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    return `${mins}:${String(secs).padStart(2, '0')}`;
+  }
+
+  function updateElapsedUi() {
+    const el = $('smp-prog-elapsed');
+    if (!el) return;
+    if (!state.jobStartedAt) {
+      el.textContent = '0:00';
+      return;
+    }
+    el.textContent = formatElapsed(Date.now() - state.jobStartedAt);
+  }
+
   function setJobUi(running, label = '', pct = 0) {
     $('topbar-stop-btn').classList.toggle('hidden', !running);
     $('footer-dot').className = running ? 'sq-dot signal' : 'sq-dot ok';
@@ -528,16 +547,35 @@
     }
 
     const smpProg = $('smp-progress-bar');
+    const smpFill = $('smp-prog-fill');
+    if (running) {
+      if (!state.jobStartedAt) state.jobStartedAt = Date.now();
+      updateElapsedUi();
+      if (!jobElapsedTimer) jobElapsedTimer = setInterval(updateElapsedUi, 1000);
+    } else {
+      if (jobElapsedTimer) {
+        clearInterval(jobElapsedTimer);
+        jobElapsedTimer = null;
+      }
+      state.jobStartedAt = 0;
+      updateElapsedUi();
+    }
     if (smpProg) {
       smpProg.classList.toggle('hidden', !running);
       if (running) {
         const p = Math.max(0, Math.min(100, Math.round(pct)));
         $('smp-prog-text').textContent = label || 'Working on it…';
         $('smp-prog-pct').textContent = `${p}%`;
-        $('smp-prog-fill').style.width = `${p}%`;
+        if (smpFill) {
+          smpFill.style.width = `${p}%`;
+          smpFill.classList.add('is-active');
+        }
       } else {
         $('smp-prog-pct').textContent = '0%';
-        $('smp-prog-fill').style.width = '0%';
+        if (smpFill) {
+          smpFill.style.width = '0%';
+          smpFill.classList.remove('is-active');
+        }
       }
     }
     ['smp-fix-go', 'smp-3d-go', 'smp-anim-go', 'smp-pic-go'].forEach((id) => {
@@ -832,7 +870,11 @@
         if (!state.activeSource || state.activeJobId !== d.active_job.id) {
           attachJobStream(d.active_job.id, d.active_job.message || d.active_job.kind || 'Active job');
         }
-      } else if (state.activeJobId && !state.activeSource) {
+      } else if (!state.activeSource && (state.activeJobId || !$('smp-progress-bar')?.classList.contains('hidden'))) {
+        state.activeJobId = null;
+        setJobUi(false);
+      } else if (state.activeSource && state.jobStartedAt && (Date.now() - state.jobStartedAt > 4000)) {
+        detachStream();
         state.activeJobId = null;
         setJobUi(false);
       }
@@ -3271,7 +3313,6 @@
       destroyWorldViewer();
       clearUnusedVideos('__none__');
       renderSimpleView();
-      renderSimpleDownloadBoxes();
       renderSimpleOnboardingAndBadges();
       renderSimpleDownloadBoxes();
       renderSimpleRecentAndCreations();
@@ -3535,19 +3576,50 @@
         const src = simpleItemThumb(item);
         const kind = simpleItemKind(item);
         return `
-          <button class="smp-mini-card" type="button" data-smp-open="${escapeHtml(item.id)}">
+          <div class="smp-mini-card" tabindex="0" role="button" data-smp-open="${escapeHtml(item.id)}">
             <div class="smp-mini-art">
               ${src ? `<img src="${escapeHtml(src)}" loading="lazy" alt="" />` : `<span class="mono muted">${kind}</span>`}
               <span class="smp-mini-kind">${kind}</span>
+              <div class="smp-mini-quickbar">
+                <button class="smp-mini-qbtn is-primary" type="button" data-smp-qopen="${escapeHtml(item.id)}">Open</button>
+                <button class="smp-mini-qbtn" type="button" data-smp-qfinder="${escapeHtml(item.output_path || '')}">Finder</button>
+                <button class="smp-mini-qbtn" type="button" data-smp-qshare="${escapeHtml(item.output_path || '')}">Share</button>
+              </div>
             </div>
             <div class="smp-mini-title">${escapeHtml(item.prompt || (kind === '3D' ? '3D Photo' : 'Saved Creation'))}</div>
-          </button>
+          </div>
         `;
       }).join('');
-      recentGrid.querySelectorAll('[data-smp-open]').forEach((b) => {
-        b.addEventListener('click', () => {
-          const picked = items.find((x) => x.id === b.dataset.smpOpen);
+      recentGrid.querySelectorAll('[data-smp-open]').forEach((card) => {
+        const open = () => {
+          const picked = items.find((x) => x.id === card.dataset.smpOpen);
           openSimpleHistoryItem(picked);
+        };
+        card.addEventListener('click', open);
+        card.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            open();
+          }
+        });
+      });
+      recentGrid.querySelectorAll('[data-smp-qopen]').forEach((b) => {
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const picked = items.find((x) => x.id === b.dataset.smpQopen);
+          openSimpleHistoryItem(picked);
+        });
+      });
+      recentGrid.querySelectorAll('[data-smp-qfinder]').forEach((b) => {
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          revealInFinder(b.dataset.smpQfinder);
+        });
+      });
+      recentGrid.querySelectorAll('[data-smp-qshare]').forEach((b) => {
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          shareFileNative(b.dataset.smpQshare);
         });
       });
     }
@@ -3707,9 +3779,20 @@
         const newest = state.history.find((h) => h.mode === 'enhance') || state.history.find((h) => h.media_type === 'image');
         if (newest) {
           state.smpFixResult = newest;
-          $('smp-fix-res-before').src = state.smpFixUrl || newest.source_url || '';
-          $('smp-fix-res-after').src = newest.output_url;
-          $('smp-fix-save').href = newest.output_url;
+          const beforeSrc = state.smpFixUrl || newest.source_url || '';
+          const afterSrc = newest.output_url;
+          $('smp-fix-res-before').src = beforeSrc;
+          $('smp-fix-res-after').src = afterSrc;
+          const cb = $('smp-fix-curtain-before');
+          const ca = $('smp-fix-curtain-after');
+          const curtain = $('smp-fix-curtain');
+          if (cb) cb.src = beforeSrc;
+          if (ca) ca.src = afterSrc;
+          if (curtain) {
+            curtain.style.setProperty('--split', '50%');
+            curtain.setAttribute('aria-valuenow', '50');
+          }
+          $('smp-fix-save').href = afterSrc;
           $('smp-fix-result').classList.remove('hidden');
           $('smp-fix-result').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
           toast('Your fixed photo is ready!', 'ok');
@@ -3888,7 +3971,151 @@
     } catch {}
   }
 
+  function initFixCurtain() {
+    const curtain = $('smp-fix-curtain');
+    const grid = $('smp-fix-compare-grid');
+    const seg = $('smp-fix-view-seg');
+    if (seg) {
+      seg.querySelectorAll('button').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const view = btn.dataset.fixView;
+          seg.querySelectorAll('button').forEach((x) => x.classList.toggle('active', x === btn));
+          if (curtain) curtain.classList.toggle('hidden', view !== 'curtain');
+          if (grid) grid.classList.toggle('hidden', view !== 'side');
+        });
+      });
+    }
+    if (!curtain) return;
+    let currentSplit = 50;
+    const setSplit = (pct) => {
+      currentSplit = Math.max(2, Math.min(98, Math.round(pct)));
+      curtain.style.setProperty('--split', `${currentSplit}%`);
+      curtain.setAttribute('aria-valuenow', String(currentSplit));
+    };
+    const updateFromClientX = (clientX) => {
+      const rect = curtain.getBoundingClientRect();
+      if (!rect.width) return;
+      setSplit(((clientX - rect.left) / rect.width) * 100);
+    };
+    let dragging = false;
+    curtain.addEventListener('pointerdown', (e) => {
+      dragging = true;
+      curtain.focus({ preventScroll: true });
+      try { curtain.setPointerCapture(e.pointerId); } catch {}
+      updateFromClientX(e.clientX);
+    });
+    curtain.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      updateFromClientX(e.clientX);
+    });
+    const endDrag = (e) => {
+      if (!dragging) return;
+      dragging = false;
+      try { curtain.releasePointerCapture(e.pointerId); } catch {}
+    };
+    curtain.addEventListener('pointerup', endDrag);
+    curtain.addEventListener('pointercancel', endDrag);
+    curtain.addEventListener('keydown', (e) => {
+      const step = e.shiftKey ? 10 : 2;
+      if (e.key === 'ArrowLeft') { e.preventDefault(); setSplit(currentSplit - step); }
+      else if (e.key === 'ArrowRight') { e.preventDefault(); setSplit(currentSplit + step); }
+      else if (e.key === 'Home') { e.preventDefault(); setSplit(5); }
+      else if (e.key === 'End') { e.preventDefault(); setSplit(95); }
+    });
+  }
+
+  function initGlobalDropOverlay() {
+    const overlay = $('global-drop-overlay');
+    if (!overlay) return;
+    let dragDepth = 0;
+    const hasFiles = (e) => !!(e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files'));
+    const hideOverlay = () => {
+      dragDepth = 0;
+      overlay.classList.add('hidden');
+      overlay.querySelectorAll('.gdrop-zone').forEach((z) => z.classList.remove('is-over'));
+    };
+
+    window.addEventListener('dragenter', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth += 1;
+      overlay.classList.remove('hidden');
+    });
+    window.addEventListener('dragover', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+    });
+    window.addEventListener('dragleave', (e) => {
+      if (!hasFiles(e)) return;
+      dragDepth -= 1;
+      if (dragDepth <= 0) hideOverlay();
+    });
+    window.addEventListener('drop', (e) => {
+      if (!hasFiles(e)) return;
+      if (!e.target.closest?.('.gdrop-zone')) {
+        e.preventDefault();
+        hideOverlay();
+      }
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !overlay.classList.contains('hidden')) hideOverlay();
+    });
+
+    overlay.querySelectorAll('.gdrop-zone[data-gdrop]').forEach((zone) => {
+      zone.addEventListener('dragenter', (e) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        zone.classList.add('is-over');
+      });
+      zone.addEventListener('dragover', (e) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        zone.classList.add('is-over');
+      });
+      zone.addEventListener('dragleave', () => {
+        zone.classList.remove('is-over');
+      });
+      zone.addEventListener('drop', async (e) => {
+        e.preventDefault();
+        const target = zone.dataset.gdrop;
+        hideOverlay();
+        const files = Array.from(e.dataTransfer?.files || []);
+        const file = files.find((f) => (f.type && f.type.startsWith('image/')) || /\.(png|jpe?g|webp|heic|bmp|tiff?)$/i.test(f.name || ''));
+        if (!file) {
+          toast('Drop a PNG, JPEG, or WebP photo.', 'danger');
+          return;
+        }
+        try {
+          const d = await uploadFile(file);
+          if (!d) return;
+          const meta = `${d.width}×${d.height}`;
+          if (target === 'fix') {
+            state.smpFixPath = d.path; state.smpFixUrl = d.url; state.smpFixName = d.filename; state.smpFixMeta = meta;
+            state.smpFixResult = null;
+            $('smp-fix-result')?.classList.add('hidden');
+            renderSimplePickedCard('fix', d.path, d.url, d.filename, meta);
+          } else if (target === '3d') {
+            state.smp3dPath = d.path; state.smp3dUrl = d.url; state.smp3dName = d.filename; state.smp3dMeta = meta;
+            state.smp3dItem = null;
+            $('smp-3d-result')?.classList.add('hidden');
+            renderSimplePickedCard('3d', d.path, d.url, d.filename, meta);
+          } else if (target === 'animate') {
+            state.smpAnimPath = d.path; state.smpAnimUrl = d.url; state.smpAnimName = d.filename; state.smpAnimMeta = meta;
+            $('smp-anim-result')?.classList.add('hidden');
+            renderSimplePickedCard('anim', d.path, d.url, d.filename, meta);
+          }
+          applyUiMode('simple');
+          openSimpleView('task', target);
+        } catch (err) {
+          toast(`Upload failed: ${err.message}`, 'danger');
+        }
+      });
+    });
+  }
+
   function bindSimpleEvents() {
+    initFixCurtain();
+    initGlobalDropOverlay();
     const returnToEasy = () => {
       applyUiMode('simple');
       toast('Switched to Easy Mode', 'ok', 2000);
@@ -3896,6 +4123,8 @@
     $('open-simple-btn').addEventListener('click', returnToEasy);
     $('footer-easy-btn')?.addEventListener('click', returnToEasy);
     $('sys-easy-mode-btn')?.addEventListener('click', returnToEasy);
+    $('smp-cmd-btn')?.addEventListener('click', () => toggleCommandPalette());
+    $('studio-cmd-btn')?.addEventListener('click', () => toggleCommandPalette());
     $('open-studio-btn').addEventListener('click', () => {
       applyUiMode('studio');
       toast('Studio Mode — press ⌘⇧E or click ← Easy Mode anytime to return', 'ok', 3000);

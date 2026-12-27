@@ -149,13 +149,28 @@ class TestV130Efficiency(unittest.TestCase):
         ws = self.client.get("/api/workspace/export")
         self.assertEqual(ws.status_code, 200)
         data = ws.json()
-        self.assertEqual(data["version"], "1.3.0")
+        self.assertEqual(data["version"], "1.4.0")
         self.assertNotIn("omlx_admin_token", data.get("config", {}))
 
     def test_active_summary_includes_progress(self) -> None:
         resp = self.client.get("/api/jobs/active-summary")
         self.assertEqual(resp.status_code, 200)
         self.assertIn("busy", resp.json())
+
+    def test_v140_ui_polish_invariants(self) -> None:
+        import re
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent
+        css = (root / "web" / "styles.css").read_text(encoding="utf-8")
+        html = (root / "web" / "index.html").read_text(encoding="utf-8")
+        radii = [m.group(1) for m in re.finditer(r"border-radius\s*:\s*([^;]+)", css) if m.group(1).strip() != "0"]
+        self.assertEqual(radii, [])
+        for elem_id in ("smp-cmd-btn", "studio-cmd-btn", "smp-fix-curtain", "global-drop-overlay", "smp-prog-elapsed"):
+            self.assertIn(f'id="{elem_id}"', html)
+        self.assertNotRegex(html, r"\bonclick\s*=")
+        inline_scripts = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>", html, flags=re.I)
+        self.assertEqual(inline_scripts, [])
 
 
 if __name__ == "__main__":

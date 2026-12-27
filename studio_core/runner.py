@@ -2888,7 +2888,7 @@ def get_app_versions() -> dict[str, Any]:
             ltx_ver = m.group(1)
 
     return {
-        "studio_version": "1.3.0",
+        "studio_version": "1.4.0",
         "studio_commit": studio_commit,
         "mlx_gen": mlx_gen_ver,
         "ltx_2_mlx": ltx_ver,

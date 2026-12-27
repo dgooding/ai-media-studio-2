@@ -123,7 +123,7 @@ async def lifespan(_app: FastAPI):
         pass
 
 
-app = FastAPI(title="AI Media Studio", version="1.3.0", lifespan=lifespan)
+app = FastAPI(title="AI Media Studio", version="1.4.0", lifespan=lifespan)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "::1"])
 
 
@@ -1333,7 +1333,7 @@ def api_workspace_export() -> Response:
     safe_cfg = {k: v for k, v in cfg.items() if "token" not in k.lower() and "key" not in k.lower()}
     history = load_history()
     payload = {
-        "version": "1.3.0",
+        "version": "1.4.0",
         "config": safe_cfg,
         "custom_presets": load_custom_presets(),
         "favorites": [h.get("id") for h in history if h.get("favorite")],

@@ -67,6 +67,8 @@
 
       <button class="btn btn-sm btn-danger-solid hidden" id="topbar-stop-btn" title="Stop active render">Stop</button>
 
+      <button class="btn btn-sm cmd-trigger-btn" id="studio-cmd-btn" type="button" title="Search &amp; Commands (&#8984;K)"><span class="cmd-trigger-kbd">&#8984;K</span></button>
+
       <button class="btn btn-sm btn-easy-return" id="open-simple-btn" type="button" title="Return to Easy Mode (⌘⇧E)">&larr; Easy Mode</button>
 
       <button class="btn btn-sm" id="theme-toggle-btn" title="Switch Dark / Light theme">Light</button>
@@ -82,6 +84,8 @@
           <span>System Controls</span>
           <span class="mono" id="sys-machine-short">LOCAL</span>
         </div>
+
+        <div class="sys-section-label is-first">Privacy &amp; AI</div>
 
         <div class="sys-row">
           <div>
@@ -120,7 +124,9 @@
           <button class="switch on" id="sys-tips-switch" aria-label="Toggle Hover Explanations"></button>
         </div>
 
-        <div class="sys-row" style="flex-direction:column; align-items:stretch; gap:6px; padding-top:6px; border-top:1px solid var(--border);">
+        <div class="sys-section-label">Engines &amp; Precision</div>
+
+        <div class="sys-row" style="flex-direction:column; align-items:stretch; gap:6px; padding-top:4px;">
           <div class="sys-row-title">LTX Default Quantization</div>
           <div class="seg seg-sm seg-full" id="sys-quant-seg">
             <button data-quant="q4">Q4 (Low RAM)</button>
@@ -138,7 +144,9 @@
           <button class="btn btn-sm btn-primary btn-full hidden" id="sys-install-all-btn" type="button">Install All Engines</button>
         </div>
 
-        <div class="sys-row" id="sys-storage-box" style="flex-direction:column; align-items:stretch; gap:6px; padding-top:6px; border-top:1px solid var(--border);">
+        <div class="sys-section-label">Storage</div>
+
+        <div class="sys-row" id="sys-storage-box" style="flex-direction:column; align-items:stretch; gap:6px; padding-top:4px;">
           <div class="sys-row-title">Storage &amp; Cache</div>
           <div class="sys-row-sub" id="sys-storage-summary">Loading disk usage…</div>
           <button class="btn btn-sm btn-full" id="sys-reclaim-btn" type="button">Reclaim Temp Cache</button>
@@ -152,8 +160,10 @@
           </details>
         </div>
 
-        <div style="display:flex; flex-direction:column; gap:6px; padding-top:6px; border-top:1px solid var(--border);">
-          <div class="sys-row-sub" id="sys-app-versions" style="text-align:center;">v1.3.0</div>
+        <div class="sys-section-label">Maintenance &amp; Updates</div>
+
+        <div style="display:flex; flex-direction:column; gap:6px; padding-top:4px;">
+          <div class="sys-row-sub" id="sys-app-versions" style="text-align:center;">v1.4.0</div>
           <a class="btn btn-sm btn-signal btn-full hidden" id="sys-release-link" href="#" target="_blank" rel="noopener">Download Update</a>
           <button class="btn btn-sm btn-primary btn-full hidden" id="sys-release-download-btn" type="button">Download &amp; Verify Update</button>
           <button class="btn btn-sm btn-easy-return btn-full" id="sys-easy-mode-btn" type="button">&larr; Switch to Easy Mode</button>
@@ -1308,6 +1318,7 @@
         </span>
       </div>
       <div class="smp-top-actions">
+        <button class="btn smp-top-btn smp-cmd-btn" id="smp-cmd-btn" type="button" title="Search actions, models, and creations (&#8984;K)"><span>Commands</span><kbd class="cmd-trigger-kbd">&#8984;K</kbd></button>
         <button class="btn smp-top-btn" id="smp-gallery-btn" type="button">My Creations</button>
         <button class="btn smp-top-btn" id="smp-theme-btn" type="button">Light</button>
         <button class="btn smp-top-btn btn-primary" id="open-studio-btn" type="button" title="Open the full 8-tab Studio workbench (press ⌘⇧E anytime to return to Easy Mode)">Studio Mode</button>
@@ -1318,6 +1329,7 @@
       <div class="smp-progress-top">
         <span id="smp-prog-text">Working on it…</span>
         <div class="smp-progress-right">
+          <span class="mono smp-prog-elapsed" id="smp-prog-elapsed">0:00</span>
           <span class="mono" id="smp-prog-pct">0%</span>
           <button class="btn btn-danger smp-cancel-btn" id="smp-cancel-btn" type="button">Cancel</button>
         </div>
@@ -1408,7 +1420,7 @@
         </div>
 
         <footer class="smp-footer" id="smp-footer">
-          AI Media Studio <span id="smp-version-label">v1.3.0</span> · 100% On-Device · &#8984;K Commands · &#8984;&#8679;E Studio Mode
+          AI Media Studio <span id="smp-version-label">v1.4.0</span> · 100% On-Device · &#8984;K Commands · &#8984;&#8679;E Studio Mode
         </footer>
       </section>
 
@@ -1469,9 +1481,26 @@
           <div class="smp-result hidden" id="smp-fix-result">
             <div class="smp-section-head">
               <h2 class="smp-h2">Your Fixed Photo</h2>
-              <span class="tag ok">DONE</span>
+              <div class="smp-fix-head-right">
+                <div class="seg seg-sm" id="smp-fix-view-seg" role="group" aria-label="Comparison layout">
+                  <button type="button" class="active" data-fix-view="curtain">Split Curtain</button>
+                  <button type="button" data-fix-view="side">Side by Side</button>
+                </div>
+                <span class="tag ok">DONE</span>
+              </div>
             </div>
-            <div class="smp-compare-grid">
+            <div class="smp-curtain" id="smp-fix-curtain" role="slider" tabindex="0" aria-label="Before and after comparison curtain" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" style="--split:50%;">
+              <img class="smp-curtain-after" id="smp-fix-curtain-after" alt="Fixed photo" draggable="false" />
+              <div class="smp-curtain-before-wrap">
+                <img class="smp-curtain-before" id="smp-fix-curtain-before" alt="Original photo" draggable="false" />
+              </div>
+              <span class="smp-compare-label smp-curtain-tag-left">Original</span>
+              <span class="smp-compare-label smp-curtain-tag-right">Fixed</span>
+              <div class="smp-curtain-divider" aria-hidden="true">
+                <div class="smp-curtain-handle">&#9664; &#9654;</div>
+              </div>
+            </div>
+            <div class="smp-compare-grid hidden" id="smp-fix-compare-grid">
               <div class="smp-compare-card">
                 <div class="smp-compare-label">Original</div>
                 <img id="smp-fix-res-before" alt="Original photo" />
@@ -2019,6 +2048,31 @@
         <span>&crarr; run</span>
         <span>esc close</span>
       </div>
+    </div>
+  </div>
+
+  <!-- Global Drop-Anywhere Sheet -->
+  <div class="gdrop-overlay hidden" id="global-drop-overlay" role="dialog" aria-label="Drop photo to start">
+    <div class="gdrop-panel">
+      <div class="gdrop-head">
+        <h2>Drop photo into AI Media Studio</h2>
+        <p>Choose where to send your photo — 100% local on Apple Silicon.</p>
+      </div>
+      <div class="gdrop-grid">
+        <div class="gdrop-zone" data-gdrop="fix">
+          <strong>Fix a Photo</strong>
+          <span>Sharpen, restore, or repair</span>
+        </div>
+        <div class="gdrop-zone" data-gdrop="3d">
+          <strong>Make a 3D Photo</strong>
+          <span>Turn into interactive 3D depth</span>
+        </div>
+        <div class="gdrop-zone" data-gdrop="animate">
+          <strong>Bring to Life</strong>
+          <span>Animate with synchronized sound</span>
+        </div>
+      </div>
+      <div class="gdrop-hint mono">Release on a box &middot; Press Esc to cancel</div>
     </div>
   </div>
 
