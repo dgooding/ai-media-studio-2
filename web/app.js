@@ -146,13 +146,18 @@
     sceneUploadBeatIdx: null,
 
     // 3D World state
+    w3dSourceMode: 'photo', // 'photo' | 'room360' | 'import'
     w3dSourcePath: '',
     w3dSourceUrl: '',
     w3dSourceName: '',
     w3dSourceMeta: '',
+    w3dRoomVideoPath: '',
+    w3dRoomPhotoPaths: [],
+    w3dRoomQuality: 'balanced',
     w3dSelectedId: null,
     w3dMotion: 'manual',
-    w3dPoints: 550000,
+    w3dCamMode: 'orbit',
+    w3dPoints: 1000000,
     w3dViewer: null,
     w3dLoadedUrl: '',
 
@@ -1045,7 +1050,8 @@
     const map = [
       ['mlxgen', 'sys-rt-mlxgen'],
       ['ltx', 'sys-rt-ltx'],
-      ['sharp', 'sys-rt-sharp']
+      ['sharp', 'sys-rt-sharp'],
+      ['room360', 'sys-rt-room360']
     ];
     map.forEach(([key, id]) => {
       const el = $(id);
@@ -2575,16 +2581,33 @@
   }
 
   /* ---------------- VIEW 3.8: 3D WORLD (APPLE SHARP 3DGS) ---------------- */
+  function updateWorldHud(mode) {
+    const hud = $('w3d-hud');
+    if (!hud) return;
+    if (mode === 'walk') {
+      hud.textContent = 'Walk Inside: Drag Look 360° · WASD Walk · Click Floor to Teleport · Q/E Height · Double-Click Reset';
+    } else if (mode === 'dollhouse') {
+      hud.textContent = 'Dollhouse: Drag Orbit · Shift+Drag Pan · Scroll Zoom · Click Walk Inside to Enter Room';
+    } else {
+      hud.textContent = 'Orbit: Drag Rotate · Shift+Drag Pan · Scroll Zoom · WASD Fly · Double-Click Reset';
+    }
+  }
+
   function ensureWorldViewer() {
     if (state.w3dViewer) return state.w3dViewer;
     if (!window.SplatViewer) return null;
     try {
       state.w3dViewer = new window.SplatViewer($('w3d-canvas'), {
         maxPoints: state.w3dPoints,
-        onStats: ({ rendered, total, fps }) => {
+        onStats: ({ rendered, total, fps, hasSH1 }) => {
           const rStr = rendered >= 1000000 ? `${(rendered / 1000000).toFixed(2)}M` : `${Math.round(rendered / 1000)}k`;
           const tStr = total >= 1000000 ? `${(total / 1000000).toFixed(2)}M` : `${Math.round(total / 1000)}k`;
-          $('w3d-stage-badge').textContent = `3D SPLAT · ${rStr}/${tStr}${fps ? ` · ${fps} FPS` : ''}`;
+          $('w3d-stage-badge').textContent = `3DGS${hasSH1 ? ' SH' : ''} · ${rStr}/${tStr}${fps ? ` · ${fps} FPS` : ''}`;
+        },
+        onCameraMode: (mode) => {
+          state.w3dCamMode = mode;
+          document.querySelectorAll('#w3d-cam-mode button').forEach((b) => b.classList.toggle('active', b.dataset.w3dCam === mode));
+          updateWorldHud(mode);
         }
       });
       state.w3dViewer.setMotionMode(state.w3dMotion);
@@ -2597,11 +2620,33 @@
   }
 
   function renderWorldEngineRow() {
+    const mode = state.w3dSourceMode || 'photo';
+    $('w3d-photo-panel')?.classList.toggle('hidden', mode !== 'photo');
+    $('w3d-room-panel')?.classList.toggle('hidden', mode !== 'room360');
+    $('w3d-import-panel')?.classList.toggle('hidden', mode !== 'import');
+
+    const genBtn = $('w3d-gen-btn');
+    if (mode === 'room360') {
+      const rt = state.runtimes?.room360;
+      const ready = !!(rt && rt.installed);
+      $('w3d-room-install-row')?.classList.toggle('hidden', ready);
+      $('w3d-engine-tag').textContent = ready ? 'METAL BRUSH · READY' : 'SETUP NEEDED';
+      $('w3d-engine-tag').className = 'tag ' + (ready ? 'ok' : 'signal');
+      if (genBtn) { genBtn.textContent = 'Build 360° Room'; genBtn.classList.remove('hidden'); }
+      return;
+    }
+    if (mode === 'import') {
+      $('w3d-engine-tag').textContent = '.PLY / .SPZ';
+      $('w3d-engine-tag').className = 'tag ok';
+      if (genBtn) genBtn.classList.add('hidden');
+      return;
+    }
     const m = state.models.find((x) => x.id === 'apple/Sharp' || x.engine === 'ml-sharp');
     const cached = !!(m && m.downloaded);
     $('w3d-dl-row').classList.toggle('hidden', cached);
     $('w3d-engine-tag').textContent = cached ? 'APPLE SHARP · READY' : 'NOT CACHED';
     $('w3d-engine-tag').className = 'tag ' + (cached ? 'ok' : 'signal');
+    if (genBtn) { genBtn.textContent = 'Create 3D Environment'; genBtn.classList.remove('hidden'); }
   }
 
   function renderWorldSourceCard() {
@@ -2615,13 +2660,19 @@
     }
   }
 
-  function setWorldActionButtons(enabled, plyUrl = '') {
+  function setWorldActionButtons(enabled, plyUrl = '', item = null) {
     $('w3d-to-video-btn').disabled = !enabled;
     $('w3d-to-scene-btn').disabled = !enabled;
     $('w3d-export-mp4-btn').disabled = !enabled;
+    const isPly = !!(item && ((item.ply_url || item.output_url || '').toLowerCase().endsWith('.ply')));
+    const cleanBtn = $('w3d-clean-btn');
+    const spzBtn = $('w3d-export-spz-btn');
+    if (cleanBtn) cleanBtn.disabled = !enabled || !isPly;
+    if (spzBtn) spzBtn.disabled = !enabled || !isPly;
     const dl = $('w3d-dl-ply-link');
     if (plyUrl) {
       dl.href = plyUrl;
+      dl.textContent = plyUrl.toLowerCase().endsWith('.spz') ? 'Download .SPZ' : 'Download .PLY';
       dl.classList.remove('hidden');
     } else {
       dl.classList.add('hidden');
@@ -2636,12 +2687,21 @@
     $('w3d-empty').classList.remove('hidden');
     $('w3d-empty').textContent = 'Loading 3D Gaussian Splat…';
     $('w3d-stage-meta').textContent = `${item.prompt || '3D Environment'} · ${fmtTime(item.render_time_sec)}`;
-    setWorldActionButtons(false, item.output_url);
+    setWorldActionButtons(false, item.output_url, item);
     try {
-      await viewer.loadUrl(item.output_url, state.w3dPoints);
+      let meta = null;
+      if (item.meta_url) {
+        try {
+          const r = await fetch(item.meta_url);
+          if (r.ok) meta = await r.json();
+        } catch {}
+      } else if (item.room_mode) {
+        meta = { room_mode: item.room_mode };
+      }
+      await viewer.loadUrl(item.output_url, state.w3dPoints, meta);
       state.w3dLoadedUrl = item.output_url;
       $('w3d-empty').classList.add('hidden');
-      setWorldActionButtons(true, item.output_url);
+      setWorldActionButtons(true, item.output_url, item);
     } catch (err) {
       $('w3d-empty').textContent = `Failed to load 3D splat: ${err.message}`;
       toast(`3D load failed: ${err.message}`, 'danger');
@@ -2709,6 +2769,36 @@
   }
 
   async function runWorldGenerate() {
+    if (state.w3dSourceMode === 'room360') {
+      if (!state.w3dRoomVideoPath && (!state.w3dRoomPhotoPaths || state.w3dRoomPhotoPaths.length < 6)) {
+        toast('Upload a room walkthrough video or at least 6 room photos first.', 'danger');
+        return;
+      }
+      try {
+        const res = await api('/api/world/build-room', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            video_path: state.w3dRoomVideoPath || null,
+            photo_paths: state.w3dRoomPhotoPaths || [],
+            quality: state.w3dRoomQuality || 'balanced',
+            room_name: 'Room'
+          })
+        });
+        handleJobSubmission(res, 'Building 360° Room on Apple Metal…', () => {
+          const newest = state.history.find((h) => h.media_type === 'world_3d');
+          if (newest) {
+            state.w3dLoadedUrl = '';
+            state.w3dSelectedId = newest.id;
+            loadWorldItem(newest);
+            renderWorldStripAndAutoLoad();
+          }
+        });
+      } catch (err) {
+        toast(`360° Room build failed: ${err.message}`, 'danger');
+      }
+      return;
+    }
     if (!state.w3dSourcePath) {
       toast('Choose a photo first.', 'danger');
       return;
@@ -4299,6 +4389,14 @@
       });
     });
     $('smp-3d-reset').addEventListener('click', () => state.smp3dViewer?.resetCamera());
+    $('smp-3d-walk-btn')?.addEventListener('click', () => {
+      state.smp3dViewer?.setCameraMode('walk');
+      $('smp-3d-hint').textContent = 'Walk Inside: Drag to look 360° · WASD to walk · Click floor to teleport';
+    });
+    $('smp-3d-dollhouse-btn')?.addEventListener('click', () => {
+      state.smp3dViewer?.setCameraMode('dollhouse');
+      $('smp-3d-hint').textContent = 'Dollhouse: Drag to orbit whole scene · Scroll to zoom';
+    });
     $('smp-3d-export').addEventListener('click', exportSimple3dVideo);
     $('smp-3d-reveal')?.addEventListener('click', () => revealInFinder(state.smp3dItem?.output_path));
 
@@ -4945,6 +5043,141 @@
     $('scn-stop-btn').addEventListener('click', () => killActiveJob(false));
 
     // 3D World events
+    document.querySelectorAll('#w3d-source-mode button').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('#w3d-source-mode button').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        state.w3dSourceMode = b.dataset.w3dSrc || 'photo';
+        renderWorldEngineRow();
+      });
+    });
+    document.querySelectorAll('#w3d-room-qual button').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('#w3d-room-qual button').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        state.w3dRoomQuality = b.dataset.roomQ || 'balanced';
+      });
+    });
+    $('w3d-room-install-btn')?.addEventListener('click', () => triggerInstallEngine('room360'));
+
+    const handleRoomBatchUpload = async (fileList) => {
+      const files = Array.from(fileList || []);
+      if (!files.length) return;
+      const fd = new FormData();
+      files.forEach((f) => fd.append('files', f));
+      const statusEl = $('w3d-room-status');
+      if (statusEl) { statusEl.textContent = `Uploading ${files.length} file(s)…`; statusEl.classList.remove('hidden'); }
+      try {
+        const d = await api('/api/upload/batch', { method: 'POST', body: fd });
+        state.w3dRoomVideoPath = d.video_path || '';
+        state.w3dRoomPhotoPaths = d.photo_paths || [];
+        if (statusEl) {
+          statusEl.textContent = d.video_path
+            ? `Video ready for 360° room reconstruction`
+            : `${state.w3dRoomPhotoPaths.length} room photos ready`;
+        }
+        toast('Room capture uploaded. Click Build 360° Room.', 'ok');
+      } catch (err) {
+        if (statusEl) statusEl.textContent = `Upload failed: ${err.message}`;
+        toast(`Batch upload failed: ${err.message}`, 'danger');
+      }
+    };
+    const roomDrop = $('w3d-room-drop');
+    const roomInput = $('w3d-room-input');
+    if (roomDrop && roomInput) {
+      roomDrop.addEventListener('click', () => roomInput.click());
+      roomDrop.addEventListener('dragover', (e) => { e.preventDefault(); roomDrop.classList.add('dragover'); });
+      roomDrop.addEventListener('dragleave', () => roomDrop.classList.remove('dragover'));
+      roomDrop.addEventListener('drop', (e) => { e.preventDefault(); roomDrop.classList.remove('dragover'); handleRoomBatchUpload(e.dataTransfer?.files); });
+      roomInput.addEventListener('change', () => { handleRoomBatchUpload(roomInput.files); roomInput.value = ''; });
+    }
+
+    const handleSplatImport = async (file) => {
+      if (!file) return;
+      const fd = new FormData();
+      fd.append('file', file);
+      toast(`Importing ${file.name}…`);
+      try {
+        const item = await api('/api/world/import-splat', { method: 'POST', body: fd });
+        await refreshHistory();
+        state.w3dLoadedUrl = '';
+        state.w3dSelectedId = item.id;
+        await loadWorldItem(item);
+        renderWorldStripAndAutoLoad();
+        toast(`Imported ${file.name} (${(item.gaussian_count / 1000).toFixed(0)}k splats).`, 'ok');
+      } catch (err) {
+        toast(`Splat import failed: ${err.message}`, 'danger');
+      }
+    };
+    const impDrop = $('w3d-import-drop');
+    const impInput = $('w3d-import-input');
+    if (impDrop && impInput) {
+      impDrop.addEventListener('click', () => impInput.click());
+      impDrop.addEventListener('dragover', (e) => { e.preventDefault(); impDrop.classList.add('dragover'); });
+      impDrop.addEventListener('dragleave', () => impDrop.classList.remove('dragover'));
+      impDrop.addEventListener('drop', (e) => { e.preventDefault(); impDrop.classList.remove('dragover'); handleSplatImport(e.dataTransfer?.files?.[0]); });
+      impInput.addEventListener('change', () => { handleSplatImport(impInput.files?.[0]); impInput.value = ''; });
+    }
+
+    document.querySelectorAll('#w3d-cam-mode button').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('#w3d-cam-mode button').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        state.w3dCamMode = b.dataset.w3dCam || 'orbit';
+        if (state.w3dViewer) state.w3dViewer.setCameraMode(state.w3dCamMode);
+        updateWorldHud(state.w3dCamMode);
+      });
+    });
+
+    $('w3d-exposure')?.addEventListener('input', (e) => {
+      const v = Number(e.target.value) || 1;
+      $('w3d-exposure-val').textContent = v.toFixed(2);
+      state.w3dViewer?.setGrading({ exposure: v });
+    });
+    $('w3d-contrast')?.addEventListener('input', (e) => {
+      const v = Number(e.target.value) || 1;
+      $('w3d-contrast-val').textContent = v.toFixed(2);
+      state.w3dViewer?.setGrading({ contrast: v });
+    });
+
+    $('w3d-clean-btn')?.addEventListener('click', async () => {
+      const item = state.history.find((h) => h.id === state.w3dSelectedId);
+      const targetUrl = item?.ply_url || item?.output_url;
+      if (!targetUrl || !targetUrl.toLowerCase().endsWith('.ply')) { toast('Select a .PLY splat to level & clean.'); return; }
+      toast('Leveling floor & pruning floaters…');
+      try {
+        const res = await api('/api/world/clean', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ splat_path: targetUrl, level_floor: true, prune_floaters: true })
+        });
+        state.w3dLoadedUrl = '';
+        await loadWorldItem({ ...item, meta_url: res.meta_url });
+        toast(`Cleaned: removed ${res.removed_floaters} floaters${res.leveled ? ', floor leveled' : ''}.`, 'ok');
+      } catch (err) { toast(`Clean failed: ${err.message}`, 'danger'); }
+    });
+
+    $('w3d-export-spz-btn')?.addEventListener('click', async () => {
+      const item = state.history.find((h) => h.id === state.w3dSelectedId);
+      const targetUrl = item?.ply_url || item?.output_url;
+      if (!targetUrl || !targetUrl.toLowerCase().endsWith('.ply')) { toast('Select a .PLY splat to compress to .SPZ.'); return; }
+      toast('Compressing to .SPZ (~10× smaller)…');
+      try {
+        const res = await api('/api/world/convert-spz', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ splat_path: targetUrl })
+        });
+        const a = document.createElement('a');
+        a.href = res.spz_url;
+        a.download = res.spz_url.split('/').pop();
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        toast(`Exported .SPZ (${res.compression_ratio}× smaller than .PLY).`, 'ok');
+      } catch (err) { toast(`SPZ export failed: ${err.message}`, 'danger'); }
+    });
+
     wireDropzone($('w3d-drop'), $('w3d-input'), (d) => {
       state.w3dSourcePath = d.path; state.w3dSourceUrl = d.url; state.w3dSourceName = d.filename;
       state.w3dSourceMeta = `${d.width}×${d.height} · ${d.file_size_mb} MB`;

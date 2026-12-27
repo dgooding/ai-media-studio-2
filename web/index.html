@@ -140,6 +140,7 @@
             <span class="sys-rt-pill" id="sys-rt-mlxgen"><span class="sq-dot"></span>mlx-gen</span>
             <span class="sys-rt-pill" id="sys-rt-ltx"><span class="sq-dot"></span>ltx-2</span>
             <span class="sys-rt-pill" id="sys-rt-sharp"><span class="sq-dot"></span>3D</span>
+            <span class="sys-rt-pill" id="sys-rt-room360"><span class="sq-dot"></span>360°</span>
           </div>
           <button class="btn btn-sm btn-primary btn-full hidden" id="sys-install-all-btn" type="button">Install All Engines</button>
         </div>
@@ -163,7 +164,7 @@
         <div class="sys-section-label">Maintenance &amp; Updates</div>
 
         <div style="display:flex; flex-direction:column; gap:6px; padding-top:4px;">
-          <div class="sys-row-sub" id="sys-app-versions" style="text-align:center;">v1.4.0</div>
+          <div class="sys-row-sub" id="sys-app-versions" style="text-align:center;">v1.5.0</div>
           <a class="btn btn-sm btn-signal btn-full hidden" id="sys-release-link" href="#" target="_blank" rel="noopener">Download Update</a>
           <button class="btn btn-sm btn-primary btn-full hidden" id="sys-release-download-btn" type="button">Download &amp; Verify Update</button>
           <button class="btn btn-sm btn-easy-return btn-full" id="sys-easy-mode-btn" type="button">&larr; Switch to Easy Mode</button>
@@ -891,60 +892,130 @@
           <div class="rail-body">
             <div class="scn-section">
               <div class="field-label">
-                <span class="scn-step">01 · PHOTO TO 3D</span>
+                <span class="scn-step">01 · 3D SOURCE</span>
                 <span class="tag ok" id="w3d-engine-tag">APPLE SHARP</span>
               </div>
-              <div class="muted" style="font-size:11px; line-height:1.4;">
-                Turn any single photo into an interactive 3D Gaussian Splat environment you can orbit, fly through, and export as video.
+              <div class="seg seg-full seg-sm" id="w3d-source-mode">
+                <button class="active" data-w3d-src="photo" type="button">Quick Photo</button>
+                <button data-w3d-src="room360" type="button">360° Room</button>
+                <button data-w3d-src="import" type="button">Import .PLY/.SPZ</button>
               </div>
 
-              <input type="file" id="w3d-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
-              <div class="dropzone" id="w3d-drop" tabindex="0" role="button">
-                <div>Drop a photo here or click to choose</div>
-                <div class="dropzone-sub">PNG / JPG / WEBP · or paste with ⌘V</div>
-              </div>
-              <div class="source-card hidden" id="w3d-card">
-                <div class="source-thumb"><img id="w3d-src-img" alt="3D source photo" /></div>
-                <div class="source-meta">
-                  <div class="source-name" id="w3d-src-name">photo.png</div>
-                  <div class="source-sub" id="w3d-src-meta">Ready for 3D</div>
-                  <div class="source-actions">
-                    <button class="btn btn-sm" type="button" id="w3d-replace-btn">Replace</button>
-                    <button class="btn btn-sm btn-ghost" type="button" id="w3d-clear-btn">Clear</button>
+              <!-- Quick Single-Photo (Apple SHARP) -->
+              <div id="w3d-photo-panel">
+                <div class="muted" style="font-size:11px; line-height:1.4; margin-bottom:8px;">
+                  Turn a single photo into an instant 3D Gaussian Splat (&lt;2s offline).
+                </div>
+                <input type="file" id="w3d-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
+                <div class="dropzone" id="w3d-drop" tabindex="0" role="button">
+                  <div>Drop a photo here or click to choose</div>
+                  <div class="dropzone-sub">PNG / JPG / WEBP · or paste with ⌘V</div>
+                </div>
+                <div class="source-card hidden" id="w3d-card">
+                  <div class="source-thumb"><img id="w3d-src-img" alt="3D source photo" /></div>
+                  <div class="source-meta">
+                    <div class="source-name" id="w3d-src-name">photo.png</div>
+                    <div class="source-sub" id="w3d-src-meta">Ready for 3D</div>
+                    <div class="source-actions">
+                      <button class="btn btn-sm" type="button" id="w3d-replace-btn">Replace</button>
+                      <button class="btn btn-sm btn-ghost" type="button" id="w3d-clear-btn">Clear</button>
+                    </div>
                   </div>
+                </div>
+                <div class="notice-row hidden" id="w3d-dl-row">
+                  <span>Apple SHARP 3D not cached (~2.8 GB)</span>
+                  <button class="btn btn-sm btn-primary" id="w3d-dl-btn" type="button">Download</button>
                 </div>
               </div>
 
-              <div class="notice-row hidden" id="w3d-dl-row">
-                <span>Apple SHARP 3D not cached (~2.8 GB)</span>
-                <button class="btn btn-sm btn-primary" id="w3d-dl-btn" type="button">Download</button>
+              <!-- Real 360° Room Builder (Video / Multi-Photo -> SfM -> Metal Brush) -->
+              <div id="w3d-room-panel" class="hidden">
+                <div class="muted" style="font-size:11px; line-height:1.4; margin-bottom:8px;">
+                  Drop a 30–60s room walkthrough video or 10–120 overlapping photos to build a true walkable 360° room on Apple Metal.
+                </div>
+                <input type="file" id="w3d-room-input" accept="video/mp4,video/quicktime,video/webm,image/png,image/jpeg,image/webp" multiple class="hidden" />
+                <div class="dropzone" id="w3d-room-drop" tabindex="0" role="button">
+                  <div>Drop room video or 10+ photos</div>
+                  <div class="dropzone-sub">MP4 / MOV walkthrough · or multi-select JPG/PNG</div>
+                </div>
+                <div class="mono muted hidden" id="w3d-room-status" style="font-size:11px; margin-top:6px;"></div>
+                <div style="margin-top:8px;">
+                  <div class="field-label"><span class="k">360° Quality</span></div>
+                  <div class="seg seg-full seg-sm" id="w3d-room-qual">
+                    <button data-room-q="fast" type="button">Fast 6K</button>
+                    <button class="active" data-room-q="balanced" type="button">Balanced 12K</button>
+                    <button data-room-q="ultra" type="button">Ultra 20K</button>
+                  </div>
+                </div>
+                <div class="notice-row hidden" id="w3d-room-install-row" style="margin-top:8px;">
+                  <span>360° Room Engine (Brush Metal + SfM) not installed</span>
+                  <button class="btn btn-sm btn-primary" id="w3d-room-install-btn" type="button">Install Engine</button>
+                </div>
+              </div>
+
+              <!-- Direct .PLY / .SPZ Splat Importer -->
+              <div id="w3d-import-panel" class="hidden">
+                <div class="muted" style="font-size:11px; line-height:1.4; margin-bottom:8px;">
+                  Open any Gaussian Splat (.PLY or compressed .SPZ) from Scaniverse, Polycam, SuperSplat, or Brush.
+                </div>
+                <input type="file" id="w3d-import-input" accept=".ply,.spz" class="hidden" />
+                <div class="dropzone" id="w3d-import-drop" tabindex="0" role="button">
+                  <div>Drop .PLY or .SPZ splat here</div>
+                  <div class="dropzone-sub">Instant 60 FPS GPU-texture viewer · up to 500 MB</div>
+                </div>
               </div>
             </div>
 
             <div class="scn-section">
-              <div class="field-label"><span class="scn-step">02 · CAMERA MOTION</span></div>
-              <div class="seg seg-full seg-sm" id="w3d-motion-seg">
-                <button class="active" data-w3d-motion="manual" type="button">Manual</button>
-                <button data-w3d-motion="sway" type="button">Sway</button>
-                <button data-w3d-motion="orbit" type="button">Orbit</button>
-                <button data-w3d-motion="dolly" type="button">Dolly</button>
+              <div class="field-label"><span class="scn-step">02 · CAMERA &amp; VIEW</span></div>
+              <div>
+                <div class="field-label"><span class="k">Navigation Mode</span></div>
+                <div class="seg seg-full seg-sm" id="w3d-cam-mode">
+                  <button class="active" data-w3d-cam="orbit" type="button">Orbit</button>
+                  <button data-w3d-cam="walk" type="button">Walk Inside</button>
+                  <button data-w3d-cam="dollhouse" type="button">Dollhouse</button>
+                </div>
+              </div>
+
+              <div>
+                <div class="field-label"><span class="k">Auto Motion</span></div>
+                <div class="seg seg-full seg-sm" id="w3d-motion-seg">
+                  <button class="active" data-w3d-motion="manual" type="button">Manual</button>
+                  <button data-w3d-motion="sway" type="button">Sway</button>
+                  <button data-w3d-motion="orbit" type="button">Orbit</button>
+                  <button data-w3d-motion="dolly" type="button">Dolly</button>
+                </div>
               </div>
 
               <div>
                 <div class="field-label"><span class="k">Render Detail</span></div>
                 <div class="seg seg-full seg-sm" id="w3d-detail-seg">
-                  <button data-w3d-pts="250000" type="button">Fast 250k</button>
-                  <button class="active" data-w3d-pts="550000" type="button">High 550k</button>
-                  <button data-w3d-pts="0" type="button">All Splats</button>
+                  <button data-w3d-pts="500000" type="button">500k</button>
+                  <button class="active" data-w3d-pts="1000000" type="button">1M</button>
+                  <button data-w3d-pts="2000000" type="button">2M</button>
+                  <button data-w3d-pts="0" type="button">All</button>
                 </div>
               </div>
 
               <div class="slider-row">
                 <div class="slider-head"><span>Lens FOV</span><span id="w3d-fov-val">55°</span></div>
-                <input type="range" class="flat-range" id="w3d-fov" min="35" max="80" step="1" value="55" />
+                <input type="range" class="flat-range" id="w3d-fov" min="35" max="90" step="1" value="55" />
               </div>
 
-              <button class="btn btn-sm btn-full" id="w3d-reset-cam-btn" type="button">Reset Camera</button>
+              <div class="slider-row">
+                <div class="slider-head"><span>Exposure</span><span id="w3d-exposure-val">1.00</span></div>
+                <input type="range" class="flat-range" id="w3d-exposure" min="0.50" max="1.80" step="0.05" value="1.00" />
+              </div>
+
+              <div class="slider-row">
+                <div class="slider-head"><span>Contrast</span><span id="w3d-contrast-val">1.00</span></div>
+                <input type="range" class="flat-range" id="w3d-contrast" min="0.70" max="1.50" step="0.05" value="1.00" />
+              </div>
+
+              <div class="flex-row" style="gap:6px;">
+                <button class="btn btn-sm" style="flex:1;" id="w3d-reset-cam-btn" type="button">Reset Camera</button>
+                <button class="btn btn-sm" style="flex:1;" id="w3d-clean-btn" type="button" disabled>Level &amp; Clean</button>
+              </div>
             </div>
           </div>
 
@@ -973,7 +1044,8 @@
               <button class="btn btn-sm" type="button" id="w3d-to-video-btn" disabled>Use View in Video</button>
               <button class="btn btn-sm" type="button" id="w3d-to-scene-btn" disabled>Use View in Scene</button>
               <button class="btn btn-sm btn-primary" type="button" id="w3d-export-mp4-btn" disabled>Export MP4</button>
-              <a class="btn btn-sm hidden" id="w3d-dl-ply-link" href="#" download>Download .PLY</a>
+              <button class="btn btn-sm" type="button" id="w3d-export-spz-btn" disabled>Export .SPZ</button>
+              <a class="btn btn-sm hidden" id="w3d-dl-ply-link" href="#" download>Download</a>
             </div>
           </div>
 
@@ -1420,7 +1492,7 @@
         </div>
 
         <footer class="smp-footer" id="smp-footer">
-          AI Media Studio <span id="smp-version-label">v1.4.0</span> · 100% On-Device · &#8984;K Commands · &#8984;&#8679;E Studio Mode
+          AI Media Studio <span id="smp-version-label">v1.5.0</span> · 100% On-Device · &#8984;K Commands · &#8984;&#8679;E Studio Mode
         </footer>
       </section>
 
@@ -1590,6 +1662,8 @@
               <button class="btn smp-btn-md active" type="button" data-smp-3d-mode="sway">Gentle Motion</button>
               <button class="btn smp-btn-md" type="button" data-smp-3d-mode="orbit">Slow Spin</button>
               <button class="btn smp-btn-md" type="button" data-smp-3d-mode="manual">Stop Moving</button>
+              <button class="btn smp-btn-md" type="button" id="smp-3d-walk-btn">Walk Inside</button>
+              <button class="btn smp-btn-md" type="button" id="smp-3d-dollhouse-btn">Dollhouse</button>
               <button class="btn smp-btn-md" type="button" id="smp-3d-reset">Reset View</button>
             </div>
             <div class="smp-btn-row smp-result-actions">

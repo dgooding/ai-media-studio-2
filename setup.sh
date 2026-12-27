@@ -69,7 +69,7 @@ IFS=',' read -r -a RAW_ITEMS <<< "$REQUESTED"
 for raw in "${RAW_ITEMS[@]}"; do
   item="$(printf '%s' "$raw" | tr -d '[:space:]')"
   case "$item" in
-    core|mlxgen|ltx|sharp)
+    core|mlxgen|ltx|sharp|room360)
       add_component "$item"
       ;;
     all)
@@ -81,7 +81,7 @@ for raw in "${RAW_ITEMS[@]}"; do
     "")
       ;;
     *)
-      echo "Error: Unknown component '$item'. Valid: core, mlxgen, ltx, sharp, all." >&2
+      echo "Error: Unknown component '$item'. Valid: core, mlxgen, ltx, sharp, room360, all." >&2
       exit 2
       ;;
   esac
@@ -327,6 +327,53 @@ install_sharp() {
   write_stamp "sharp" "$hash"
 }
 
+install_room360() {
+  local spec="py=3.12|room360=pycolmap+brush-arm64"
+  local hash
+  hash="$(compute_stamp "$spec")"
+  if is_stamped "room360" "$hash" "$STUDIO_DIR/engines/room360/bin/brush" && [ -x "$STUDIO_DIR/engines/room360/.venv/bin/python" ]; then
+    echo "[$STEP/$TOTAL] room360 runtime (Brush Metal + pycolmap) up to date (stamp verified)."
+    return 0
+  fi
+  ensure_uv
+  mkdir -p "$STUDIO_DIR/engines/room360/bin"
+  if [ ! -x "$STUDIO_DIR/engines/room360/.venv/bin/python" ] || [ "$SETUP_FORCE" = "1" ]; then
+    echo "[$STEP/$TOTAL] Creating isolated room360 SfM venv (pycolmap, Python 3.12)..."
+    retry_cmd 3 uv venv --python 3.12 "$STUDIO_DIR/engines/room360/.venv"
+    retry_cmd 3 uv pip install --python "$STUDIO_DIR/engines/room360/.venv/bin/python" pycolmap pillow
+  fi
+  if [ ! -x "$STUDIO_DIR/engines/room360/bin/brush" ] || [ "$SETUP_FORCE" = "1" ]; then
+    echo "[$STEP/$TOTAL] Fetching prebuilt Apple Silicon Metal Brush binary (ArthurBrussee/brush)..."
+    local brush_url
+    brush_url="$(curl -fsSL "https://api.github.com/repos/ArthurBrussee/brush/releases/latest" \
+      | grep -Eo 'https://[^"]*aarch64-apple-darwin[^"]*\.(tar\.xz|tar\.gz|zip)' | head -n 1 || true)"
+    if [ -n "$brush_url" ]; then
+      local tmp_dir
+      tmp_dir="$(mktemp -d)"
+      local archive="$tmp_dir/brush_pkg"
+      if retry_cmd 3 curl -fsSL "$brush_url" -o "$archive"; then
+        case "$brush_url" in
+          *.tar.xz) tar -xJf "$archive" -C "$tmp_dir" ;;
+          *.tar.gz) tar -xzf "$archive" -C "$tmp_dir" ;;
+          *.zip) unzip -oq "$archive" -d "$tmp_dir" ;;
+        esac
+        local found_bin
+        found_bin="$(find "$tmp_dir" -type f \( -name "brush_app" -o -name "brush" \) | head -n 1 || true)"
+        if [ -n "$found_bin" ]; then
+          cp "$found_bin" "$STUDIO_DIR/engines/room360/bin/brush"
+          chmod +x "$STUDIO_DIR/engines/room360/bin/brush"
+        fi
+      fi
+      rm -rf "$tmp_dir"
+    fi
+  fi
+  if [ -x "$STUDIO_DIR/engines/room360/bin/brush" ]; then
+    write_stamp "room360" "$hash"
+  else
+    echo "Note: Brush binary not auto-fetched; install from https://github.com/ArthurBrussee/brush/releases into engines/room360/bin/brush." >&2
+  fi
+}
+
 for comp in "${SELECTED[@]}"; do
   STEP=$((STEP + 1))
   case "$comp" in
@@ -334,6 +381,7 @@ for comp in "${SELECTED[@]}"; do
     mlxgen) install_mlxgen ;;
     ltx) install_ltx ;;
     sharp) install_sharp ;;
+    room360) install_room360 ;;
   esac
 done
 

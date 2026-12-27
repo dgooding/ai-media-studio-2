@@ -88,11 +88,14 @@ from studio_core.runner import (
     JOB_MANAGER,
     InsufficientDiskSpaceError,
     build_history_export_zip,
+    clean_splat_file,
     clone_history_item,
+    convert_splat_to_spz,
     delete_history_item,
     export_world_flythrough_mp4,
     get_app_versions,
     get_storage_summary,
+    import_splat_file,
     list_trash_items,
     load_history,
     reclaim_storage,
@@ -104,6 +107,7 @@ from studio_core.runner import (
     start_enhance_job,
     start_image_job,
     start_promote_hq_job,
+    start_room360_job,
     start_scene_cuts_job,
     start_video_job,
     start_world_3d_job,
@@ -123,13 +127,14 @@ async def lifespan(_app: FastAPI):
         pass
 
 
-app = FastAPI(title="AI Media Studio", version="1.4.0", lifespan=lifespan)
+app = FastAPI(title="AI Media Studio", version="1.5.0", lifespan=lifespan)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "::1"])
 
 
 _CSP_HEADER = (
     "default-src 'self'; "
     "script-src 'self'; "
+    "worker-src 'self' blob:; "
     "style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data: blob:; "
     "media-src 'self' blob:; "
@@ -416,7 +421,22 @@ class WorldFlythroughReq(BaseModel):
     source_world_id: str | None = None
 
 
+class Room360BuildReq(BaseModel):
+    video_path: str | None = None
+    photo_paths: list[str] = Field(default_factory=list)
+    quality: str = "balanced"
+    room_name: str = ""
+
+
+class SplatPathReq(BaseModel):
+    splat_path: str
+    level_floor: bool = True
+    prune_floaters: bool = True
+
+
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+MAX_SPLAT_UPLOAD_BYTES = 500 * 1024 * 1024
+MAX_VIDEO_UPLOAD_BYTES = 500 * 1024 * 1024
 
 
 def _find_ffmpeg() -> str:
@@ -492,6 +512,11 @@ def serve_theme_js() -> FileResponse:
 @app.get("/splat_viewer.js")
 def serve_splat_viewer_js() -> FileResponse:
     return FileResponse(WEB_DIR / "splat_viewer.js", media_type="application/javascript", headers=_NO_CACHE_HEADERS)
+
+
+@app.get("/splat_sort_worker.js")
+def serve_splat_sort_worker_js() -> FileResponse:
+    return FileResponse(WEB_DIR / "splat_sort_worker.js", media_type="application/javascript", headers=_NO_CACHE_HEADERS)
 
 
 @app.get("/tooltips.js")
@@ -1072,6 +1097,119 @@ def api_world_export_video(req: WorldFlythroughReq) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"Fly-through export failed: {exc}") from exc
 
 
+@app.post("/api/upload/batch")
+async def api_upload_batch(files: list[UploadFile] = File(...)) -> dict[str, Any]:
+    """Upload a walkthrough video (.mp4/.mov) or multiple room photos for 360° reconstruction."""
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    if not files:
+        raise HTTPException(status_code=400, detail="No files uploaded.")
+    if len(files) > 120:
+        raise HTTPException(status_code=400, detail="Maximum 120 files per batch.")
+
+    video_path: str | None = None
+    photo_paths: list[str] = []
+    for uf in files:
+        ext = Path(uf.filename or "").suffix.lower()
+        is_video = ext in {".mp4", ".mov", ".m4v", ".webm"}
+        is_img = ext in {".jpg", ".jpeg", ".png", ".webp"}
+        if not (is_video or is_img):
+            raise HTTPException(status_code=400, detail=f"Unsupported file type: {ext or '(none)'}")
+        limit = MAX_VIDEO_UPLOAD_BYTES if is_video else MAX_UPLOAD_BYTES
+        dest = UPLOADS_DIR / f"room_{uuid.uuid4().hex[:10]}{ext}"
+        total = 0
+        try:
+            with dest.open("wb") as out_fh:
+                while True:
+                    chunk = await uf.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > limit:
+                        raise HTTPException(status_code=413, detail="Uploaded file exceeds size limit.")
+                    out_fh.write(chunk)
+        except Exception:
+            dest.unlink(missing_ok=True)
+            raise
+        if is_video:
+            video_path = str(dest)
+        else:
+            photo_paths.append(str(dest))
+    return {"video_path": video_path, "photo_paths": photo_paths, "count": len(photo_paths) + (1 if video_path else 0)}
+
+
+@app.post("/api/world/import-splat")
+async def api_world_import_splat(file: UploadFile = File(...)) -> dict[str, Any]:
+    """Import any .ply or .spz 3D Gaussian Splat directly into the library & viewer."""
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in {".ply", ".spz"}:
+        raise HTTPException(status_code=400, detail="Only .ply and .spz Gaussian Splat files are supported.")
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = UPLOADS_DIR / f"splat_{uuid.uuid4().hex[:10]}{ext}"
+    total = 0
+    try:
+        with tmp.open("wb") as fh:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_SPLAT_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail="Splat file exceeds 500 MB limit.")
+                fh.write(chunk)
+        return await asyncio.to_thread(import_splat_file, tmp, Path(file.filename or "splat").stem)
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+@app.post("/api/world/convert-spz")
+async def api_world_convert_spz(req: SplatPathReq) -> dict[str, Any]:
+    try:
+        resolved = _resolve_studio_media_path(req.splat_path)
+        return await asyncio.to_thread(convert_splat_to_spz, resolved)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"SPZ conversion failed: {exc}") from exc
+
+
+@app.post("/api/world/clean")
+async def api_world_clean(req: SplatPathReq) -> dict[str, Any]:
+    try:
+        resolved = _resolve_studio_media_path(req.splat_path)
+        return await asyncio.to_thread(
+            clean_splat_file,
+            resolved,
+            level_floor=req.level_floor,
+            prune_floaters=req.prune_floaters,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Splat cleanup failed: {exc}") from exc
+
+
+@app.post("/api/world/build-room")
+def api_world_build_room(req: Room360BuildReq) -> dict[str, Any]:
+    try:
+        v_path = str(_resolve_studio_media_path(req.video_path)) if req.video_path else None
+        p_paths = [str(_resolve_studio_media_path(p)) for p in (req.photo_paths or [])]
+        job_id = start_room360_job(
+            video_path=v_path,
+            photo_paths=p_paths,
+            quality=req.quality,
+            room_name=req.room_name,
+        )
+        return _job_start_response(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @app.post("/api/scene/beat-image")
 def api_scene_beat_image(req: SceneBeatImageReq) -> dict[str, Any]:
     try:
@@ -1333,7 +1471,7 @@ def api_workspace_export() -> Response:
     safe_cfg = {k: v for k, v in cfg.items() if "token" not in k.lower() and "key" not in k.lower()}
     history = load_history()
     payload = {
-        "version": "1.4.0",
+        "version": "1.5.0",
         "config": safe_cfg,
         "custom_presets": load_custom_presets(),
         "favorites": [h.get("id") for h in history if h.get("favorite")],

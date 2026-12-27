@@ -487,14 +487,23 @@ def _is_exec_file(path: Path) -> bool:
 
 def get_runtimes_status() -> dict[str, Any]:
     """Check local executability of the core and optional MLX engine runtimes."""
+    from .room360 import check_room360_runtime
+
     core_ok = _is_exec_file(STUDIO_PYTHON)
     mlxgen_ok = _is_exec_file(MLXGEN_BIN)
     ltx_ok = _is_exec_file(LTX_BIN)
     sharp_ok = _is_exec_file(SHARP_PYTHON)
+    room360_info = check_room360_runtime(STUDIO_HOME)
     return {
         "core": {"installed": core_ok, "label": "Studio Core", "est_disk_gb": 0.6},
         "mlxgen": {"installed": mlxgen_ok, "label": "Image & Upscale (mlx-gen)", "est_disk_gb": 1.2},
         "ltx": {"installed": ltx_ok, "label": "Video + Audio (ltx-2-mlx)", "est_disk_gb": 1.5},
         "sharp": {"installed": sharp_ok, "label": "3D Photos (ml-sharp)", "est_disk_gb": 1.8},
+        "room360": {
+            "installed": bool(room360_info.get("installed")),
+            "label": "360° Rooms (Brush Metal + SfM)",
+            "est_disk_gb": 1.2,
+            "detail": room360_info.get("detail", ""),
+        },
         "all_ready": bool(core_ok and mlxgen_ok and ltx_ok and sharp_ok),
     }

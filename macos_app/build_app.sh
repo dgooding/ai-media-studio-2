@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 STUDIO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-VERSION="${APP_VERSION:-1.4.0}"
+VERSION="${APP_VERSION:-1.5.0}"
 BUILD_NUMBER="${BUILD_NUMBER:-$(git -C "$STUDIO_DIR" rev-list --count HEAD 2>/dev/null || echo 1)}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 RELEASE_BUILD="${RELEASE_BUILD:-0}"

@@ -1,15 +1,25 @@
-/* Local Zero-Dependency WebGL2 3D Gaussian Splat Viewer (100% Offline, Strict CSP Safe) */
+/* AI Media Studio — Next-Gen WebGL2 3D Gaussian Splat Viewer v2
+ * - Static GPU Data Textures (RGBA32F) + Dedicated Web Worker 16-bit Radix Sort (4-byte index upload)
+ * - Spherical Harmonics (DC + Degree 1 view-dependent lighting)
+ * - Mip-Splatting EWA Anti-Aliasing + Premultiplied Alpha + ACES Filmic Tone Mapping
+ * - Native .PLY and .SPZ (Niantic v2 gzip) Decoder
+ * - 3 Camera Modes: Orbit, Walk Inside (6DoF + Click-to-Teleport), and Dollhouse
+ * 100% Offline, Zero External Dependencies, Strict CSP Safe.
+ */
 (() => {
   'use strict';
 
   const SH_C0 = 0.28209479177387814;
+  const SPZ_MAGIC = 0x5053474e;
+  const SPZ_COLOR_SCALE = 0.15;
+  const TEX_W = 2048;
 
   function sigmoid(x) {
     if (x >= 0) {
-      const e = Math.exp(-x);
+      const e = Math.exp(-Math.min(x, 60));
       return 1 / (1 + e);
     }
-    const e = Math.exp(x);
+    const e = Math.exp(Math.max(x, -60));
     return e / (1 + e);
   }
 
@@ -104,11 +114,40 @@
     }
   }
 
+  async function gunzipBuffer(buffer) {
+    if (typeof DecompressionStream === 'undefined') {
+      throw new Error('This browser does not support DecompressionStream for .SPZ files.');
+    }
+    const ds = new DecompressionStream('gzip');
+    const stream = new Blob([buffer]).stream().pipeThrough(ds);
+    return new Response(stream).arrayBuffer();
+  }
+
+  function parseSpzPayload(rawBuffer) {
+    const dv = new DataView(rawBuffer);
+    if (rawBuffer.byteLength < 16) throw new Error('Invalid SPZ: truncated header');
+    const magic = dv.getUint32(0, true);
+    if (magic !== SPZ_MAGIC) throw new Error('Invalid SPZ magic header');
+    const version = dv.getUint32(4, true);
+    const count = dv.getUint32(8, true);
+    const shDegree = dv.getUint8(12);
+    const fracBits = dv.getUint8(13);
+    if (version !== 2 && version !== 3) throw new Error(`Unsupported SPZ version: ${version}`);
+    if (count <= 0) throw new Error('SPZ contains zero Gaussians');
+    return {
+      format: 'spz',
+      version,
+      count,
+      shDegree,
+      fracBits,
+      u8: new Uint8Array(rawBuffer)
+    };
+  }
+
   function parsePly(buffer) {
     const u8 = new Uint8Array(buffer);
     const maxHead = Math.min(u8.length, 65536);
-    const decoder = new TextDecoder('ascii');
-    const headStr = decoder.decode(u8.subarray(0, maxHead));
+    const headStr = new TextDecoder('ascii').decode(u8.subarray(0, maxHead));
     const endMarker = 'end_header';
     const endIdx = headStr.indexOf(endMarker);
     if (endIdx < 0) throw new Error('Invalid PLY: missing end_header');
@@ -132,161 +171,296 @@
         if (inVertex) vertexCount = parseInt(parts[2], 10) || 0;
       } else if (parts[0] === 'property' && inVertex) {
         if (parts[1] === 'list') continue;
-        const type = parts[1];
-        const name = parts[2];
-        props[name] = { offset: stride, type };
-        stride += typeByteSize(type);
+        props[parts[2]] = { offset: stride, type: parts[1] };
+        stride += typeByteSize(parts[1]);
       }
     }
-    if (format !== 'binary_little_endian') {
-      throw new Error(`Unsupported PLY format: ${format}`);
-    }
-    if (vertexCount <= 0 || stride <= 0) {
-      throw new Error('PLY contains zero vertices');
-    }
-
-    const req = ['x', 'y', 'z'];
-    for (const k of req) {
+    if (format !== 'binary_little_endian') throw new Error(`Unsupported PLY format: ${format}`);
+    if (vertexCount <= 0 || stride <= 0) throw new Error('PLY contains zero vertices');
+    for (const k of ['x', 'y', 'z']) {
       if (!props[k]) throw new Error(`PLY missing required property '${k}'`);
     }
-
     const dv = new DataView(buffer, dataStart);
     const maxAvail = Math.min(vertexCount, Math.floor((buffer.byteLength - dataStart) / stride));
-    return { dv, count: maxAvail, stride, props };
+    return { format: 'ply', dv, count: maxAvail, stride, props };
   }
 
   function buildSceneData(parsed, maxPoints) {
-    const { dv, count, stride, props } = parsed;
-    const pX = props.x, pY = props.y, pZ = props.z;
-    const pDC0 = props.f_dc_0, pDC1 = props.f_dc_1, pDC2 = props.f_dc_2;
-    const pRed = props.red, pGreen = props.green, pBlue = props.blue;
-    const pOp = props.opacity;
-    const pS0 = props.scale_0, pS1 = props.scale_1, pS2 = props.scale_2;
-    const pR0 = props.rot_0, pR1 = props.rot_1, pR2 = props.rot_2, pR3 = props.rot_3;
-
-    // Step 1: fast stride sample for median depth + importance threshold
+    const count = parsed.count;
     const target = maxPoints > 0 && maxPoints < count ? maxPoints : count;
     const pickIndices = new Uint32Array(target);
-
     if (target === count) {
       for (let i = 0; i < count; i++) pickIndices[i] = i;
     } else {
-      // Uniform evenly-spaced sampling preserves dense pixel-aligned coverage across faces,
-      // hair, and flat walls without Swiss-cheese holes from opacity/scale thresholding.
-      for (let k = 0; k < target; k++) {
-        pickIndices[k] = Math.floor((k * count) / target);
-      }
+      for (let k = 0; k < target; k++) pickIndices[k] = Math.floor((k * count) / target);
     }
 
     const n = pickIndices.length;
-    const positions = new Float32Array(n * 3);
-    const colors = new Float32Array(n * 4);
-    const covA = new Float32Array(n * 3); // xx, xy, xz
-    const covB = new Float32Array(n * 3); // yy, yz, zz
+    const texH = Math.max(1, Math.ceil(n / TEX_W));
+    const texLen = TEX_W * texH * 4;
+
+    const positions = new Float32Array(n * 3); // kept for Worker sort + raycast teleport
+    const texPosOp = new Float32Array(texLen);  // x, y, z, alpha
+    const texCol = new Float32Array(texLen);    // r, g, b, shFlag
+    const texCovA = new Float32Array(texLen);   // c0, c1, c2, c3
+    const texCovB = new Float32Array(texLen);   // c4, c5, 0, 0
     const covTmp = new Float32Array(6);
 
-    const zSamples = [];
+    let hasSH1 = false;
+    let texSH1 = null;
+    let sh1H = 1;
+
+    const xs = [], ys = [], zs = [];
     const sampleStep = Math.max(1, (n / 4096) | 0);
 
-    for (let k = 0; k < n; k++) {
-      const i = pickIndices[k];
-      const base = i * stride;
-      // OpenCV camera space (X right, Y down, Z forward) -> WebGL (X right, Y up, Z backward)
-      const x = readProp(dv, base + pX.offset, pX.type);
-      const y = -readProp(dv, base + pY.offset, pY.type);
-      const z = -readProp(dv, base + pZ.offset, pZ.type);
-      positions[k * 3 + 0] = x;
-      positions[k * 3 + 1] = y;
-      positions[k * 3 + 2] = z;
+    if (parsed.format === 'spz') {
+      const { u8, shDegree, fracBits } = parsed;
+      const restN = shDegree === 1 ? 9 : shDegree === 2 ? 24 : shDegree >= 3 ? 45 : 0;
+      hasSH1 = restN >= 9;
+      if (hasSH1) {
+        sh1H = Math.max(1, Math.ceil((n * 3) / TEX_W));
+        texSH1 = new Float32Array(TEX_W * sh1H * 4);
+      }
+      const posOff = 16;
+      const alpOff = posOff + count * 9;
+      const colOff = alpOff + count;
+      const sclOff = colOff + count * 3;
+      const rotOff = sclOff + count * 3;
+      const shOff = rotOff + count * 3;
+      const invScale = 1.0 / (1 << fracBits);
 
-      if (k % sampleStep === 0 && Number.isFinite(z) && z < -0.05) {
-        zSamples.push(-z);
+      for (let k = 0; k < n; k++) {
+        const i = pickIndices[k];
+        const p9 = posOff + i * 9;
+        let rx = u8[p9] | (u8[p9 + 1] << 8) | (u8[p9 + 2] << 16);
+        let ry = u8[p9 + 3] | (u8[p9 + 4] << 8) | (u8[p9 + 5] << 16);
+        let rz = u8[p9 + 6] | (u8[p9 + 7] << 8) | (u8[p9 + 8] << 16);
+        if (rx & 0x800000) rx -= 0x1000000;
+        if (ry & 0x800000) ry -= 0x1000000;
+        if (rz & 0x800000) rz -= 0x1000000;
+
+        const x = rx * invScale;
+        const y = -(ry * invScale);
+        const z = -(rz * invScale);
+
+        positions[k * 3] = x;
+        positions[k * 3 + 1] = y;
+        positions[k * 3 + 2] = z;
+
+        if (k % sampleStep === 0 && Number.isFinite(z)) {
+          xs.push(x); ys.push(y); zs.push(z);
+        }
+
+        const c3 = i * 3;
+        const dc0 = (u8[colOff + c3] / 255.0 - 0.5) / SPZ_COLOR_SCALE;
+        const dc1 = (u8[colOff + c3 + 1] / 255.0 - 0.5) / SPZ_COLOR_SCALE;
+        const dc2 = (u8[colOff + c3 + 2] / 255.0 - 0.5) / SPZ_COLOR_SCALE;
+        const r = Math.max(0, Math.min(2, 0.5 + SH_C0 * dc0));
+        const g = Math.max(0, Math.min(2, 0.5 + SH_C0 * dc1));
+        const b = Math.max(0, Math.min(2, 0.5 + SH_C0 * dc2));
+        const a = u8[alpOff + i] / 255.0;
+
+        const sx = Math.exp(Math.max(-10, Math.min(4, u8[sclOff + c3] / 16.0 - 10.0)));
+        const sy = Math.exp(Math.max(-10, Math.min(4, u8[sclOff + c3 + 1] / 16.0 - 10.0)));
+        const sz = Math.exp(Math.max(-10, Math.min(4, u8[sclOff + c3 + 2] / 16.0 - 10.0)));
+
+        const qx = (u8[rotOff + c3] - 127.5) / 127.5;
+        const qy = -((u8[rotOff + c3 + 1] - 127.5) / 127.5);
+        const qz = -((u8[rotOff + c3 + 2] - 127.5) / 127.5);
+        const qw = Math.sqrt(Math.max(0, 1 - (qx * qx + qy * qy + qz * qz)));
+
+        quatToCov3D(qw, qx, qy, qz, sx, sy, sz, covTmp, 0);
+
+        const t4 = k * 4;
+        texPosOp[t4] = x; texPosOp[t4 + 1] = y; texPosOp[t4 + 2] = z; texPosOp[t4 + 3] = a;
+        texCol[t4] = r; texCol[t4 + 1] = g; texCol[t4 + 2] = b; texCol[t4 + 3] = hasSH1 ? 1.0 : 0.0;
+        texCovA[t4] = covTmp[0]; texCovA[t4 + 1] = covTmp[1]; texCovA[t4 + 2] = covTmp[2]; texCovA[t4 + 3] = covTmp[3];
+        texCovB[t4] = covTmp[4]; texCovB[t4 + 1] = covTmp[5];
+
+        if (hasSH1) {
+          const sb = shOff + i * restN;
+          const b0 = (k * 3) * 4;
+          // 3 SH1 basis coefficients (x, y, z) x RGB
+          for (let c = 0; c < 3; c++) {
+            const o = b0 + c * 4;
+            texSH1[o + 0] = (u8[sb + c * 3 + 0] - 128.0) / 128.0;
+            texSH1[o + 1] = (u8[sb + c * 3 + 1] - 128.0) / 128.0;
+            texSH1[o + 2] = (u8[sb + c * 3 + 2] - 128.0) / 128.0;
+            texSH1[o + 3] = 0;
+          }
+        }
+      }
+    } else {
+      const { dv, stride, props } = parsed;
+      const pX = props.x, pY = props.y, pZ = props.z;
+      const pDC0 = props.f_dc_0, pDC1 = props.f_dc_1, pDC2 = props.f_dc_2;
+      const pRed = props.red, pGreen = props.green, pBlue = props.blue;
+      const pOp = props.opacity;
+      const pS0 = props.scale_0, pS1 = props.scale_1, pS2 = props.scale_2;
+      const pR0 = props.rot_0, pR1 = props.rot_1, pR2 = props.rot_2, pR3 = props.rot_3;
+
+      const restProps = [];
+      for (let r = 0; r < 9; r++) {
+        if (props[`f_rest_${r}`]) restProps.push(props[`f_rest_${r}`]);
+      }
+      hasSH1 = restProps.length === 9;
+      const totalRest = Object.keys(props).filter((k) => k.startsWith('f_rest_')).length;
+      const restStride = totalRest >= 45 ? 15 : totalRest >= 24 ? 8 : 3;
+      if (hasSH1) {
+        sh1H = Math.max(1, Math.ceil((n * 3) / TEX_W));
+        texSH1 = new Float32Array(TEX_W * sh1H * 4);
       }
 
-      let r = 0.8, g = 0.8, b = 0.8;
-      if (pDC0 && pDC1 && pDC2) {
-        r = 0.5 + SH_C0 * readProp(dv, base + pDC0.offset, pDC0.type);
-        g = 0.5 + SH_C0 * readProp(dv, base + pDC1.offset, pDC1.type);
-        b = 0.5 + SH_C0 * readProp(dv, base + pDC2.offset, pDC2.type);
-      } else if (pRed && pGreen && pBlue) {
-        r = readProp(dv, base + pRed.offset, pRed.type) / 255;
-        g = readProp(dv, base + pGreen.offset, pGreen.type) / 255;
-        b = readProp(dv, base + pBlue.offset, pBlue.type) / 255;
+      for (let k = 0; k < n; k++) {
+        const i = pickIndices[k];
+        const base = i * stride;
+        const x = readProp(dv, base + pX.offset, pX.type);
+        const y = -readProp(dv, base + pY.offset, pY.type);
+        const z = -readProp(dv, base + pZ.offset, pZ.type);
+        positions[k * 3] = x;
+        positions[k * 3 + 1] = y;
+        positions[k * 3 + 2] = z;
+
+        if (k % sampleStep === 0 && Number.isFinite(z)) {
+          xs.push(x); ys.push(y); zs.push(z);
+        }
+
+        let r = 0.8, g = 0.8, b = 0.8;
+        if (pDC0 && pDC1 && pDC2) {
+          r = 0.5 + SH_C0 * readProp(dv, base + pDC0.offset, pDC0.type);
+          g = 0.5 + SH_C0 * readProp(dv, base + pDC1.offset, pDC1.type);
+          b = 0.5 + SH_C0 * readProp(dv, base + pDC2.offset, pDC2.type);
+        } else if (pRed && pGreen && pBlue) {
+          r = readProp(dv, base + pRed.offset, pRed.type) / 255;
+          g = readProp(dv, base + pGreen.offset, pGreen.type) / 255;
+          b = readProp(dv, base + pBlue.offset, pBlue.type) / 255;
+        }
+        const a = pOp ? sigmoid(readProp(dv, base + pOp.offset, pOp.type)) : 0.9;
+
+        const sx = pS0 ? Math.exp(Math.max(-10, Math.min(4, readProp(dv, base + pS0.offset, pS0.type)))) : 0.015;
+        const sy = pS1 ? Math.exp(Math.max(-10, Math.min(4, readProp(dv, base + pS1.offset, pS1.type)))) : 0.015;
+        const sz = pS2 ? Math.exp(Math.max(-10, Math.min(4, readProp(dv, base + pS2.offset, pS2.type)))) : 0.015;
+
+        const qw = pR0 ? readProp(dv, base + pR0.offset, pR0.type) : 1;
+        const qx = pR1 ? readProp(dv, base + pR1.offset, pR1.type) : 0;
+        const qy = pR2 ? -readProp(dv, base + pR2.offset, pR2.type) : 0;
+        const qz = pR3 ? -readProp(dv, base + pR3.offset, pR3.type) : 0;
+
+        quatToCov3D(qw, qx, qy, qz, sx, sy, sz, covTmp, 0);
+
+        const t4 = k * 4;
+        texPosOp[t4] = x; texPosOp[t4 + 1] = y; texPosOp[t4 + 2] = z; texPosOp[t4 + 3] = Math.max(0, Math.min(1, a));
+        texCol[t4] = Math.max(0, Math.min(2, r));
+        texCol[t4 + 1] = Math.max(0, Math.min(2, g));
+        texCol[t4 + 2] = Math.max(0, Math.min(2, b));
+        texCol[t4 + 3] = hasSH1 ? 1.0 : 0.0;
+        texCovA[t4] = covTmp[0]; texCovA[t4 + 1] = covTmp[1]; texCovA[t4 + 2] = covTmp[2]; texCovA[t4 + 3] = covTmp[3];
+        texCovB[t4] = covTmp[4]; texCovB[t4 + 1] = covTmp[5];
+
+        if (hasSH1) {
+          const b0 = (k * 3) * 4;
+          for (let c = 0; c < 3; c++) {
+            const pR = props[`f_rest_${c}`];
+            const pG = props[`f_rest_${restStride + c}`];
+            const pB = props[`f_rest_${restStride * 2 + c}`];
+            const o = b0 + c * 4;
+            texSH1[o + 0] = pR ? readProp(dv, base + pR.offset, pR.type) : 0;
+            texSH1[o + 1] = pG ? readProp(dv, base + pG.offset, pG.type) : 0;
+            texSH1[o + 2] = pB ? readProp(dv, base + pB.offset, pB.type) : 0;
+            texSH1[o + 3] = 0;
+          }
+        }
       }
-      const a = pOp ? sigmoid(readProp(dv, base + pOp.offset, pOp.type)) : 0.9;
-      colors[k * 4 + 0] = Math.max(0, Math.min(1, r));
-      colors[k * 4 + 1] = Math.max(0, Math.min(1, g));
-      colors[k * 4 + 2] = Math.max(0, Math.min(1, b));
-      colors[k * 4 + 3] = Math.max(0, Math.min(1, a));
-
-      const sx = pS0 ? Math.exp(Math.max(-10, Math.min(4, readProp(dv, base + pS0.offset, pS0.type)))) : 0.015;
-      const sy = pS1 ? Math.exp(Math.max(-10, Math.min(4, readProp(dv, base + pS1.offset, pS1.type)))) : 0.015;
-      const sz = pS2 ? Math.exp(Math.max(-10, Math.min(4, readProp(dv, base + pS2.offset, pS2.type)))) : 0.015;
-
-      const qw = pR0 ? readProp(dv, base + pR0.offset, pR0.type) : 1;
-      const qx = pR1 ? readProp(dv, base + pR1.offset, pR1.type) : 0;
-      const qy = pR2 ? -readProp(dv, base + pR2.offset, pR2.type) : 0;
-      const qz = pR3 ? -readProp(dv, base + pR3.offset, pR3.type) : 0;
-
-      quatToCov3D(qw, qx, qy, qz, sx, sy, sz, covTmp, 0);
-      covA[k * 3 + 0] = covTmp[0];
-      covA[k * 3 + 1] = covTmp[1];
-      covA[k * 3 + 2] = covTmp[2];
-      covB[k * 3 + 0] = covTmp[3];
-      covB[k * 3 + 1] = covTmp[4];
-      covB[k * 3 + 2] = covTmp[5];
     }
 
-    zSamples.sort((a, b) => a - b);
-    const medianDepth = zSamples.length ? Math.max(0.8, Math.min(20, zSamples[Math.floor(zSamples.length * 0.42)])) : 3.0;
+    xs.sort((a, b) => a - b);
+    ys.sort((a, b) => a - b);
+    zs.sort((a, b) => a - b);
+    const pct = (arr, p, def) => (arr.length ? arr[Math.min(arr.length - 1, Math.floor(arr.length * p))] : def);
+    const negZ = zs.filter((v) => v < -0.05).map((v) => -v).sort((a, b) => a - b);
+    const medianDepth = negZ.length ? Math.max(0.8, Math.min(20, pct(negZ, 0.42, 3.0))) : 3.0;
+    const bounds = {
+      min: [pct(xs, 0.05, -2), pct(ys, 0.05, -1.5), pct(zs, 0.05, -5)],
+      max: [pct(xs, 0.95, 2), pct(ys, 0.95, 1.5), pct(zs, 0.95, 0)],
+      center: [pct(xs, 0.5, 0), pct(ys, 0.5, 0), pct(zs, 0.5, -3)]
+    };
 
     return {
       totalInFile: count,
       count: n,
+      texH,
+      sh1H,
+      hasSH1,
       positions,
-      colors,
-      covA,
-      covB,
-      medianDepth
+      texPosOp,
+      texCol,
+      texCovA,
+      texCovB,
+      texSH1,
+      medianDepth,
+      bounds
     };
   }
 
   const VERT_SRC = `#version 300 es
   precision highp float;
+  precision highp int;
 
   layout(location = 0) in vec2 aCorner;
-  layout(location = 1) in vec3 aPos;
-  layout(location = 2) in vec4 aColor;
-  layout(location = 3) in vec3 aCovA;
-  layout(location = 4) in vec3 aCovB;
+  layout(location = 1) in uint aSplatIndex;
+
+  uniform sampler2D uTexPosOp;
+  uniform sampler2D uTexCol;
+  uniform sampler2D uTexCovA;
+  uniform sampler2D uTexCovB;
+  uniform sampler2D uTexSH1;
+  uniform int uHasSH1;
 
   uniform mat4 uView;
   uniform mat4 uProj;
+  uniform vec3 uCamPos;
   uniform vec2 uViewport;
   uniform vec2 uFocal;
 
   out vec4 vColor;
   out vec2 vOffset;
 
+  const float SH_C1 = 0.4886025119029199;
+
+  ivec2 idxToUV(int idx) {
+    return ivec2(idx & 2047, idx >> 11);
+  }
+
   void main() {
-    vec4 cam = uView * vec4(aPos, 1.0);
-    if (cam.z >= -0.05 || aColor.a < 0.015) {
+    int idx = int(aSplatIndex);
+    ivec2 uv = idxToUV(idx);
+    vec4 posOp = texelFetch(uTexPosOp, uv, 0);
+    if (posOp.w < 0.015) {
       gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
       return;
     }
+
+    vec3 aPos = posOp.xyz;
+    vec4 cam = uView * vec4(aPos, 1.0);
+    if (cam.z >= -0.05) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      return;
+    }
+
+    vec4 covA = texelFetch(uTexCovA, uv, 0);
+    vec4 covB = texelFetch(uTexCovB, uv, 0);
+    vec4 col = texelFetch(uTexCol, uv, 0);
 
     float z = -cam.z;
     float invZ = 1.0 / z;
     float invZ2 = invZ * invZ;
 
-    // 3D covariance in world space
     mat3 Vrk = mat3(
-      aCovA.x, aCovA.y, aCovA.z,
-      aCovA.y, aCovB.x, aCovB.y,
-      aCovA.z, aCovB.y, aCovB.z
+      covA.x, covA.y, covA.z,
+      covA.y, covA.w, covB.x,
+      covA.z, covB.x, covB.y
     );
 
-    // Jacobian of perspective projection
     float limX = 1.3 * (0.5 * uViewport.x) / uFocal.x;
     float limY = 1.3 * (0.5 * uViewport.y) / uFocal.y;
     float tx = clamp(cam.x * invZ, -limX, limX) * z;
@@ -301,29 +475,42 @@
     mat3 T = J * W;
     mat3 cov = T * Vrk * transpose(T);
 
-    // Low-pass filter prevents sub-pixel aliasing and smooths stride gaps
-    float cxx = cov[0][0] + 0.65;
+    // Mip-Splatting EWA anti-aliasing with energy-preserving opacity compensation
+    float detOrig = max(1e-6, cov[0][0] * cov[1][1] - cov[0][1] * cov[0][1]);
+    float cxx = cov[0][0] + 0.30;
     float cxy = cov[0][1];
-    float cyy = cov[1][1] + 0.65;
+    float cyy = cov[1][1] + 0.30;
+    float detBlur = max(1e-6, cxx * cyy - cxy * cxy);
+    float aaComp = sqrt(clamp(detOrig / detBlur, 0.05, 1.0));
 
     float mid = 0.5 * (cxx + cyy);
-    float det = cxx * cyy - cxy * cxy;
-    float rad = sqrt(max(0.0, mid * mid - det));
+    float rad = sqrt(max(0.0, mid * mid - detBlur));
     float lam1 = mid + rad;
     float lam2 = max(0.05, mid - rad);
 
     vec2 eigVec = (abs(cxy) > 1e-6) ? normalize(vec2(cxy, lam1 - cxx)) : vec2(1.0, 0.0);
     float maxRadius = 256.0;
-    vec2 maj = eigVec * min(sqrt(lam1) * 2.5, maxRadius);
-    vec2 minA = vec2(-eigVec.y, eigVec.x) * min(sqrt(lam2) * 2.5, maxRadius);
+    vec2 maj = eigVec * min(sqrt(lam1) * 2.6, maxRadius);
+    vec2 minA = vec2(-eigVec.y, eigVec.x) * min(sqrt(lam2) * 2.6, maxRadius);
 
     vec4 clip = uProj * cam;
     vec2 ndcCenter = clip.xy / clip.w;
     vec2 screenOff = (aCorner.x * maj + aCorner.y * minA) * 2.0 / uViewport;
 
+    vec3 rgb = col.rgb;
+    if (uHasSH1 == 1 && col.w > 0.5) {
+      vec3 dir = normalize(aPos - uCamPos);
+      int sb = idx * 3;
+      vec3 sh0 = texelFetch(uTexSH1, idxToUV(sb + 0), 0).rgb;
+      vec3 sh1 = texelFetch(uTexSH1, idxToUV(sb + 1), 0).rgb;
+      vec3 sh2 = texelFetch(uTexSH1, idxToUV(sb + 2), 0).rgb;
+      rgb += SH_C1 * (-sh0 * dir.y + sh1 * dir.z - sh2 * dir.x);
+      rgb = max(rgb, vec3(0.0));
+    }
+
     gl_Position = vec4(ndcCenter + screenOff, clip.z / clip.w, 1.0);
-    vColor = aColor;
-    vOffset = aCorner * 2.5;
+    vColor = vec4(rgb, clamp(posOp.w * aaComp, 0.0, 1.0));
+    vOffset = aCorner * 2.6;
   }`;
 
   const FRAG_SRC = `#version 300 es
@@ -331,15 +518,34 @@
 
   in vec4 vColor;
   in vec2 vOffset;
+  uniform float uExposure;
+  uniform float uContrast;
   out vec4 fragColor;
+
+  vec3 acesFilm(vec3 x) {
+    const float a = 2.51;
+    const float b = 0.03;
+    const float c = 2.43;
+    const float d = 0.59;
+    const float e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+  }
 
   void main() {
     float r2 = dot(vOffset, vOffset);
-    if (r2 > 6.25) discard;
+    if (r2 > 6.76) discard;
     float w = exp(-0.5 * r2);
     float alpha = vColor.a * w;
-    if (alpha < 0.008) discard;
-    fragColor = vec4(vColor.rgb, alpha);
+    if (alpha < 0.006) discard;
+    vec3 col = vColor.rgb * uExposure;
+    if (abs(uExposure - 1.0) > 0.01 || abs(uContrast - 1.0) > 0.01) {
+      col = acesFilm(col * 1.15);
+      col = clamp((col - 0.5) * uContrast + 0.5, 0.0, 1.0);
+    } else {
+      col = clamp(col, 0.0, 1.0);
+    }
+    // Premultiplied alpha eliminates dark halos on soft splat edges
+    fragColor = vec4(col * alpha, alpha);
   }`;
 
   function compileShader(gl, type, src) {
@@ -354,10 +560,23 @@
     return sh;
   }
 
+  function createDataTexture(gl, unit, width, height, data) {
+    const tex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, width, height, 0, gl.RGBA, gl.FLOAT, data);
+    return tex;
+  }
+
   class SplatViewer {
     constructor(canvas, opts = {}) {
       this.canvas = canvas;
       this.onStats = opts.onStats || null;
+      this.onCameraMode = opts.onCameraMode || null;
       this.gl = canvas.getContext('webgl2', {
         antialias: false,
         alpha: false,
@@ -379,60 +598,77 @@
       gl.deleteShader(vs);
       gl.deleteShader(fs);
 
+      this.uTexPosOp = gl.getUniformLocation(this.prog, 'uTexPosOp');
+      this.uTexCol = gl.getUniformLocation(this.prog, 'uTexCol');
+      this.uTexCovA = gl.getUniformLocation(this.prog, 'uTexCovA');
+      this.uTexCovB = gl.getUniformLocation(this.prog, 'uTexCovB');
+      this.uTexSH1 = gl.getUniformLocation(this.prog, 'uTexSH1');
+      this.uHasSH1 = gl.getUniformLocation(this.prog, 'uHasSH1');
       this.uView = gl.getUniformLocation(this.prog, 'uView');
       this.uProj = gl.getUniformLocation(this.prog, 'uProj');
+      this.uCamPos = gl.getUniformLocation(this.prog, 'uCamPos');
       this.uViewport = gl.getUniformLocation(this.prog, 'uViewport');
       this.uFocal = gl.getUniformLocation(this.prog, 'uFocal');
+      this.uExposure = gl.getUniformLocation(this.prog, 'uExposure');
+      this.uContrast = gl.getUniformLocation(this.prog, 'uContrast');
 
       this.vao = gl.createVertexArray();
       gl.bindVertexArray(this.vao);
 
-      // Static quad corners
       this.cornerBuf = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, this.cornerBuf);
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
 
-      this.posBuf = gl.createBuffer();
-      this.colBuf = gl.createBuffer();
-      this.covABuf = gl.createBuffer();
-      this.covBBuf = gl.createBuffer();
+      this.indexBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.indexBuf);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribIPointer(1, 1, gl.UNSIGNED_INT, 0, 0);
+      gl.vertexAttribDivisor(1, 1);
 
       gl.bindVertexArray(null);
 
       gl.disable(gl.DEPTH_TEST);
       gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      gl.clearColor(0.05, 0.05, 0.06, 1.0);
+      // Premultiplied alpha blending (eliminates dark fringes)
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.clearColor(0.04, 0.04, 0.05, 1.0);
 
+      this.textures = {};
       this.parsed = null;
       this.scene = null;
-      this.maxPoints = opts.maxPoints != null ? opts.maxPoints : 550000;
+      this.roomMeta = null;
+      this.maxPoints = opts.maxPoints != null ? opts.maxPoints : 1000000;
       this.fovDeg = 55;
+      this.exposure = 1.0;
+      this.contrast = 1.0;
       this.motionMode = 'manual';
       this.motionT = 0;
 
-      // Camera orbit state
+      // Camera mode: 'orbit' | 'walk' | 'dollhouse'
+      this.cameraMode = 'orbit';
       this.yaw = 0;
       this.pitch = 0;
       this.radius = 3.0;
       this.target = [0, 0, -3.0];
       this.baseRadius = 3.0;
       this.baseTarget = [0, 0, -3.0];
+      this.walkPos = [0, 0, 0];
+      this.teleportAnim = null;
 
-      // Sorting caches
-      this.sortedPos = null;
-      this.sortedCol = null;
-      this.sortedCovA = null;
-      this.sortedCovB = null;
-      this.sortKeys = null;
+      // Worker + fallback sort state
+      this.worker = null;
+      this.workerBusy = false;
+      this.sortSeq = 0;
       this.sortOrder = null;
+      this.sortKeys = null;
       this.sortDists = null;
       this.buckets = new Uint32Array(65536);
       this.bucketOff = new Uint32Array(65536);
       this.lastSortDir = [99, 99, 99];
       this.lastSortPos = [99, 99, 99];
+      this._initSortWorker();
 
       this._visible = true;
       this._needsResize = true;
@@ -447,6 +683,8 @@
       this.keys = new Set();
       this.dragging = false;
       this.dragPan = false;
+      this.downX = 0;
+      this.downY = 0;
       this.lastX = 0;
       this.lastY = 0;
       this.fpsAcc = 0;
@@ -461,11 +699,37 @@
       this._startLoop();
     }
 
+    _initSortWorker() {
+      if (typeof Worker === 'undefined') return;
+      try {
+        this.worker = new Worker('/splat_sort_worker.js');
+        this.worker.onmessage = (e) => {
+          this.workerBusy = false;
+          const msg = e.data;
+          if (!msg || msg.type !== 'sorted' || !this.scene || this.disposed) return;
+          const order = new Uint32Array(msg.order);
+          if (order.length !== this.scene.count) return;
+          this.sortOrder = order;
+          const gl = this.gl;
+          gl.bindBuffer(gl.ARRAY_BUFFER, this.indexBuf);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, order);
+        };
+        this.worker.onerror = () => {
+          this.worker = null;
+          this.workerBusy = false;
+        };
+      } catch {
+        this.worker = null;
+      }
+    }
+
     _bindEvents() {
       this._onDown = (e) => {
         if (!this.scene) return;
         this.dragging = true;
         this.dragPan = e.shiftKey || e.button === 2 || e.button === 1;
+        this.downX = e.clientX;
+        this.downY = e.clientY;
         this.lastX = e.clientX;
         this.lastY = e.clientY;
         this.canvas.setPointerCapture(e.pointerId);
@@ -476,24 +740,43 @@
         const dy = e.clientY - this.lastY;
         this.lastX = e.clientX;
         this.lastY = e.clientY;
-        if (this.dragPan) {
+        if (this.cameraMode === 'walk') {
+          this.yaw -= dx * 0.0042;
+          this.pitch = Math.max(-1.45, Math.min(1.45, this.pitch - dy * 0.0042));
+        } else if (this.dragPan) {
           const panScale = this.radius * 0.0014;
           const right = [Math.cos(this.yaw), 0, -Math.sin(this.yaw)];
-          const up = [0, 1, 0];
-          this.target[0] -= right[0] * dx * panScale - up[0] * dy * panScale;
+          this.target[0] -= right[0] * dx * panScale;
           this.target[1] += dy * panScale;
           this.target[2] -= right[2] * dx * panScale;
         } else {
           this.yaw -= dx * 0.0045;
-          this.pitch = Math.max(-1.05, Math.min(1.05, this.pitch - dy * 0.0045));
+          const maxPitch = this.cameraMode === 'dollhouse' ? 1.48 : 1.15;
+          this.pitch = Math.max(-maxPitch, Math.min(maxPitch, this.pitch - dy * 0.0045));
         }
       };
-      this._onUp = () => { this.dragging = false; };
+      this._onUp = (e) => {
+        const wasDragging = this.dragging;
+        this.dragging = false;
+        if (wasDragging && this.cameraMode === 'walk' && e && e.button === 0) {
+          const moved = Math.hypot(e.clientX - this.downX, e.clientY - this.downY);
+          if (moved < 5) {
+            this.teleportToClientPoint(e.clientX, e.clientY);
+          }
+        }
+      };
       this._onWheel = (e) => {
         if (!this.scene) return;
         e.preventDefault();
-        const factor = Math.exp(e.deltaY * 0.0012);
-        this.radius = Math.max(0.4, Math.min(24, this.radius * factor));
+        if (this.cameraMode === 'walk') {
+          const fwd = [-Math.sin(this.yaw), 0, -Math.cos(this.yaw)];
+          const step = -e.deltaY * 0.003;
+          this.walkPos[0] += fwd[0] * step;
+          this.walkPos[2] += fwd[2] * step;
+        } else {
+          const factor = Math.exp(e.deltaY * 0.0012);
+          this.radius = Math.max(0.35, Math.min(36, this.radius * factor));
+        }
       };
       this._onDbl = () => this.resetCamera();
       this._onCtx = (e) => e.preventDefault();
@@ -510,9 +793,7 @@
         const d = (e && e.detail) || {};
         if (d.level === 'warning' || d.level === 'critical') {
           this.motionMode = 'manual';
-          if (d.level === 'critical') {
-            this._pausedForPressure = true;
-          }
+          if (d.level === 'critical') this._pausedForPressure = true;
         } else {
           this._pausedForPressure = false;
         }
@@ -542,61 +823,191 @@
       window.addEventListener('resize', this._onResize);
     }
 
-    async loadUrl(url, maxPoints = null) {
+    async loadUrl(url, maxPoints = null, meta = null) {
       if (maxPoints !== null) this.maxPoints = maxPoints;
+      this.roomMeta = meta || null;
       const resp = await fetch(url);
-      if (!resp.ok) throw new Error(`Failed to fetch PLY: HTTP ${resp.status}`);
+      if (!resp.ok) throw new Error(`Failed to fetch splat: HTTP ${resp.status}`);
       const buf = await resp.arrayBuffer();
-      this.parsed = parsePly(buf);
+      const head = new Uint8Array(buf, 0, Math.min(2, buf.byteLength));
+      if (head.length >= 2 && head[0] === 0x1f && head[1] === 0x8b) {
+        const raw = await gunzipBuffer(buf);
+        this.parsed = parseSpzPayload(raw);
+      } else {
+        this.parsed = parsePly(buf);
+      }
       this._rebuildScene();
-      this.resetCamera();
-      return { total: this.scene.totalInFile, rendered: this.scene.count };
+      if (this.roomMeta && this.roomMeta.room_mode === 'walk') {
+        this.setCameraMode('walk');
+      } else {
+        this.resetCamera();
+      }
+      return { total: this.scene.totalInFile, rendered: this.scene.count, hasSH1: this.scene.hasSH1 };
     }
 
     setPointBudget(maxPoints) {
       this.maxPoints = maxPoints;
-      if (this.parsed) {
-        this._rebuildScene();
+      if (this.parsed) this._rebuildScene();
+    }
+
+    setGrading({ exposure, contrast } = {}) {
+      if (exposure != null && Number.isFinite(Number(exposure))) this.exposure = Number(exposure);
+      if (contrast != null && Number.isFinite(Number(contrast))) this.contrast = Number(contrast);
+    }
+
+    setCameraMode(mode) {
+      const m = (mode === 'walk' || mode === 'dollhouse') ? mode : 'orbit';
+      this.cameraMode = m;
+      this.teleportAnim = null;
+      if (!this.scene) return;
+      const b = this.scene.bounds;
+      const span = Math.max(
+        1.5,
+        b.max[0] - b.min[0],
+        b.max[1] - b.min[1],
+        b.max[2] - b.min[2]
+      );
+      if (m === 'walk') {
+        this.motionMode = 'manual';
+        this.fovDeg = Math.max(65, Math.min(82, this.fovDeg < 62 ? 72 : this.fovDeg));
+        if (this.roomMeta && Array.isArray(this.roomMeta.spawn) && this.roomMeta.spawn.length === 3) {
+          this.walkPos = [...this.roomMeta.spawn];
+        } else {
+          const eyeY = Math.min(b.max[1] - 0.2, b.min[1] + Math.max(0.5, (b.max[1] - b.min[1]) * 0.52));
+          this.walkPos = [b.center[0], eyeY, b.center[2]];
+        }
+        this.pitch = 0;
+      } else if (m === 'dollhouse') {
+        this.motionMode = 'manual';
+        this.target = [...b.center];
+        this.radius = Math.max(2.5, span * 1.15);
+        this.pitch = 0.72;
+        this.yaw = 0.65;
+      } else {
+        this.resetCamera();
       }
+      this.lastSortDir = [99, 99, 99];
+      if (this.onCameraMode) this.onCameraMode(this.cameraMode);
+    }
+
+    teleportToClientPoint(clientX, clientY) {
+      if (!this.scene || this.cameraMode !== 'walk') return;
+      const rect = this.canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
+      const ny = 1 - ((clientY - rect.top) / rect.height) * 2;
+      const fovRad = (this.fovDeg * Math.PI) / 180;
+      const aspect = rect.width / rect.height;
+      const tanHalf = Math.tan(fovRad * 0.5);
+
+      const { eye, target } = this._getCameraPose();
+      const fwd = normalize3([target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]]);
+      const right = normalize3(cross3(fwd, [0, 1, 0]));
+      const up = cross3(right, fwd);
+      const rayDir = normalize3([
+        fwd[0] + right[0] * nx * tanHalf * aspect + up[0] * ny * tanHalf,
+        fwd[1] + right[1] * nx * tanHalf * aspect + up[1] * ny * tanHalf,
+        fwd[2] + right[2] * nx * tanHalf * aspect + up[2] * ny * tanHalf
+      ]);
+
+      // Find nearest splat cluster along click ray within [0.5m, 12m]
+      const pos = this.scene.positions;
+      const n = this.scene.count;
+      const stride = Math.max(1, (n / 18000) | 0);
+      let bestT = Infinity;
+      let hit = null;
+      for (let i = 0; i < n; i += stride) {
+        const px = pos[i * 3] - eye[0];
+        const py = pos[i * 3 + 1] - eye[1];
+        const pz = pos[i * 3 + 2] - eye[2];
+        const t = px * rayDir[0] + py * rayDir[1] + pz * rayDir[2];
+        if (t < 0.55 || t > 12.0 || t >= bestT) continue;
+        const dx = px - rayDir[0] * t;
+        const dy = py - rayDir[1] * t;
+        const dz = pz - rayDir[2] * t;
+        const perp2 = dx * dx + dy * dy + dz * dz;
+        const maxR = 0.04 * t;
+        if (perp2 <= maxR * maxR) {
+          bestT = t;
+          hit = [pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]];
+        }
+      }
+      if (!hit) return;
+      // Stop slightly short of wall/surface and preserve eye height
+      const pullBack = Math.max(0.35, bestT - 0.55);
+      const dest = [
+        eye[0] + rayDir[0] * pullBack,
+        this.walkPos[1],
+        eye[2] + rayDir[2] * pullBack
+      ];
+      this.teleportAnim = {
+        start: performance.now(),
+        dur: 420,
+        from: [...this.walkPos],
+        to: dest
+      };
+    }
+
+    _deleteTextures() {
+      const gl = this.gl;
+      for (const k of Object.keys(this.textures)) {
+        if (this.textures[k]) gl.deleteTexture(this.textures[k]);
+      }
+      this.textures = {};
     }
 
     _rebuildScene() {
       const gl = this.gl;
+      this._deleteTextures();
       this.scene = buildSceneData(this.parsed, this.maxPoints);
       const n = this.scene.count;
 
-      this.sortedPos = new Float32Array(n * 3);
-      this.sortedCol = new Float32Array(n * 4);
-      this.sortedCovA = new Float32Array(n * 3);
-      this.sortedCovB = new Float32Array(n * 3);
-      this.sortKeys = new Uint16Array(n);
+      this.textures.posOp = createDataTexture(gl, 0, TEX_W, this.scene.texH, this.scene.texPosOp);
+      this.textures.col = createDataTexture(gl, 1, TEX_W, this.scene.texH, this.scene.texCol);
+      this.textures.covA = createDataTexture(gl, 2, TEX_W, this.scene.texH, this.scene.texCovA);
+      this.textures.covB = createDataTexture(gl, 3, TEX_W, this.scene.texH, this.scene.texCovB);
+      const dummySH = this.scene.hasSH1 ? this.scene.texSH1 : new Float32Array(TEX_W * 4);
+      this.textures.sh1 = createDataTexture(gl, 4, TEX_W, this.scene.hasSH1 ? this.scene.sh1H : 1, dummySH);
+
+      // Free temporary JS texture arrays now that they live in GPU memory
+      this.scene.texPosOp = null;
+      this.scene.texCol = null;
+      this.scene.texCovA = null;
+      this.scene.texCovB = null;
+      this.scene.texSH1 = null;
+
       this.sortOrder = new Uint32Array(n);
+      for (let i = 0; i < n; i++) this.sortOrder[i] = i;
+      this.sortKeys = new Uint16Array(n);
       this.sortDists = new Float32Array(n);
 
-      gl.bindVertexArray(this.vao);
-      const setupInst = (buf, loc, size, data) => {
-        gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-        gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
-        gl.enableVertexAttribArray(loc);
-        gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
-        gl.vertexAttribDivisor(loc, 1);
-      };
-      setupInst(this.posBuf, 1, 3, this.sortedPos);
-      setupInst(this.colBuf, 2, 4, this.sortedCol);
-      setupInst(this.covABuf, 3, 3, this.sortedCovA);
-      setupInst(this.covBBuf, 4, 3, this.sortedCovB);
-      gl.bindVertexArray(null);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.indexBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, this.sortOrder, gl.DYNAMIC_DRAW);
+
+      if (this.worker) {
+        const posCopy = new Float32Array(this.scene.positions);
+        this.worker.postMessage({ type: 'init', count: n, positions: posCopy.buffer }, [posCopy.buffer]);
+      }
 
       this.baseRadius = this.scene.medianDepth;
       this.baseTarget = [0, 0, -this.scene.medianDepth];
       this.lastSortDir = [99, 99, 99];
-      this._sortForCamera(this._getEye());
+      this._sortSync(this._getEye());
       if (this.onStats) {
-        this.onStats({ rendered: n, total: this.scene.totalInFile, fps: this.currentFps });
+        this.onStats({ rendered: n, total: this.scene.totalInFile, fps: this.currentFps, hasSH1: this.scene.hasSH1 });
       }
     }
 
     resetCamera() {
+      this.teleportAnim = null;
+      if (this.cameraMode === 'walk') {
+        this.setCameraMode('walk');
+        return;
+      }
+      if (this.cameraMode === 'dollhouse') {
+        this.setCameraMode('dollhouse');
+        return;
+      }
       this.yaw = 0;
       this.pitch = 0;
       this.radius = this.baseRadius;
@@ -612,10 +1023,19 @@
     }
 
     setFov(deg) {
-      this.fovDeg = Math.max(30, Math.min(90, Number(deg) || 55));
+      this.fovDeg = Math.max(30, Math.min(95, Number(deg) || 55));
     }
 
     _getCameraPose(overridePose = null) {
+      if (this.cameraMode === 'walk' && !overridePose) {
+        const cp = Math.cos(this.pitch);
+        const dir = [-Math.sin(this.yaw) * cp, Math.sin(this.pitch), -Math.cos(this.yaw) * cp];
+        const eye = this.walkPos;
+        return {
+          eye: [eye[0], eye[1], eye[2]],
+          target: [eye[0] + dir[0], eye[1] + dir[1], eye[2] + dir[2]]
+        };
+      }
       let yaw = this.yaw;
       let pitch = this.pitch;
       let radius = this.radius;
@@ -624,7 +1044,7 @@
         pitch = overridePose.pitch;
         radius = overridePose.radius;
       } else if (this._reducedMotion) {
-        // Respect prefers-reduced-motion by pausing automatic camera sway/orbit.
+        // Respect prefers-reduced-motion
       } else if (this.motionMode === 'sway') {
         yaw += Math.sin(this.motionT * 0.9) * 0.16;
         pitch += Math.sin(this.motionT * 0.45) * 0.05;
@@ -648,45 +1068,34 @@
       return this._getCameraPose().eye;
     }
 
-    _sortForCamera(eye) {
+    _sortSync(eye, targetOverride = null) {
       if (!this.scene) return;
-      const dx = eye[0] - this.target[0];
-      const dy = eye[1] - this.target[1];
-      const dz = eye[2] - this.target[2];
+      const tgt = targetOverride || (this.cameraMode === 'walk' ? this._getCameraPose().target : this.target);
+      const dx = tgt[0] - eye[0];
+      const dy = tgt[1] - eye[1];
+      const dz = tgt[2] - eye[2];
       const dLen = Math.hypot(dx, dy, dz) || 1;
-      const vx = -dx / dLen, vy = -dy / dLen, vz = -dz / dLen;
-
-      const dotMoved = vx * this.lastSortDir[0] + vy * this.lastSortDir[1] + vz * this.lastSortDir[2];
-      const posMoved = Math.hypot(eye[0] - this.lastSortPos[0], eye[1] - this.lastSortPos[1], eye[2] - this.lastSortPos[2]);
-      if (dotMoved > 0.9992 && posMoved < 0.04) return;
-
+      const vx = dx / dLen, vy = dy / dLen, vz = dz / dLen;
       this.lastSortDir = [vx, vy, vz];
       this.lastSortPos = [eye[0], eye[1], eye[2]];
 
-      const { count, positions, colors, covA, covB } = this.scene;
+      const { count, positions } = this.scene;
       const ex = eye[0], ey = eye[1], ez = eye[2];
       let minD = Infinity, maxD = -Infinity;
-      const dists = (this.sortDists && this.sortDists.length === count)
-        ? this.sortDists
-        : (this.sortDists = new Float32Array(count));
+      const dists = this.sortDists;
       for (let i = 0; i < count; i++) {
-        const px = positions[i * 3 + 0] - ex;
-        const py = positions[i * 3 + 1] - ey;
-        const pz = positions[i * 3 + 2] - ez;
-        const d = px * vx + py * vy + pz * vz;
+        const i3 = i * 3;
+        const d = (positions[i3] - ex) * vx + (positions[i3 + 1] - ey) * vy + (positions[i3 + 2] - ez) * vz;
         dists[i] = d;
         if (d < minD) minD = d;
         if (d > maxD) maxD = d;
       }
-
       const span = Math.max(1e-4, maxD - minD);
-      const scale = 65535.0 / span;
+      const invSpan = 65535.0 / span;
       const buckets = this.buckets;
       buckets.fill(0);
       for (let i = 0; i < count; i++) {
-        // Back-to-front: farthest gets lowest bucket index
-        const norm = 1.0 - (dists[i] - minD) / span;
-        const b = Math.max(0, Math.min(65535, (norm * 65535.0) | 0));
+        const b = Math.max(0, Math.min(65535, ((maxD - dists[i]) * invSpan) | 0));
         this.sortKeys[i] = b;
         buckets[b]++;
       }
@@ -697,48 +1106,71 @@
       }
       const order = this.sortOrder;
       for (let i = 0; i < count; i++) {
-        const b = this.sortKeys[i];
-        order[this.bucketOff[b]++] = i;
+        order[this.bucketOff[this.sortKeys[i]]++] = i;
       }
-
-      const sp = this.sortedPos, sc = this.sortedCol, ca = this.sortedCovA, cb = this.sortedCovB;
-      for (let k = 0; k < count; k++) {
-        const i = order[k];
-        const i3 = i * 3, k3 = k * 3;
-        const i4 = i * 4, k4 = k * 4;
-        sp[k3] = positions[i3]; sp[k3 + 1] = positions[i3 + 1]; sp[k3 + 2] = positions[i3 + 2];
-        sc[k4] = colors[i4]; sc[k4 + 1] = colors[i4 + 1]; sc[k4 + 2] = colors[i4 + 2]; sc[k4 + 3] = colors[i4 + 3];
-        ca[k3] = covA[i3]; ca[k3 + 1] = covA[i3 + 1]; ca[k3 + 2] = covA[i3 + 2];
-        cb[k3] = covB[i3]; cb[k3 + 1] = covB[i3 + 1]; cb[k3 + 2] = covB[i3 + 2];
-      }
-
       const gl = this.gl;
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.posBuf);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, sp);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.colBuf);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, sc);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.covABuf);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, ca);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.covBBuf);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, cb);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.indexBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, order);
+    }
+
+    _requestSort(eye, target) {
+      if (!this.scene) return;
+      const dx = target[0] - eye[0];
+      const dy = target[1] - eye[1];
+      const dz = target[2] - eye[2];
+      const dLen = Math.hypot(dx, dy, dz) || 1;
+      const vx = dx / dLen, vy = dy / dLen, vz = dz / dLen;
+
+      const dotMoved = vx * this.lastSortDir[0] + vy * this.lastSortDir[1] + vz * this.lastSortDir[2];
+      const posMoved = Math.hypot(eye[0] - this.lastSortPos[0], eye[1] - this.lastSortPos[1], eye[2] - this.lastSortPos[2]);
+      if (dotMoved > 0.9993 && posMoved < 0.03) return;
+
+      if (this.worker) {
+        if (this.workerBusy) return;
+        this.workerBusy = true;
+        this.lastSortDir = [vx, vy, vz];
+        this.lastSortPos = [eye[0], eye[1], eye[2]];
+        this.sortSeq += 1;
+        this.worker.postMessage({
+          type: 'sort',
+          seq: this.sortSeq,
+          ex: eye[0], ey: eye[1], ez: eye[2],
+          vx, vy, vz
+        });
+      } else {
+        this._sortSync(eye, target);
+      }
     }
 
     _stepKeys(dt) {
+      if (this.teleportAnim) {
+        const u = Math.min(1, (performance.now() - this.teleportAnim.start) / this.teleportAnim.dur);
+        const ease = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+        this.walkPos[0] = this.teleportAnim.from[0] + (this.teleportAnim.to[0] - this.teleportAnim.from[0]) * ease;
+        this.walkPos[1] = this.teleportAnim.from[1] + (this.teleportAnim.to[1] - this.teleportAnim.from[1]) * ease;
+        this.walkPos[2] = this.teleportAnim.from[2] + (this.teleportAnim.to[2] - this.teleportAnim.from[2]) * ease;
+        if (u >= 1) this.teleportAnim = null;
+      }
       if (!this.scene || !this.keys.size) return;
-      const spd = this.baseRadius * 0.65 * dt;
+      const spd = (this.cameraMode === 'walk' ? 2.2 : this.baseRadius * 0.65) * dt;
       const fwd = [-Math.sin(this.yaw), 0, -Math.cos(this.yaw)];
       const right = [Math.cos(this.yaw), 0, -Math.sin(this.yaw)];
+      const dest = this.cameraMode === 'walk' ? this.walkPos : this.target;
       if (this.keys.has('w') || this.keys.has('arrowup')) {
-        this.target[0] += fwd[0] * spd; this.target[2] += fwd[2] * spd;
+        dest[0] += fwd[0] * spd; dest[2] += fwd[2] * spd;
       }
       if (this.keys.has('s') || this.keys.has('arrowdown')) {
-        this.target[0] -= fwd[0] * spd; this.target[2] -= fwd[2] * spd;
+        dest[0] -= fwd[0] * spd; dest[2] -= fwd[2] * spd;
       }
       if (this.keys.has('a') || this.keys.has('arrowleft')) {
-        this.target[0] -= right[0] * spd; this.target[2] -= right[2] * spd;
+        dest[0] -= right[0] * spd; dest[2] -= right[2] * spd;
       }
       if (this.keys.has('d') || this.keys.has('arrowright')) {
-        this.target[0] += right[0] * spd; this.target[2] += right[2] * spd;
+        dest[0] += right[0] * spd; dest[2] += right[2] * spd;
+      }
+      if (this.cameraMode === 'walk') {
+        if (this.keys.has('e')) dest[1] += spd * 0.6;
+        if (this.keys.has('q')) dest[1] -= spd * 0.6;
       }
     }
 
@@ -755,7 +1187,7 @@
       this.gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     }
 
-    renderOnce(overridePose = null) {
+    renderOnce(overridePose = null, forceSyncSort = false) {
       const gl = this.gl;
       gl.clear(gl.COLOR_BUFFER_BIT);
       if (!this.scene || this.scene.count === 0) return;
@@ -767,16 +1199,33 @@
       const fx = fy;
 
       const { eye, target } = this._getCameraPose(overridePose);
-      this._sortForCamera(eye);
+      if (forceSyncSort) this._sortSync(eye, target);
+      else this._requestSort(eye, target);
 
       const view = mat4LookAt(eye, target, [0, 1, 0]);
-      const proj = mat4Perspective(fovRad, w / Math.max(1, h), 0.05, 100.0);
+      const proj = mat4Perspective(fovRad, w / Math.max(1, h), 0.05, 120.0);
 
       gl.useProgram(this.prog);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.textures.posOp);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.textures.col);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.textures.covA);
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, this.textures.covB);
+      gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, this.textures.sh1);
+
+      gl.uniform1i(this.uTexPosOp, 0);
+      gl.uniform1i(this.uTexCol, 1);
+      gl.uniform1i(this.uTexCovA, 2);
+      gl.uniform1i(this.uTexCovB, 3);
+      gl.uniform1i(this.uTexSH1, 4);
+      gl.uniform1i(this.uHasSH1, this.scene.hasSH1 ? 1 : 0);
+
       gl.uniformMatrix4fv(this.uView, false, view);
       gl.uniformMatrix4fv(this.uProj, false, proj);
+      gl.uniform3f(this.uCamPos, eye[0], eye[1], eye[2]);
       gl.uniform2f(this.uViewport, w, h);
       gl.uniform2f(this.uFocal, fx, fy);
+      gl.uniform1f(this.uExposure, this.exposure);
+      gl.uniform1f(this.uContrast, this.contrast);
 
       gl.bindVertexArray(this.vao);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.scene.count);
@@ -794,23 +1243,21 @@
           this.resize();
           this._needsResize = false;
         }
-        if (this._visible && !this._pausedForPressure) {
-          if (this.scene) {
-            if (this.motionMode !== 'manual' && !this._reducedMotion && !this.dragging) {
-              this.motionT += dt;
-            }
-            this._stepKeys(dt);
-            this.renderOnce();
-            this.fpsFrames++;
-            this.fpsAcc += now - this.fpsLast;
-            this.fpsLast = now;
-            if (this.fpsAcc >= 600) {
-              this.currentFps = Math.round((this.fpsFrames * 1000) / this.fpsAcc);
-              this.fpsFrames = 0;
-              this.fpsAcc = 0;
-              if (this.onStats) {
-                this.onStats({ rendered: this.scene.count, total: this.scene.totalInFile, fps: this.currentFps });
-              }
+        if (this._visible && !this._pausedForPressure && this.scene) {
+          if (this.motionMode !== 'manual' && !this._reducedMotion && !this.dragging) {
+            this.motionT += dt;
+          }
+          this._stepKeys(dt);
+          this.renderOnce();
+          this.fpsFrames++;
+          this.fpsAcc += now - this.fpsLast;
+          this.fpsLast = now;
+          if (this.fpsAcc >= 600) {
+            this.currentFps = Math.round((this.fpsFrames * 1000) / this.fpsAcc);
+            this.fpsFrames = 0;
+            this.fpsAcc = 0;
+            if (this.onStats) {
+              this.onStats({ rendered: this.scene.count, total: this.scene.totalInFile, fps: this.currentFps, hasSH1: this.scene.hasSH1 });
             }
           }
         }
@@ -820,24 +1267,13 @@
     }
 
     autoFitCamera() {
-      if (!this.scene || !this.scene.positions || !this.scene.count) return;
-      const p = this.scene.positions;
-      const n = this.scene.count;
-      let cx = 0, cy = 0, cz = 0;
-      const stride = Math.max(1, Math.floor(n / 4000));
-      let samples = 0;
-      for (let i = 0; i < n; i += stride) {
-        cx += p[i * 3]; cy += p[i * 3 + 1]; cz += p[i * 3 + 2];
-        samples++;
-      }
-      if (samples > 0) {
-        this.target = [cx / samples, cy / samples, cz / samples];
-        this.lastSortDir = [99, 99, 99];
-      }
+      if (!this.scene || !this.scene.bounds) return;
+      this.target = [...this.scene.bounds.center];
+      this.lastSortDir = [99, 99, 99];
     }
 
     capturePngBlob() {
-      this.renderOnce();
+      this.renderOnce(null, true);
       return new Promise((resolve) => this.canvas.toBlob((blob) => resolve(blob), 'image/png'));
     }
 
@@ -849,13 +1285,13 @@
       this.canvas.width = Math.min(4096, Math.max(1, Math.round(prevW * s)));
       this.canvas.height = Math.min(4096, Math.max(1, Math.round(prevH * s)));
       gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-      this.renderOnce();
+      this.renderOnce(null, true);
       return new Promise((resolve) => {
         this.canvas.toBlob((blob) => {
           this.canvas.width = prevW;
           this.canvas.height = prevH;
           gl.viewport(0, 0, prevW, prevH);
-          this.renderOnce();
+          this.renderOnce(null, true);
           resolve(blob);
         }, 'image/png');
       });
@@ -868,7 +1304,7 @@
       for (let i = 0; i < numFrames; i++) {
         const u = i / numFrames;
         const theta = u * Math.PI * 2;
-        let pose = { yaw: this.yaw, pitch: this.pitch, radius: this.radius };
+        const pose = { yaw: this.yaw, pitch: this.pitch, radius: this.radius };
         if (activeMode === 'orbit') {
           pose.yaw += Math.sin(theta) * 0.34;
           pose.pitch += (Math.cos(theta) - 1) * 0.04;
@@ -879,12 +1315,10 @@
           pose.yaw += Math.sin(theta) * 0.16;
           pose.pitch += Math.sin(theta * 2) * 0.03;
         }
-        this.lastSortDir = [99, 99, 99];
-        this.renderOnce(pose);
+        this.renderOnce(pose, true);
         frames.push(this.canvas.toDataURL('image/jpeg', 0.88));
       }
-      this.lastSortDir = [99, 99, 99];
-      this.renderOnce();
+      this.renderOnce(null, true);
       return frames;
     }
 
@@ -906,8 +1340,7 @@
           pose.yaw += Math.sin(theta) * 0.16;
           pose.pitch += Math.sin(theta * 2) * 0.03;
         }
-        this.lastSortDir = [99, 99, 99];
-        this.renderOnce(pose);
+        this.renderOnce(pose, true);
         const dataUrl = await new Promise((resolve, reject) => {
           this.canvas.toBlob((blob) => {
             if (!blob) { reject(new Error('Frame capture failed')); return; }
@@ -920,14 +1353,17 @@
         frames.push(dataUrl);
         await new Promise((resolve) => requestAnimationFrame(resolve));
       }
-      this.lastSortDir = [99, 99, 99];
-      this.renderOnce();
+      this.renderOnce(null, true);
       return frames;
     }
 
     destroy() {
       this.disposed = true;
       if (this.rafId) cancelAnimationFrame(this.rafId);
+      if (this.worker) {
+        this.worker.terminate();
+        this.worker = null;
+      }
       if (this._resizeObs) {
         this._resizeObs.disconnect();
         this._resizeObs = null;
@@ -949,20 +1385,14 @@
 
       const gl = this.gl;
       if (gl) {
+        this._deleteTextures();
         if (this.cornerBuf) gl.deleteBuffer(this.cornerBuf);
-        if (this.posBuf) gl.deleteBuffer(this.posBuf);
-        if (this.colBuf) gl.deleteBuffer(this.colBuf);
-        if (this.covABuf) gl.deleteBuffer(this.covABuf);
-        if (this.covBBuf) gl.deleteBuffer(this.covBBuf);
+        if (this.indexBuf) gl.deleteBuffer(this.indexBuf);
         if (this.vao) gl.deleteVertexArray(this.vao);
         if (this.prog) gl.deleteProgram(this.prog);
       }
-      this.sortedPos = null;
-      this.sortedCol = null;
-      this.sortedCovA = null;
-      this.sortedCovB = null;
-      this.sortKeys = null;
       this.sortOrder = null;
+      this.sortKeys = null;
       this.sortDists = null;
       this.scene = null;
       this.parsed = null;

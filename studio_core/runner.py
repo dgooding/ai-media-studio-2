@@ -61,7 +61,7 @@ _ENGINE_TO_SETUP_KEY = {
     "ltx-2-mlx": "ltx",
     "ml-sharp": "sharp",
 }
-_VALID_INSTALL_ENGINES = {"mlxgen", "ltx", "sharp", "all"}
+_VALID_INSTALL_ENGINES = {"mlxgen", "ltx", "sharp", "room360", "all"}
 
 
 class InsufficientDiskSpaceError(Exception):
@@ -2246,7 +2246,7 @@ def start_engine_install_job(engine: str) -> str:
     """Install one or all optional local MLX engines via setup.sh --only."""
     eng = (engine or "").strip().lower()
     if eng not in _VALID_INSTALL_ENGINES:
-        raise ValueError(f"Unknown engine '{engine}'. Valid options: mlxgen, ltx, sharp, all.")
+        raise ValueError(f"Unknown engine '{engine}'. Valid options: mlxgen, ltx, sharp, room360, all.")
 
     runtimes = get_runtimes_status()
     if eng == "all":
@@ -2888,7 +2888,7 @@ def get_app_versions() -> dict[str, Any]:
             ltx_ver = m.group(1)
 
     return {
-        "studio_version": "1.4.0",
+        "studio_version": "1.5.0",
         "studio_commit": studio_commit,
         "mlx_gen": mlx_gen_ver,
         "ltx_2_mlx": ltx_ver,
@@ -3031,6 +3031,224 @@ def start_world_3d_job(input_image: str, device: str = "mps") -> str:
         )
 
     return JOB_MANAGER.start_job("world_3d", f"3D World ({src_path.name})", _run)
+
+
+def import_splat_file(src_path: Path, display_name: str = "") -> dict[str, Any]:
+    """Import an external .ply or .spz Gaussian Splat into OUTPUTS_DIR and history."""
+    from .splat_post import validate_splat_file
+
+    info = validate_splat_file(src_path)
+    ext = ".spz" if info["format"] == "spz" else ".ply"
+    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    item_id = uuid.uuid4().hex[:10]
+    out_file = OUTPUTS_DIR / f"world_{item_id}{ext}"
+    shutil.copy2(src_path, out_file)
+
+    label = sanitize_filename(display_name or src_path.stem) or "Imported 3D Splat"
+    meta = {
+        "id": item_id,
+        "media_type": "world_3d",
+        "mode": "3dgs_import",
+        "engine": "import",
+        "prompt": f"Imported 3D Splat ({label})",
+        "model": info["format"].upper(),
+        "draft_preview": False,
+        "width": 0,
+        "height": 0,
+        "gaussian_count": int(info["gaussian_count"]),
+        "sh_degree": int(info.get("sh_degree", 0)),
+        "room_mode": "walk" if int(info["gaussian_count"]) >= 250000 else "orbit",
+        "output_path": str(out_file),
+        "output_url": f"/outputs/{out_file.name}",
+        "ply_url": f"/outputs/{out_file.name}",
+        "file_size_bytes": out_file.stat().st_size,
+        "render_time_sec": 0.0,
+        "render_time_min": 0.0,
+        "machine": get_machine_info(),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    save_history_item(meta)
+    return meta
+
+
+def convert_splat_to_spz(ply_path: Path) -> dict[str, Any]:
+    """Convert an existing studio .ply Gaussian Splat to compressed .spz."""
+    from .splat_post import encode_spz
+
+    src = Path(ply_path).resolve()
+    if not src.is_file() or src.suffix.lower() != ".ply":
+        raise ValueError("Only studio .ply files can be converted to .spz.")
+    out_spz = src.with_suffix(".spz")
+    stats = encode_spz(src, out_spz)
+    rel = out_spz.relative_to(OUTPUTS_DIR.resolve()).as_posix()
+    stats["spz_url"] = f"/outputs/{rel}"
+    return stats
+
+
+def clean_splat_file(ply_path: Path, *, level_floor: bool = True, prune_floaters: bool = True) -> dict[str, Any]:
+    """Level floor plane and prune floating artifacts on a studio .ply splat."""
+    from .splat_post import condition_room_splat
+
+    src = Path(ply_path).resolve()
+    if not src.is_file() or src.suffix.lower() != ".ply":
+        raise ValueError("Floor leveling & floater cleanup requires a .ply file.")
+    meta = condition_room_splat(src, src, level_floor=level_floor, prune_floaters=prune_floaters)
+    rel = src.relative_to(OUTPUTS_DIR.resolve()).as_posix()
+    meta["output_url"] = f"/outputs/{rel}"
+    meta["meta_url"] = f"/outputs/{src.with_suffix('.meta.json').relative_to(OUTPUTS_DIR.resolve()).as_posix()}"
+    return meta
+
+
+def start_room360_job(
+    *,
+    video_path: str | None = None,
+    photo_paths: list[str] | None = None,
+    quality: str = "balanced",
+    room_name: str = "",
+) -> str:
+    """Reconstruct a full 360° walkable room from a walkthrough video or photo set via SfM + Metal Brush."""
+    from .room360 import (
+        build_sfm_script,
+        check_room360_runtime,
+        extract_sharp_keyframes,
+        prepare_photo_set,
+    )
+    from .splat_post import condition_room_splat, encode_spz
+
+    rt = check_room360_runtime(STUDIO_HOME)
+    if not rt["installed"]:
+        raise RuntimeError(
+            f"360° Room Engine not installed ({rt['detail']}). "
+            "Click 'Install 360° Engine' in the 3D tab or run ./setup.sh --only room360."
+        )
+    if not video_path and not photo_paths:
+        raise ValueError("Provide either a room walkthrough video or 6+ room photos.")
+
+    qual_steps = {"fast": 6000, "balanced": 12000, "ultra": 20000}.get((quality or "balanced").lower(), 12000)
+    target_frames = {"fast": 42, "balanced": 64, "ultra": 96}.get((quality or "balanced").lower(), 64)
+
+    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    item_id = uuid.uuid4().hex[:10]
+    work_dir = STUDIO_HOME / "tmp_room360" / item_id
+    out_ply = OUTPUTS_DIR / f"room360_{item_id}.ply"
+    out_spz = OUTPUTS_DIR / f"room360_{item_id}.spz"
+    label_name = (room_name or "").strip() or (Path(video_path).stem if video_path else "360 Room")
+
+    def _run(job_id: str) -> None:
+        render_started = time.monotonic()
+        try:
+            images_dir = work_dir / "images"
+            JOB_MANAGER._emit(job_id, "Preparing room views…", 5.0)
+            if video_path:
+                views = extract_sharp_keyframes(
+                    Path(video_path),
+                    images_dir,
+                    target_frames=target_frames,
+                    ffmpeg_bin=find_ffmpeg_bin(),
+                    log_cb=lambda msg: JOB_MANAGER._emit(job_id, msg, 12.0),
+                )
+            else:
+                views = prepare_photo_set([Path(p) for p in (photo_paths or [])], images_dir)
+                JOB_MANAGER._emit(job_id, f"Prepared {len(views)} room photos.", 12.0)
+
+            # Save representative cover thumbnail from first sharp view
+            cover_path = OUTPUTS_DIR / f"room360_{item_id}_cover.jpg"
+            shutil.copy2(views[0], cover_path)
+
+            # Stage 1: SfM camera pose & sparse point cloud
+            JOB_MANAGER._emit(job_id, "Solving 360° camera poses (SfM)…", 16.0)
+            if rt["sfm_python"]:
+                sfm_cmd = [str(rt["sfm_python"]), "-c", build_sfm_script(), str(work_dir)]
+            else:
+                sfm_cmd = [
+                    str(rt["colmap_path"]),
+                    "automatic_reconstructor",
+                    "--workspace_path",
+                    str(work_dir),
+                    "--image_path",
+                    str(images_dir),
+                    "--dense",
+                    "0",
+                ]
+            JOB_MANAGER._run_subprocess(
+                job_id,
+                sfm_cmd,
+                allow_network=False,
+                emit_done=False,
+                progress_range=(16, 40),
+            )
+
+            # Stage 2: Native Apple Metal 3DGS training via Brush
+            JOB_MANAGER._emit(job_id, f"Training 360° Gaussian Splat on Apple Metal ({qual_steps} steps)…", 42.0)
+            brush_out_dir = work_dir / "brush_out"
+            brush_out_dir.mkdir(parents=True, exist_ok=True)
+            brush_cmd = [
+                str(rt["brush_path"]),
+                str(work_dir),
+                "--total-steps",
+                str(qual_steps),
+                "--sh-degree",
+                "3",
+                "--export-path",
+                str(brush_out_dir),
+                "--export-name",
+                "room.ply",
+            ]
+            JOB_MANAGER._run_subprocess(
+                job_id,
+                brush_cmd,
+                allow_network=False,
+                emit_done=False,
+                progress_range=(42, 88),
+            )
+
+            trained_ply = brush_out_dir / "room.ply"
+            if not trained_ply.is_file():
+                cands = sorted(brush_out_dir.glob("*.ply"), key=lambda p: p.stat().st_mtime, reverse=True)
+                if cands:
+                    trained_ply = cands[0]
+            if not trained_ply.is_file():
+                raise RuntimeError("Brush finished without producing a .ply output.")
+
+            # Stage 3: Auto floor leveling, floater pruning & .spz compression
+            JOB_MANAGER._emit(job_id, "Leveling floor, pruning floaters & compressing .SPZ…", 91.0)
+            cond = condition_room_splat(trained_ply, out_ply, level_floor=True, prune_floaters=True, room_mode="walk")
+            spz_stats = encode_spz(out_ply, out_spz)
+
+            elapsed_sec = round(max(0.0, time.monotonic() - render_started), 2)
+            meta = {
+                "id": item_id,
+                "media_type": "world_3d",
+                "mode": "room_360",
+                "engine": "brush-metal",
+                "prompt": f"360° Room · {label_name}",
+                "model": f"Brush Metal ({qual_steps // 1000}K)",
+                "draft_preview": False,
+                "width": 1600,
+                "height": 900,
+                "gaussian_count": int(cond.get("point_count") or _parse_ply_vertex_count(out_ply)),
+                "sh_degree": int(cond.get("sh_degree", 3)),
+                "room_mode": "walk",
+                "source_url": f"/outputs/{cover_path.name}",
+                "output_path": str(out_spz),
+                "output_url": f"/outputs/{out_spz.name}",
+                "ply_url": f"/outputs/{out_ply.name}",
+                "spz_url": f"/outputs/{out_spz.name}",
+                "meta_url": f"/outputs/{out_ply.with_suffix('.meta.json').name}",
+                "compression_ratio": spz_stats.get("compression_ratio"),
+                "render_time_sec": elapsed_sec,
+                "render_time_min": round(elapsed_sec / 60.0, 2),
+                "machine": get_machine_info(),
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+            save_history_item(meta)
+            JOB_MANAGER._finish(job_id, "done", "360° Room ready!", result=meta)
+        except Exception as exc:
+            JOB_MANAGER._finish(job_id, "error", str(exc))
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+    return JOB_MANAGER.start_job("world_3d", f"360° Room ({label_name})", _run)
 
 
 def export_world_flythrough_mp4(
