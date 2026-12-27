@@ -965,3 +965,110 @@ def plan_scene_beats_local(
         return {"beats": merged, "fallback": False, "model_id": model_id}
     except Exception:
         return {"beats": fallback_beats, "fallback": True, "model_id": None}
+
+
+def plan_angles_from_photo_local(image_path: str | Path, extra_hint: str = "") -> dict[str, Any]:
+    """Generate 4 consistent camera-angle shot prompts directly from 1 character photo offline."""
+    hint = (extra_hint or "").strip()
+    hint_tail = f" {hint}" if hint else ""
+    fallback_beats: list[dict[str, Any]] = [
+        {
+            "shot": "FRONT",
+            "binding": "replace",
+            "strength": 0.95,
+            "uses_original": True,
+            "prompt": f"Exact original subject photo used as front anchor frame.{hint_tail}".strip(),
+            "relay": "Hold front pose then begin smooth camera orbit to three-quarter angle",
+        },
+        {
+            "shot": "3/4 TURN",
+            "binding": "guide",
+            "strength": 0.75,
+            "uses_original": False,
+            "prompt": (
+                "Same exact character from the reference image rotated to a three-quarter 45-degree angle, "
+                f"identical face, hair, outfit, accessories, and lighting, crisp photographic framing.{hint_tail}"
+            ),
+            "relay": "Smooth continuous orbit rotating from three-quarter angle to side profile",
+        },
+        {
+            "shot": "PROFILE",
+            "binding": "guide",
+            "strength": 0.75,
+            "uses_original": False,
+            "prompt": (
+                "Same exact character from the reference image in a clean 90-degree side profile view, "
+                f"matching jawline, hair, wardrobe details, and lighting palette.{hint_tail}"
+            ),
+            "relay": "Continue camera sweep behind the shoulder revealing three-quarter rear view",
+        },
+        {
+            "shot": "OVER-SHLDR",
+            "binding": "guide",
+            "strength": 0.90,
+            "uses_original": False,
+            "prompt": (
+                "Same exact character from the reference image seen from an over-the-shoulder three-quarter rear angle, "
+                f"matching hair, outfit back details, and ambient rim lighting.{hint_tail}"
+            ),
+            "relay": "Settle gently behind the shoulder with natural ambient motion",
+        },
+    ]
+
+    path = Path(image_path).expanduser().resolve()
+    if not path.is_file():
+        return {"subject_summary": hint or "Character turnaround from reference photo", "beats": fallback_beats, "fallback": True, "model_id": None}
+
+    status = get_omlx_status(timeout=1.2)
+    if not status.get("online"):
+        return {"subject_summary": hint or "Character turnaround from reference photo", "beats": fallback_beats, "fallback": True, "model_id": None}
+
+    try:
+        data_url = _image_to_data_url(path, max_dim=768)
+        prompt_text = (
+            "Inspect this character/subject photo and design 4 consistent multi-angle turnaround keyframes "
+            "for FLUX.2 edit-reference and LTX-2.3 video. "
+            "Return ONLY valid JSON with exact keys: "
+            '"subject_summary" (1 concise sentence naming exact visible hair, face, outfit, colors, and lighting), '
+            '"beats" (array of exactly 4 objects in order for shot labels FRONT, 3/4 TURN, PROFILE, OVER-SHLDR, '
+            'each with keys "shot", "prompt", "relay"). '
+            "Keep the exact same character identity, clothing, colors, and lighting across every angle — change ONLY camera angle. "
+            "Keep each prompt under 45 words and each relay under 18 words."
+            + (f" Extra user note: {hint}" if hint else "")
+        )
+        raw, model_id = _chat_completion(
+            [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt_text},
+                        {"type": "image_url", "image_url": {"url": data_url}},
+                    ],
+                }
+            ],
+            max_tokens=900,
+            temperature=0.35,
+            timeout=35.0,
+        )
+        parsed = _extract_json_block(raw)
+        items = parsed.get("beats") if isinstance(parsed, dict) else None
+        if not isinstance(items, list) or len(items) < 2:
+            return {"subject_summary": hint or "Character turnaround from reference photo", "beats": fallback_beats, "fallback": True, "model_id": model_id}
+
+        merged: list[dict[str, Any]] = []
+        for i, fb in enumerate(fallback_beats):
+            src = items[i] if i < len(items) and isinstance(items[i], dict) else {}
+            merged.append(
+                {
+                    "shot": fb["shot"],
+                    "binding": fb["binding"],
+                    "strength": fb["strength"],
+                    "uses_original": fb["uses_original"],
+                    "prompt": fb["prompt"] if fb["uses_original"] else str(src.get("prompt") or fb["prompt"]).strip(),
+                    "relay": str(src.get("relay") or fb["relay"]).strip(),
+                }
+            )
+        summary = str(parsed.get("subject_summary") or hint or "Character turnaround from reference photo").strip()
+        return {"subject_summary": summary, "beats": merged, "fallback": False, "model_id": model_id}
+    except Exception:
+        return {"subject_summary": hint or "Character turnaround from reference photo", "beats": fallback_beats, "fallback": True, "model_id": None}

@@ -57,6 +57,7 @@ from studio_core.omlx import (
     get_omlx_status,
     inspect_output_local,
     offload_omlx_if_needed,
+    plan_angles_from_photo_local,
     plan_scene_beats_local,
     recommend_settings_local,
     restore_omlx_after_offload,
@@ -282,6 +283,11 @@ class ScenePlanReq(BaseModel):
     brief: str
     preset: str = "arc"
     count: int = Field(default=0, ge=0, le=6)
+
+
+class SceneAnglesReq(BaseModel):
+    image_path: str
+    extra_hint: str = ""
 
 
 class SceneBeatImageReq(BaseModel):
@@ -652,6 +658,12 @@ def api_qwen_diagnose_photo(req: QwenDiagnosePhotoReq) -> dict[str, Any]:
 @app.post("/api/scene/plan")
 def api_scene_plan(req: ScenePlanReq) -> dict[str, Any]:
     return plan_scene_beats_local(req.brief, req.preset, req.count)
+
+
+@app.post("/api/scene/angles-from-photo")
+def api_scene_angles_from_photo(req: SceneAnglesReq) -> dict[str, Any]:
+    resolved = _resolve_studio_media_path(req.image_path)
+    return plan_angles_from_photo_local(resolved, req.extra_hint)
 
 
 @app.post("/api/scene/beat-image")

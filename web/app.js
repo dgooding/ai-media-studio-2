@@ -1554,6 +1554,12 @@
     const imgM = pickBestSceneImageModel();
     const vidM = pickBestSceneVideoModel();
     $('scn-auto-models').textContent = `Shots: ${imgM ? shortModelName(imgM.id) : 'None cached'} · Video: ${vidM ? shortModelName(vidM.id) : 'None cached'}`;
+    const qBtn = $('scn-quick-angles-btn');
+    if (qBtn) {
+      qBtn.textContent = hasAnchor
+        ? 'Generate All Angles (Uses Current Photo)'
+        : 'Generate All Angles from Photo';
+    }
   }
 
   function renderSceneBeats() {
@@ -1859,6 +1865,62 @@
       await queueSingleSceneBeat(idx);
     }
     toast(`Queued ${missing.length} consistent shot${missing.length === 1 ? '' : 's'}.`, 'ok');
+  }
+
+  async function runQuickCharacterAngles(anchorData = null) {
+    if (anchorData && anchorData.path) {
+      state.scene.anchorPath = anchorData.path;
+      state.scene.anchorUrl = anchorData.url;
+      state.scene.anchorName = anchorData.filename || 'anchor.png';
+      saveSceneState();
+      renderSceneRail();
+    }
+    if (!state.scene.anchorPath) {
+      $('scn-quick-angles-input').click();
+      return;
+    }
+    const model = pickBestSceneImageModel();
+    if (!model) {
+      toast('Download an image model first.', 'danger');
+      return;
+    }
+    const btn = $('scn-quick-angles-btn');
+    btn.disabled = true;
+    toast('Analyzing photo and preparing 4 angles…');
+    try {
+      const res = await api('/api/scene/angles-from-photo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          image_path: state.scene.anchorPath,
+          extra_hint: $('scn-brief').value.trim()
+        })
+      });
+      state.scene.preset = 'sheet';
+      if (!$('scn-brief').value.trim() && res.subject_summary) {
+        state.scene.brief = res.subject_summary;
+      }
+      const list = Array.isArray(res.beats) && res.beats.length >= 2 ? res.beats : SCENE_PRESET_DEFAULTS.sheet;
+      state.scene.beats = list.map((b, i) => ({
+        shot: b.shot || 'ANGLE',
+        binding: b.binding || (i === 0 ? 'replace' : 'guide'),
+        strength: Number(b.strength || (i === 0 ? 0.95 : i === list.length - 1 ? 0.90 : 0.75)),
+        prompt: b.prompt || '',
+        relay: b.relay || '',
+        imagePath: (b.uses_original || i === 0) ? state.scene.anchorPath : '',
+        imageUrl: (b.uses_original || i === 0) ? state.scene.anchorUrl : ''
+      }));
+      state.scene.view = 'storyboard';
+      state.scene.selectedBeatIdx = 0;
+      saveSceneState();
+      renderSceneAll();
+      await queueAllMissingSceneBeats();
+      toast('Keeping original as Shot 1 and generating 3 matching angles…', 'ok');
+    } catch (err) {
+      toast(`Quick angles failed: ${err.message}`, 'danger');
+    } finally {
+      btn.disabled = false;
+    }
   }
 
   async function runSceneGenerateAllShots() {
@@ -2671,6 +2733,16 @@
     $('vid-stop-btn').addEventListener('click', () => killActiveJob(false));
 
     // Scene view events
+    $('scn-quick-angles-btn').addEventListener('click', () => runQuickCharacterAngles(null));
+    $('scn-quick-angles-input').addEventListener('change', async () => {
+      const f = $('scn-quick-angles-input').files?.[0];
+      $('scn-quick-angles-input').value = '';
+      if (!f) return;
+      try {
+        const d = await uploadFile(f);
+        if (d) await runQuickCharacterAngles(d);
+      } catch (err) { toast(`Upload failed: ${err.message}`, 'danger'); }
+    });
     $('scn-brief').addEventListener('input', (e) => { state.scene.brief = e.target.value; saveSceneState(); });
     $('scn-plan-btn').addEventListener('click', () => runSceneAutoPlan(false));
     wireDropzone($('scn-anchor-drop'), $('scn-anchor-input'), (d) => {

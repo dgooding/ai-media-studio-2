@@ -1860,3 +1860,13 @@ input[type="range"].flat-range::-moz-range-thumb {
   padding: 5px 7px;
   line-height: 1.4;
 }
+.scn-quick-box {
+  border: 1px solid var(--border-strong);
+  border-left: 2px solid var(--signal);
+  border-radius: 2px;
+  background: var(--bg);
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
