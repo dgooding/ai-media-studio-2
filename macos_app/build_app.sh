@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 STUDIO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-VERSION="${APP_VERSION:-1.2.0}"
+VERSION="${APP_VERSION:-1.3.0}"
 BUILD_NUMBER="${BUILD_NUMBER:-$(git -C "$STUDIO_DIR" rev-list --count HEAD 2>/dev/null || echo 1)}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 RELEASE_BUILD="${RELEASE_BUILD:-0}"
@@ -105,6 +105,7 @@ fi
 # 4. Compile native Swift WKWebView host binary
 swiftc -O \
   -framework Cocoa \
+  -framework IOKit \
   -framework WebKit \
   -o "$MACOS_DIR/AIMediaStudio" \
   "$SCRIPT_DIR/main.swift"
@@ -141,6 +142,17 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
   <true/>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>AI Media Studio URL</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>aimediastudio</string>
+      </array>
+    </dict>
+  </array>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsLocalNetworking</key>

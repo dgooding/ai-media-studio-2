@@ -273,11 +273,22 @@
     $('logs-count-badge').textContent = String(state.logs.length);
   }
 
-  function toast(msg, kind = 'default', ms = 3600) {
+  function toast(msg, kind = 'default', ms = 3600, action = null) {
     const el = document.createElement('div');
     el.className = 'toast' + (kind === 'ok' ? ' ok' : kind === 'danger' ? ' danger' : '');
     const dotCls = kind === 'ok' ? 'ok' : kind === 'danger' ? 'danger' : 'signal';
     el.innerHTML = `<span class="sq-dot ${dotCls}"></span><span>${escapeHtml(msg)}</span>`;
+    if (action && action.label && typeof action.onClick === 'function') {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'toast-undo';
+      btn.textContent = action.label;
+      btn.addEventListener('click', () => {
+        el.remove();
+        action.onClick();
+      });
+      el.appendChild(btn);
+    }
     $('toast-stack').appendChild(el);
     setTimeout(() => { el.remove(); }, ms);
   }
@@ -931,8 +942,18 @@
 
   async function deleteHistoryItem(id, onAfter) {
     try {
-      await api(`/api/history/${encodeURIComponent(id)}`, { method: 'DELETE' });
-      toast('Deleted from gallery.', 'danger');
+      const res = await api(`/api/history/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const undo = res && res.restorable ? {
+        label: 'Undo',
+        onClick: async () => {
+          try {
+            await api(`/api/history/restore/${encodeURIComponent(id)}`, { method: 'POST' });
+            await refreshHistory();
+            toast('Creation restored.', 'ok');
+          } catch (err) { toast(`Restore failed: ${err.message}`, 'danger'); }
+        }
+      } : null;
+      toast('Moved to Trash.', 'danger', undo ? 6000 : 3500, undo);
       await refreshHistory();
       if (typeof onAfter === 'function') onAfter();
     } catch (err) {
@@ -1037,6 +1058,89 @@
       toast(`Engine install failed: ${err.message}`, 'danger');
     }
   }
+
+  function shareFileNative(path) {
+    if (!path) return;
+    if (window.webkit?.messageHandlers?.studioHost) {
+      window.webkit.messageHandlers.studioHost.postMessage(`share:${path}`);
+      return;
+    }
+    revealInFinder(path);
+  }
+
+  function updateTokenMeter(textareaId, meterId, isLongForm = false) {
+    const ta = $(textareaId);
+    const out = $(meterId);
+    if (!ta || !out) return;
+    const text = ta.value.trim();
+    const words = text ? text.split(/\s+/).length : 0;
+    const approxTokens = Math.round(words * 1.3);
+    out.textContent = isLongForm ? `${words} words · ~${approxTokens} tokens` : `${approxTokens} tok`;
+    out.classList.toggle('is-warn', approxTokens > 75);
+  }
+
+  // Command Palette (Cmd+K)
+  let _cmdActiveIdx = 0;
+  let _cmdFiltered = [];
+  function getCommandEntries() {
+    return [
+      { label: 'Easy Mode: Fix a Photo', sub: 'Task', run: () => { applyUiMode('simple'); openSimpleView('task', 'fix'); } },
+      { label: 'Easy Mode: Make a 3D Photo', sub: 'Task', run: () => { applyUiMode('simple'); openSimpleView('task', '3d'); } },
+      { label: 'Easy Mode: Bring a Photo to Life', sub: 'Task', run: () => { applyUiMode('simple'); openSimpleView('task', 'animate'); } },
+      { label: 'Easy Mode: Make a Picture', sub: 'Task', run: () => { applyUiMode('simple'); openSimpleView('task', 'picture'); } },
+      { label: 'Easy Mode: My Saved Creations', sub: 'Library', run: () => { applyUiMode('simple'); openSimpleView('creations'); } },
+      { label: 'Studio Mode: Image', sub: 'Tab', run: () => { applyUiMode('studio'); switchTab('image'); } },
+      { label: 'Studio Mode: Video', sub: 'Tab', run: () => { applyUiMode('studio'); switchTab('video'); } },
+      { label: 'Studio Mode: Scene', sub: 'Tab', run: () => { applyUiMode('studio'); switchTab('scene'); } },
+      { label: 'Studio Mode: 3D', sub: 'Tab', run: () => { applyUiMode('studio'); switchTab('world'); } },
+      { label: 'Studio Mode: Enhance', sub: 'Tab', run: () => { applyUiMode('studio'); switchTab('enhance'); } },
+      { label: 'Studio Mode: Models', sub: 'Tab', run: () => { applyUiMode('studio'); switchTab('models'); } },
+      { label: 'Studio Mode: Gallery', sub: 'Tab', run: () => { applyUiMode('studio'); switchTab('gallery'); } },
+      { label: 'Toggle Dark / Light Theme', sub: 'Appearance', run: () => applyTheme(state.theme === 'dark' ? 'light' : 'dark') },
+      { label: 'Toggle Hover Explanations', sub: '⌘/', run: () => window.dispatchEvent(new KeyboardEvent('keydown', { key: '/', metaKey: true, bubbles: true })) },
+      { label: 'Free RAM Now (Offload LLM)', sub: 'System', run: () => api('/api/omlx/offload', { method: 'POST' }).then(() => { refreshStatus(); toast('LLM RAM freed.', 'ok'); }) },
+      { label: 'Reclaim Temp Cache', sub: 'Storage', run: () => $('sys-reclaim-btn')?.click() },
+      { label: 'Offline Privacy Self-Audit', sub: 'Security', run: () => $('sys-audit-btn')?.click() },
+      { label: 'Clean Partial Downloads', sub: 'Storage', run: () => $('sys-clean-incomplete-btn')?.click() },
+      { label: 'Copy Sanitized Diagnostics', sub: 'Support', run: () => $('sys-copy-diag-btn')?.click() },
+      { label: 'Export Workspace Backup', sub: 'Backup', run: () => $('sys-export-ws-btn')?.click() },
+      { label: 'Stop Active Render', sub: '⌘.', run: () => killActiveJob(false) }
+    ];
+  }
+  function renderCommandList() {
+    const q = ($('cmd-input')?.value || '').trim().toLowerCase();
+    const all = getCommandEntries();
+    _cmdFiltered = q ? all.filter((c) => `${c.label} ${c.sub}`.toLowerCase().includes(q)) : all;
+    if (_cmdActiveIdx >= _cmdFiltered.length) _cmdActiveIdx = 0;
+    const host = $('cmd-list');
+    if (!host) return;
+    host.innerHTML = _cmdFiltered.map((c, i) => `
+      <button type="button" class="cmd-item${i === _cmdActiveIdx ? ' is-active' : ''}" data-cmd-idx="${i}">
+        <span>${escapeHtml(c.label)}</span>
+        <span class="cmd-item-sub">${escapeHtml(c.sub)}</span>
+      </button>
+    `).join('') || '<div class="cmd-item muted">No matching commands</div>';
+    host.querySelectorAll('[data-cmd-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const entry = _cmdFiltered[Number(btn.dataset.cmdIdx)];
+        $('cmd-palette-modal')?.classList.add('hidden');
+        if (entry) entry.run();
+      });
+    });
+  }
+  function toggleCommandPalette() {
+    const modal = $('cmd-palette-modal');
+    if (!modal) return;
+    const opening = modal.classList.contains('hidden');
+    modal.classList.toggle('hidden', !opening);
+    if (opening) {
+      $('cmd-input').value = '';
+      _cmdActiveIdx = 0;
+      renderCommandList();
+      setTimeout(() => $('cmd-input')?.focus(), 0);
+    }
+  }
+  window.toggleCommandPalette = toggleCommandPalette;
 
   async function revealInFinder(path) {
     if (!path) return;
@@ -3908,6 +4012,7 @@
     });
     $('smp-fix-go').addEventListener('click', runSimpleFixPhoto);
     $('smp-fix-reveal')?.addEventListener('click', () => revealInFinder(state.smpFixResult?.output_path));
+    $('smp-fix-share')?.addEventListener('click', () => shareFileNative(state.smpFixResult?.output_path));
     $('smp-fix-again').addEventListener('click', () => {
       state.smpFixPath = ''; state.smpFixUrl = ''; state.smpFixName = ''; state.smpFixMeta = '';
       $('smp-fix-result').classList.add('hidden');
@@ -3998,6 +4103,7 @@
     });
     $('smp-anim-go').addEventListener('click', runSimpleAnimatePhoto);
     $('smp-anim-reveal')?.addEventListener('click', () => revealInFinder(state.smpAnimResult?.output_path));
+    $('smp-anim-share')?.addEventListener('click', () => shareFileNative(state.smpAnimResult?.output_path));
     $('smp-anim-again').addEventListener('click', () => {
       $('smp-anim-video').pause();
       $('smp-anim-result').classList.add('hidden');
@@ -4067,9 +4173,29 @@
     $('smp-pic-copy-img')?.addEventListener('click', () => copyImageToClipboard(state.smpPicResult?.output_url));
     $('smp-pic-copy-prompt')?.addEventListener('click', () => copyTextToClipboard(state.smpPicResult?.prompt || $('smp-pic-prompt').value, 'Prompt'));
     $('smp-pic-reveal')?.addEventListener('click', () => revealInFinder(state.smpPicResult?.output_path));
+    $('smp-pic-share')?.addEventListener('click', () => shareFileNative(state.smpPicResult?.output_path));
     // Lightbox quick actions
     $('lb-copy-img')?.addEventListener('click', () => copyImageToClipboard(state.lbItems[state.lbIndex]?.output_url));
     $('lb-copy-prompt')?.addEventListener('click', () => copyTextToClipboard(state.lbItems[state.lbIndex]?.prompt, 'Prompt'));
+    $('lb-share-btn')?.addEventListener('click', () => shareFileNative(state.lbItems[state.lbIndex]?.output_path));
+    $('lb-grab-frame-btn')?.addEventListener('click', () => {
+      const vid = $('lb-media-wrap')?.querySelector('video');
+      if (!vid) { toast('Open a video first to grab a frame.'); return; }
+      const c = document.createElement('canvas');
+      c.width = vid.videoWidth || 1280;
+      c.height = vid.videoHeight || 720;
+      c.getContext('2d').drawImage(vid, 0, 0, c.width, c.height);
+      c.toBlob((blob) => {
+        if (!blob) return;
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `frame_${Math.round((vid.currentTime || 0) * 1000)}ms.png`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        toast('Captured current video frame as PNG.', 'ok');
+      }, 'image/png');
+    });
     $('lb-reveal-btn')?.addEventListener('click', () => revealInFinder(state.lbItems[state.lbIndex]?.output_path));
     // HF Token modal
     $('hf-token-save-btn')?.addEventListener('click', async () => {
@@ -4235,6 +4361,32 @@
         await navigator.clipboard.writeText(JSON.stringify(diag, null, 2));
         toast('Sanitized diagnostics copied to clipboard.', 'ok');
       } catch (err) { toast(`Diagnostics copy failed: ${err.message}`, 'danger'); }
+    });
+    $('sys-audit-btn')?.addEventListener('click', async () => {
+      $('sys-popover').classList.add('hidden');
+      try {
+        const r = await api('/api/security/self-audit', { method: 'POST' });
+        toast(r.all_ok
+          ? `Privacy audit PASS (offline=1, cfg=${r.config_mode}, loopback)`
+          : `Privacy audit warning: ${JSON.stringify(r)}`, r.all_ok ? 'ok' : 'danger', 5500);
+      } catch (err) { toast(`Audit failed: ${err.message}`, 'danger'); }
+    });
+    $('sys-clean-incomplete-btn')?.addEventListener('click', async () => {
+      $('sys-popover').classList.add('hidden');
+      try {
+        const r = await api('/api/models/clean-incomplete', { method: 'POST' });
+        toast(r.removed ? `Removed ${r.removed} partial downloads (${r.mb_freed} MB freed).` : 'No stalled partial downloads found.', 'ok');
+      } catch (err) { toast(`Clean failed: ${err.message}`, 'danger'); }
+    });
+    $('sys-export-ws-btn')?.addEventListener('click', () => {
+      $('sys-popover').classList.add('hidden');
+      const a = document.createElement('a');
+      a.href = '/api/workspace/export';
+      a.download = 'ai-media-studio-workspace-backup.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      toast('Exported workspace backup (zero secrets).', 'ok');
     });
     $('sys-release-download-btn')?.addEventListener('click', async () => {
       const btn = $('sys-release-download-btn');
@@ -5164,6 +5316,58 @@
 
     // Render initial mode & tab immediately
     applyUiMode(state.uiMode);
+
+    // Command Palette, token meters, URL scheme & Lightbox keyboard triage
+    $('cmd-input')?.addEventListener('input', () => { _cmdActiveIdx = 0; renderCommandList(); });
+    $('cmd-input')?.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown') { e.preventDefault(); _cmdActiveIdx = Math.min(_cmdFiltered.length - 1, _cmdActiveIdx + 1); renderCommandList(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); _cmdActiveIdx = Math.max(0, _cmdActiveIdx - 1); renderCommandList(); }
+      else if (e.key === 'Enter' && _cmdFiltered[_cmdActiveIdx]) {
+        e.preventDefault();
+        const entry = _cmdFiltered[_cmdActiveIdx];
+        $('cmd-palette-modal')?.classList.add('hidden');
+        entry.run();
+      }
+    });
+    $('smp-pic-prompt')?.addEventListener('input', () => updateTokenMeter('smp-pic-prompt', 'smp-pic-token-meter', true));
+    $('img-prompt')?.addEventListener('input', () => updateTokenMeter('img-prompt', 'img-token-meter', false));
+    window.addEventListener('studio:open-url', (e) => {
+      const task = e?.detail?.task;
+      if (['fix', '3d', 'animate', 'picture'].includes(task)) {
+        applyUiMode('simple');
+        openSimpleView('task', task);
+      }
+    });
+    window.addEventListener('studio:host-pressure', (e) => {
+      const d = (e && e.detail) || {};
+      if (d.level === 'critical') toast('Critical macOS memory pressure — paused 3D preview to protect your render.', 'danger', 5000);
+      else if (d.thermal === 'serious' || d.thermal === 'critical') toast(`Thermal state: ${d.thermal} — reducing background load.`, 'default', 4000);
+    });
+    document.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        toggleCommandPalette();
+        return;
+      }
+      const lbOpen = !$('lightbox-modal')?.classList.contains('hidden');
+      if (!lbOpen) return;
+      const tag = (e.target && e.target.tagName) || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const item = state.lbItems[state.lbIndex];
+      if (!item) return;
+      if (e.key >= '1' && e.key <= '5') {
+        api(`/api/history/${encodeURIComponent(item.id)}/rating`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rating: Number(e.key) })
+        }).then(() => { item.rating = Number(e.key); toast(`Rated ${e.key}/5 ★`, 'ok'); }).catch(() => {});
+      } else if (e.key === 'r' || e.key === 'R') {
+        revealInFinder(item.output_path);
+      } else if (e.key === 'c' || e.key === 'C') {
+        copyTextToClipboard(item.prompt, 'Prompt');
+      } else if (e.key === ',' || e.key === '.') {
+        const vid = $('lb-media-wrap')?.querySelector('video');
+        if (vid) { vid.pause(); vid.currentTime = Math.max(0, vid.currentTime + (e.key === '.' ? 1 / 24 : -1 / 24)); }
+      }
+    });
 
     await Promise.allSettled([refreshStatus(), refreshModels(), refreshPresets(), refreshCustomPresets(), refreshHistory(), refreshAppVersions()]);
     renderEasyAutoLine();

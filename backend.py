@@ -35,13 +35,18 @@ from pydantic import BaseModel, Field
 
 from studio_core.catalog import (
     add_custom_model,
+    check_model_integrity,
+    clean_incomplete_downloads,
     delete_model_cache,
     discover_hf_models,
     get_cache_summary,
     import_discovered_model,
+    list_incomplete_downloads,
     scan_hf_cache,
 )
+from studio_core import db as studio_db
 from studio_core.config import (
+    CONFIG_PATH,
     MODELS_DIR,
     OUTPUTS_DIR,
     STUDIO_HOME,
@@ -61,6 +66,7 @@ from studio_core.config import (
     get_runtimes_status,
     load_config,
     load_custom_presets,
+    sanitize_filename,
     save_config,
     save_hf_token,
     validate_user_dir,
@@ -82,12 +88,16 @@ from studio_core.runner import (
     JOB_MANAGER,
     InsufficientDiskSpaceError,
     build_history_export_zip,
+    clone_history_item,
     delete_history_item,
     export_world_flythrough_mp4,
     get_app_versions,
     get_storage_summary,
+    list_trash_items,
     load_history,
     reclaim_storage,
+    restore_history_item,
+    set_history_rating,
     start_app_update_job,
     start_download_job,
     start_engine_install_job,
@@ -113,7 +123,7 @@ async def lifespan(_app: FastAPI):
         pass
 
 
-app = FastAPI(title="AI Media Studio", version="1.2.0", lifespan=lifespan)
+app = FastAPI(title="AI Media Studio", version="1.3.0", lifespan=lifespan)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "::1"])
 
 
@@ -491,7 +501,7 @@ def serve_tooltips_js() -> FileResponse:
 
 @app.get("/api/thumb/{rel_path:path}")
 def serve_thumbnail(rel_path: str, w: int = Query(default=360, ge=64, le=1600)) -> FileResponse:
-    """Generate and disk-cache fast JPEG thumbnails/posters for large PNGs and videos."""
+    """Generate and disk-cache fast WebP thumbnails/posters (JPEG fallback) for large PNGs and videos."""
     outputs_root = OUTPUTS_DIR.resolve()
     src = (OUTPUTS_DIR / rel_path).resolve()
     if outputs_root not in src.parents or not src.is_file():
@@ -499,58 +509,50 @@ def serve_thumbnail(rel_path: str, w: int = Query(default=360, ge=64, le=1600)) 
 
     THUMBS_DIR.mkdir(parents=True, exist_ok=True)
     stat = src.stat()
-    key = hashlib.sha1(f"{rel_path}:{stat.st_mtime_ns}:{w}".encode("utf-8")).hexdigest()[:16]
-    thumb_path = THUMBS_DIR / f"{src.stem}_{key}.jpg"
+    key = hashlib.sha1(f"{rel_path}:{stat.st_mtime_ns}:{w}:v2".encode("utf-8")).hexdigest()[:16]
+    webp_path = THUMBS_DIR / f"{src.stem}_{key}.webp"
+    jpg_path = THUMBS_DIR / f"{src.stem}_{key}.jpg"
 
-    if not thumb_path.is_file():
-        tmp_path = THUMBS_DIR / f".tmp_{src.stem}_{key}_{uuid.uuid4().hex[:6]}.jpg"
-        try:
-            if src.suffix.lower() in {".mp4", ".mov", ".webm", ".mkv"}:
-                ffmpeg_bin = _find_ffmpeg()
-                vf = f"scale='min(iw,{w})':-2"
-                res = subprocess.run(
-                    [
-                        ffmpeg_bin,
-                        "-y",
-                        "-ss",
-                        "0.1",
-                        "-i",
-                        str(src),
-                        "-frames:v",
-                        "1",
-                        "-vf",
-                        vf,
-                        "-q:v",
-                        "4",
-                        str(tmp_path),
-                    ],
-                    capture_output=True,
-                    timeout=15,
-                )
-                if res.returncode != 0 or not tmp_path.is_file():
-                    # Retry at frame 0 if seek failed
-                    subprocess.run(
-                        [ffmpeg_bin, "-y", "-i", str(src), "-frames:v", "1", "-vf", vf, "-q:v", "4", str(tmp_path)],
-                        capture_output=True,
-                        timeout=15,
-                        check=True,
-                    )
-            else:
-                with Image.open(src) as im:
-                    rgb = ImageOps.exif_transpose(im).convert("RGB")
-                    rgb.thumbnail((w, w), Image.Resampling.LANCZOS)
-                    q = 86 if w >= 1000 else 80
-                    rgb.save(tmp_path, format="JPEG", quality=q, optimize=True)
-            tmp_path.replace(thumb_path)
-        except Exception as exc:
-            tmp_path.unlink(missing_ok=True)
-            raise HTTPException(status_code=500, detail=f"Thumbnail generation failed: {exc}") from exc
+    if webp_path.is_file():
+        return FileResponse(webp_path, media_type="image/webp", headers={"Cache-Control": "public, max-age=86400"})
+    if jpg_path.is_file():
+        return FileResponse(jpg_path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
 
-    return FileResponse(
-        thumb_path,
-        media_type="image/jpeg",
-        headers={"Cache-Control": "public, max-age=31536000, immutable"},
-    )
+    tmp_webp = THUMBS_DIR / f".tmp_{src.stem}_{key}_{uuid.uuid4().hex[:6]}.webp"
+    tmp_jpg = THUMBS_DIR / f".tmp_{src.stem}_{key}_{uuid.uuid4().hex[:6]}.jpg"
+    try:
+        if src.suffix.lower() in {".mp4", ".mov", ".webm", ".mkv"}:
+            ffmpeg_bin = _find_ffmpeg()
+            vf = f"scale='min(iw,{w})':-2"
+            res = subprocess.run(
+                [ffmpeg_bin, "-y", "-ss", "0.1", "-i", str(src), "-frames:v", "1", "-vf", vf, "-c:v", "libwebp", "-quality", "80", str(tmp_webp)],
+                capture_output=True,
+                timeout=15,
+            )
+            if res.returncode == 0 and tmp_webp.is_file() and tmp_webp.stat().st_size > 0:
+                tmp_webp.replace(webp_path)
+                return FileResponse(webp_path, media_type="image/webp", headers={"Cache-Control": "public, max-age=86400"})
+            tmp_webp.unlink(missing_ok=True)
+            subprocess.run(
+                [ffmpeg_bin, "-y", "-i", str(src), "-frames:v", "1", "-vf", vf, "-q:v", "4", str(tmp_jpg)],
+                capture_output=True,
+                timeout=15,
+                check=True,
+            )
+            tmp_jpg.replace(jpg_path)
+            return FileResponse(jpg_path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
+        else:
+            with Image.open(src) as im:
+                rgb = ImageOps.exif_transpose(im).convert("RGB")
+                rgb.thumbnail((w, w), Image.Resampling.LANCZOS)
+                q = 84 if w >= 1000 else 78
+                rgb.save(tmp_webp, format="WEBP", quality=q, method=4)
+            tmp_webp.replace(webp_path)
+            return FileResponse(webp_path, media_type="image/webp", headers={"Cache-Control": "public, max-age=86400"})
+    except Exception as exc:
+        tmp_webp.unlink(missing_ok=True)
+        tmp_jpg.unlink(missing_ok=True)
+        raise HTTPException(status_code=500, detail=f"Thumbnail generation failed: {exc}") from exc
 
 
 @app.get("/api/app/version")
@@ -1192,7 +1194,8 @@ def _write_upload_chunk(dest: Path, chunk: bytes, mode: str) -> None:
 @app.post("/api/upload")
 async def api_upload(file: UploadFile = File(...)) -> dict[str, Any]:
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    suffix = Path(file.filename or "keyframe.png").suffix.lower()
+    raw_name = sanitize_filename(file.filename or "keyframe.png", fallback="keyframe.png")
+    suffix = Path(raw_name).suffix.lower()
     if suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
         suffix = ".png"
     dest = UPLOADS_DIR / f"upload_{uuid.uuid4().hex[:10]}{suffix}"
@@ -1296,6 +1299,86 @@ def api_promote_hq(req: PromoteHQReq) -> dict[str, Any]:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+@app.post("/api/security/self-audit")
+def api_security_self_audit() -> dict[str, Any]:
+    """Verify core privacy/security invariants live offline."""
+    import stat as _stat
+
+    cfg = load_config()
+    cfg_mode = oct(_stat.S_IMODE(CONFIG_PATH.stat().st_mode)) if CONFIG_PATH.exists() else "missing"
+    checks = {
+        "offline_lock_enabled": bool(cfg.get("offline_lock", True)),
+        "hf_hub_offline_env": os.environ.get("HF_HUB_OFFLINE") == "1",
+        "telemetry_disabled": os.environ.get("HF_HUB_DISABLE_TELEMETRY") == "1",
+        "config_mode_0600": cfg_mode in {"0o600", "missing"},
+        "config_mode": cfg_mode,
+        "loopback_host": str(cfg.get("host") or "127.0.0.1") in {"127.0.0.1", "localhost", "::1"},
+    }
+    checks["all_ok"] = all(
+        [
+            checks["offline_lock_enabled"],
+            checks["hf_hub_offline_env"],
+            checks["telemetry_disabled"],
+            checks["config_mode_0600"],
+            checks["loopback_host"],
+        ]
+    )
+    return checks
+
+
+@app.get("/api/workspace/export")
+def api_workspace_export() -> Response:
+    """Export portable workspace settings (zero tokens/secrets)."""
+    cfg = load_config()
+    safe_cfg = {k: v for k, v in cfg.items() if "token" not in k.lower() and "key" not in k.lower()}
+    history = load_history()
+    payload = {
+        "version": "1.3.0",
+        "config": safe_cfg,
+        "custom_presets": load_custom_presets(),
+        "favorites": [h.get("id") for h in history if h.get("favorite")],
+        "ratings": {h.get("id"): h.get("rating") for h in history if h.get("rating")},
+    }
+    return Response(
+        content=json.dumps(payload, indent=2) + "\n",
+        media_type="application/json",
+        headers={"Content-Disposition": 'attachment; filename="ai-media-studio-workspace-backup.json"'},
+    )
+
+
+@app.get("/api/models/integrity")
+def api_model_integrity(repo_id: str = Query(...)) -> dict[str, Any]:
+    return check_model_integrity(repo_id)
+
+
+@app.get("/api/models/incomplete")
+def api_models_incomplete() -> dict[str, Any]:
+    items = list_incomplete_downloads()
+    return {"items": items, "count": len(items)}
+
+
+@app.post("/api/models/clean-incomplete")
+def api_models_clean_incomplete() -> dict[str, Any]:
+    if JOB_MANAGER.get_active_job():
+        raise HTTPException(status_code=409, detail="Stop active render or download before cleaning partial blobs.")
+    return clean_incomplete_downloads()
+
+
+@app.get("/api/stats/eta")
+def api_stats_eta(model: str = Query(...), media_type: str = Query(default="")) -> dict[str, Any]:
+    return studio_db.get_rolling_eta(model, media_type)
+
+
+@app.get("/api/jobs/resumable")
+def api_jobs_resumable() -> dict[str, Any]:
+    return {"items": studio_db.list_pending_jobs()}
+
+
+@app.post("/api/jobs/resumable/clear")
+def api_jobs_resumable_clear() -> dict[str, Any]:
+    return {"cleared": studio_db.clear_pending_jobs()}
+
+
 @app.get("/api/jobs/active-summary")
 def api_jobs_active_summary() -> dict[str, Any]:
     active = JOB_MANAGER.get_active_job()
@@ -1303,7 +1386,12 @@ def api_jobs_active_summary() -> dict[str, Any]:
     return {
         "busy": bool(active or queue),
         "active_job": (
-            {"id": active["id"], "kind": active.get("kind"), "label": active.get("label")}
+            {
+                "id": active["id"],
+                "kind": active.get("kind"),
+                "label": active.get("label"),
+                "progress": int(active.get("progress") or 0),
+            }
             if active
             else None
         ),
@@ -1335,18 +1423,29 @@ def api_get_job(job_id: str) -> dict[str, Any]:
 
 
 @app.get("/api/jobs/{job_id}/events")
-async def api_job_events(job_id: str) -> StreamingResponse:
+async def api_job_events(
+    job_id: str,
+    request: Request,
+    last_event_id: int = Query(default=0, ge=0),
+) -> StreamingResponse:
     if not JOB_MANAGER.get_job(job_id):
         raise HTTPException(status_code=404, detail="Job not found")
 
-    q = JOB_MANAGER.subscribe(job_id)
+    hdr = (request.headers.get("last-event-id") or "").strip()
+    effective_last = last_event_id
+    if hdr.isdigit():
+        effective_last = max(effective_last, int(hdr))
+
+    q = JOB_MANAGER.subscribe(job_id, last_event_id=effective_last)
 
     async def event_stream():
         try:
             while True:
                 try:
                     ev = await asyncio.wait_for(q.get(), timeout=15.0)
-                    yield f"data: {json.dumps(ev)}\n\n"
+                    seq = ev.get("seq")
+                    prefix = f"id: {seq}\n" if seq is not None else ""
+                    yield f"{prefix}data: {json.dumps(ev)}\n\n"
                     if ev.get("type") in ("done", "error", "killed"):
                         break
                 except asyncio.TimeoutError:
@@ -1357,9 +1456,77 @@ async def api_job_events(job_id: str) -> StreamingResponse:
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 
+class HistoryRatingReq(BaseModel):
+    rating: int = Field(ge=0, le=5)
+
+
+class CheckDuplicateReq(BaseModel):
+    model: str
+    prompt: str
+    seed: int = -1
+    width: int = 0
+    height: int = 0
+
+
 @app.get("/api/history")
 def api_history() -> dict[str, Any]:
     return {"items": load_history()}
+
+
+@app.get("/api/history/search")
+def api_history_search(q: str = Query(default=""), limit: int = Query(default=100, ge=1, le=500)) -> dict[str, Any]:
+    items = load_history()
+    query = (q or "").strip()
+    if not query:
+        return {"items": items[:limit], "engine": "all"}
+    try:
+        ids = studio_db.search_assets_fts(query, limit=limit)
+        if not ids and items:
+            studio_db.sync_history_to_db(items)
+            ids = studio_db.search_assets_fts(query, limit=limit)
+        by_id = {x.get("id"): x for x in items}
+        return {"items": [by_id[i] for i in ids if i in by_id], "engine": "fts5"}
+    except Exception:
+        ql = query.lower()
+        return {
+            "items": [x for x in items if ql in f"{x.get('prompt','')} {x.get('model','')}".lower()][:limit],
+            "engine": "scan",
+        }
+
+
+@app.post("/api/history/check-duplicate")
+def api_history_check_duplicate(req: CheckDuplicateReq) -> dict[str, Any]:
+    hit = studio_db.find_duplicate_asset(req.model, req.prompt, req.seed, req.width, req.height)
+    return {"duplicate": hit is not None, "item": hit}
+
+
+@app.get("/api/history/trash")
+def api_history_trash() -> dict[str, Any]:
+    return {"items": list_trash_items()}
+
+
+@app.post("/api/history/restore/{history_id}")
+def api_history_restore(history_id: str) -> dict[str, Any]:
+    try:
+        return {"item": restore_history_item(history_id)}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/history/{history_id}/rating")
+def api_history_rating(history_id: str, req: HistoryRatingReq) -> dict[str, Any]:
+    try:
+        return {"item": set_history_rating(history_id, req.rating)}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/history/{history_id}/clone")
+def api_history_clone(history_id: str) -> dict[str, Any]:
+    try:
+        return {"item": clone_history_item(history_id)}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.post("/api/history/{history_id}/favorite")

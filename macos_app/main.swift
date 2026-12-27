@@ -1,5 +1,6 @@
 import Cocoa
 import Darwin
+import IOKit.pwr_mgt
 import WebKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
@@ -20,6 +21,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var activeLogURL: URL?
     private var sigTermSource: DispatchSourceSignal?
     private var sigIntSource: DispatchSourceSignal?
+    private var memoryPressureSource: DispatchSourceMemoryPressure?
+    private var sleepAssertionID: IOPMAssertionID = 0
+    private var statusPollTimer: Timer?
+    private var lastObservedBusy = false
 
     private let studioHome: URL
     private let usingExistingDevCheckout: Bool
@@ -65,10 +70,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
         NSApp.appearance = NSAppearance(named: .darkAqua)
         installSignalHandlers()
+        installSystemHealthMonitors()
+        reapOrphanBackend()
         buildMenuBar()
         buildWindow()
         showSplash(title: "AI Media Studio", subtitle: "Preparing local workspace…")
         bootstrapAndLaunch()
+        startDockAndSleepMonitor()
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            guard url.scheme?.lowercased() == "aimediastudio" else { continue }
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let task = comps?.queryItems?.first(where: { $0.name == "task" })?.value ?? ""
+            let escaped = task.replacingOccurrences(of: "'", with: "")
+            DispatchQueue.main.async {
+                self.webView?.evaluateJavaScript(
+                    "window.dispatchEvent(new CustomEvent('studio:open-url', { detail: { task: '\(escaped)' } }))",
+                    completionHandler: nil
+                )
+                self.window?.makeKeyAndOrderFront(nil)
+            }
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -175,6 +199,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func applicationWillTerminate(_ notification: Notification) {
         if isDuplicateInstance { return }
+        statusPollTimer?.invalidate()
+        statusPollTimer = nil
+        releaseSleepAssertion()
+        clearDockProgress()
         stopProcesses()
     }
 
@@ -207,8 +235,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         window.contentView = webView
         window.center()
         window.setFrameAutosaveName("AIMediaStudioMainWindow")
+        clampWindowToVisibleScreens()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func clampWindowToVisibleScreens() {
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return }
+        let frame = window.frame
+        let isVisible = screens.contains { $0.visibleFrame.intersects(frame) }
+        if !isVisible, let main = NSScreen.main ?? screens.first {
+            let vf = main.visibleFrame
+            let w = min(frame.width, vf.width)
+            let h = min(frame.height, vf.height)
+            let x = vf.midX - w / 2
+            let y = vf.midY - h / 2
+            window.setFrame(NSRect(x: x, y: y, width: w, height: h), display: true)
+        }
     }
 
     private func buildMenuBar() {
@@ -260,6 +304,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let easyModeItem = viewMenu.addItem(withTitle: "Switch to Easy Mode", action: #selector(switchToEasyMode), keyEquivalent: "e")
         easyModeItem.keyEquivalentModifierMask = [.command, .shift]
         viewMenu.addItem(withTitle: "Switch to Studio Mode", action: #selector(switchToStudioMode), keyEquivalent: "")
+        viewMenu.addItem(withTitle: "Command Palette…", action: #selector(openCommandPalette), keyEquivalent: "k")
+        viewMenu.addItem(withTitle: "Toggle Hover Explanations", action: #selector(toggleHoverTips), keyEquivalent: "/")
+        viewMenu.addItem(withTitle: "Stop Active Render", action: #selector(stopActiveRenderShortcut), keyEquivalent: ".")
         viewMenu.addItem(.separator())
         viewMenu.addItem(withTitle: "Reload", action: #selector(reloadPage), keyEquivalent: "r")
         viewMenu.addItem(.separator())
@@ -296,6 +343,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     @objc private func switchToStudioMode() {
         webView.evaluateJavaScript("window.setStudioUiMode && window.setStudioUiMode('studio')", completionHandler: nil)
+    }
+
+    @objc private func openCommandPalette() {
+        webView.evaluateJavaScript("window.toggleCommandPalette && window.toggleCommandPalette()", completionHandler: nil)
+    }
+
+    @objc private func toggleHoverTips() {
+        webView.evaluateJavaScript("window.dispatchEvent(new KeyboardEvent('keydown', { key: '/', metaKey: true, bubbles: true }))", completionHandler: nil)
+    }
+
+    @objc private func stopActiveRenderShortcut() {
+        webView.evaluateJavaScript("window.killActiveJob && window.killActiveJob(false)", completionHandler: nil)
     }
 
     @objc private func checkForUpdates() {
@@ -510,8 +569,199 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         case "theme:dark":
             applyNativeAppearance(light: false)
         default:
+            if action.hasPrefix("share:") {
+                let rawPath = String(action.dropFirst("share:".count))
+                shareOutputFile(rawPath)
+            }
             break
         }
+    }
+
+    private func shareOutputFile(_ rawPath: String) {
+        let outputsRoot = studioHome.appendingPathComponent("outputs", isDirectory: true).standardizedFileURL.path
+        let candidate = URL(fileURLWithPath: rawPath).standardizedFileURL
+        guard candidate.path.hasPrefix(outputsRoot + "/"), FileManager.default.fileExists(atPath: candidate.path) else {
+            return
+        }
+        DispatchQueue.main.async {
+            guard let contentView = self.window?.contentView else { return }
+            let picker = NSSharingServicePicker(items: [candidate])
+            let anchor = NSRect(x: contentView.bounds.midX, y: contentView.bounds.midY, width: 1, height: 1)
+            picker.show(relativeTo: anchor, of: contentView, preferredEdge: .minY)
+        }
+    }
+
+    private func acquireSleepAssertion() {
+        guard sleepAssertionID == 0 else { return }
+        let reason = "AI Media Studio is running a local MLX render" as CFString
+        var aid: IOPMAssertionID = 0
+        let rc = IOPMAssertionCreateWithName(
+            kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
+            IOPMAssertionLevel(kIOPMAssertionLevelOn),
+            reason,
+            &aid
+        )
+        if rc == kIOReturnSuccess {
+            sleepAssertionID = aid
+        }
+    }
+
+    private func releaseSleepAssertion() {
+        guard sleepAssertionID != 0 else { return }
+        IOPMAssertionRelease(sleepAssertionID)
+        sleepAssertionID = 0
+    }
+
+    private func updateDockProgress(_ percent: Int?) {
+        DispatchQueue.main.async {
+            guard let pct = percent else {
+                self.clearDockProgress()
+                return
+            }
+            let clamped = max(0, min(100, pct))
+            let size = NSSize(width: 128, height: 128)
+            let img = NSImage(size: size)
+            img.lockFocus()
+            if let base = NSApp.applicationIconImage {
+                base.draw(in: NSRect(origin: .zero, size: size))
+            }
+            // Crisp 0px Apple Blue progress bar at bottom edge
+            let trackRect = NSRect(x: 12, y: 12, width: 104, height: 12)
+            NSColor(srgbRed: 0.08, green: 0.08, blue: 0.10, alpha: 0.92).setFill()
+            NSBezierPath(rect: trackRect).fill()
+            let fillW = max(4, CGFloat(clamped) / 100.0 * (trackRect.width - 4))
+            NSColor(srgbRed: 0x0A / 255.0, green: 0x84 / 255.0, blue: 1.0, alpha: 1.0).setFill()
+            NSBezierPath(rect: NSRect(x: trackRect.minX + 2, y: trackRect.minY + 2, width: fillW, height: trackRect.height - 4)).fill()
+            img.unlockFocus()
+            NSApp.dockTile.contentView = NSImageView(image: img)
+            NSApp.dockTile.display()
+        }
+    }
+
+    private func clearDockProgress() {
+        DispatchQueue.main.async {
+            NSApp.dockTile.contentView = nil
+            NSApp.dockTile.display()
+        }
+    }
+
+    private func notifyBackgroundComplete() {
+        guard !NSApp.isActive else { return }
+        DispatchQueue.global(qos: .utility).async {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            p.arguments = ["-e", "display notification \"Your local render is ready.\" with title \"AI Media Studio\""]
+            try? p.run()
+        }
+    }
+
+    private func startDockAndSleepMonitor() {
+        statusPollTimer?.invalidate()
+        statusPollTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            self.stateLock.lock()
+            let loaded = self.hasLoadedApp
+            let port = self.activePort
+            let setupActive = (self.setupProcess?.isRunning == true)
+            self.stateLock.unlock()
+
+            if setupActive {
+                self.acquireSleepAssertion()
+                return
+            }
+            guard loaded, let url = URL(string: "http://127.0.0.1:\(port)/api/jobs/active-summary") else {
+                self.releaseSleepAssertion()
+                return
+            }
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 0.8
+            URLSession.shared.dataTask(with: req) { [weak self] data, resp, _ in
+                guard let self = self,
+                      let http = resp as? HTTPURLResponse, http.statusCode == 200,
+                      let data = data,
+                      let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+                let busy = (json["busy"] as? Bool) == true
+                let active = json["active_job"] as? [String: Any]
+                let pct = active?["progress"] as? Int ?? 0
+                if busy {
+                    self.acquireSleepAssertion()
+                    self.updateDockProgress(pct)
+                } else {
+                    self.releaseSleepAssertion()
+                    if self.lastObservedBusy {
+                        self.clearDockProgress()
+                        self.notifyBackgroundComplete()
+                    }
+                }
+                self.lastObservedBusy = busy
+            }.resume()
+        }
+    }
+
+    private func installSystemHealthMonitors() {
+        let mp = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        mp.setEventHandler { [weak self, weak mp] in
+            guard let self = self, let mp = mp else { return }
+            let level = mp.data.contains(.critical) ? "critical" : "warning"
+            self.pushHostPressure(level: level)
+        }
+        mp.resume()
+        memoryPressureSource = mp
+
+        NotificationCenter.default.addObserver(
+            forName: ProcessInfo.thermalStateDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.pushHostPressure(level: "normal")
+        }
+    }
+
+    private func pushHostPressure(level: String) {
+        let thermalRaw = ProcessInfo.processInfo.thermalState
+        let thermal: String
+        switch thermalRaw {
+        case .nominal: thermal = "nominal"
+        case .fair: thermal = "fair"
+        case .serious: thermal = "serious"
+        case .critical: thermal = "critical"
+        @unknown default: thermal = "nominal"
+        }
+        webView?.evaluateJavaScript(
+            "window.dispatchEvent(new CustomEvent('studio:host-pressure', { detail: { level: '\(level)', thermal: '\(thermal)' } }))",
+            completionHandler: nil
+        )
+    }
+
+    private func rotateLogIfNeeded(at logURL: URL, maxBytes: UInt64 = 5_000_000) {
+        let fm = FileManager.default
+        guard let attrs = try? fm.attributesOfItem(atPath: logURL.path),
+              let size = attrs[.size] as? UInt64,
+              size > maxBytes else { return }
+        for i in stride(from: 3, through: 1, by: -1) {
+            let dst = logURL.appendingPathExtension("\(i)")
+            let src = (i == 1) ? logURL : logURL.appendingPathExtension("\(i - 1)")
+            if fm.fileExists(atPath: src.path) {
+                try? fm.removeItem(at: dst)
+                try? fm.moveItem(at: src, to: dst)
+            }
+        }
+        fm.createFile(atPath: logURL.path, contents: nil)
+    }
+
+    private func reapOrphanBackend() {
+        let pidURL = studioHome.appendingPathComponent("outputs/.backend.pid")
+        guard let raw = try? String(contentsOf: pidURL, encoding: .utf8),
+              let pid = Int32(raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              pid > 1 else { return }
+        if Darwin.kill(pid, 0) == 0 {
+            Darwin.kill(pid, SIGTERM)
+            usleep(200_000)
+            if Darwin.kill(pid, 0) == 0 {
+                Darwin.kill(pid, SIGKILL)
+            }
+        }
+        try? FileManager.default.removeItem(at: pidURL)
     }
 
     private func applyNativeAppearance(light: Bool) {
@@ -940,6 +1190,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let outputsDir = studioHome.appendingPathComponent("outputs", isDirectory: true)
         try? FileManager.default.createDirectory(at: outputsDir, withIntermediateDirectories: true)
         let logURL = outputsDir.appendingPathComponent("studio_app.log")
+        rotateLogIfNeeded(at: logURL)
         if !FileManager.default.fileExists(atPath: logURL.path) {
             FileManager.default.createFile(atPath: logURL.path, contents: nil)
         }
@@ -1018,6 +1269,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             stateLock.lock()
             backendProcess = proc
             stateLock.unlock()
+            let pidURL = outputsDir.appendingPathComponent(".backend.pid")
+            try? String(proc.processIdentifier).write(to: pidURL, atomically: true, encoding: .utf8)
         } catch {
             try? handle?.close()
             stateLock.lock()
@@ -1216,6 +1469,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             }
         }
         return nil
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        stateLock.lock()
+        let port = activePort
+        stateLock.unlock()
+        if let url = URL(string: "http://127.0.0.1:\(port)/") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                webView.load(URLRequest(url: url))
+            }
+        }
     }
 
     // MARK: - WKNavigationDelegate & WKDownloadDelegate

@@ -153,13 +153,16 @@
         </div>
 
         <div style="display:flex; flex-direction:column; gap:6px; padding-top:6px; border-top:1px solid var(--border);">
-          <div class="sys-row-sub" id="sys-app-versions" style="text-align:center;">v1.2.0</div>
+          <div class="sys-row-sub" id="sys-app-versions" style="text-align:center;">v1.3.0</div>
           <a class="btn btn-sm btn-signal btn-full hidden" id="sys-release-link" href="#" target="_blank" rel="noopener">Download Update</a>
           <button class="btn btn-sm btn-primary btn-full hidden" id="sys-release-download-btn" type="button">Download &amp; Verify Update</button>
           <button class="btn btn-sm btn-easy-return btn-full" id="sys-easy-mode-btn" type="button">&larr; Switch to Easy Mode</button>
           <button class="btn btn-sm btn-full" id="sys-check-release-btn" type="button">Check for App Release Update</button>
           <button class="btn btn-sm btn-full" id="sys-update-btn" type="button">Update App &amp; Engines</button>
           <button class="btn btn-sm btn-full" id="sys-copy-diag-btn" type="button">Copy Diagnostics</button>
+          <button class="btn btn-sm btn-full" id="sys-audit-btn" type="button">Offline Self-Audit</button>
+          <button class="btn btn-sm btn-full" id="sys-clean-incomplete-btn" type="button">Clean Partial Downloads</button>
+          <button class="btn btn-sm btn-full" id="sys-export-ws-btn" type="button">Export Workspace Backup</button>
           <button class="btn btn-sm btn-full" id="sys-open-logs-btn" type="button">Open Runner Logs</button>
           <button class="btn btn-sm btn-danger btn-full" id="sys-kill-btn" type="button">Kill Active Render &amp; Free RAM</button>
         </div>
@@ -312,6 +315,7 @@
               <textarea class="textarea" id="img-prompt" placeholder="Describe subject, framing, lighting, materials..."></textarea>
               <div class="flex-between mono dim" style="font-size:11px; margin-top:4px;">
                 <select class="select" id="img-preset-select" style="height:26px; font-size:11px; flex:1; min-width:0; max-width:255px; padding-right:28px; text-overflow:ellipsis;"></select>
+                <span id="img-token-meter">0 tok</span>
                 <span>⌘↵ generate</span>
               </div>
             </div>
@@ -1404,7 +1408,7 @@
         </div>
 
         <footer class="smp-footer" id="smp-footer">
-          AI Media Studio <span id="smp-version-label">v1.2.0</span> · 100% On-Device · Press &#8984;&#8679;E for Studio Mode
+          AI Media Studio <span id="smp-version-label">v1.3.0</span> · 100% On-Device · &#8984;K Commands · &#8984;&#8679;E Studio Mode
         </footer>
       </section>
 
@@ -1479,6 +1483,7 @@
             </div>
             <div class="smp-btn-row smp-result-actions">
               <a class="btn btn-primary smp-btn-lg" id="smp-fix-save" href="#" download>Save Fixed Photo</a>
+              <button class="btn smp-btn-lg" id="smp-fix-share" type="button">Share</button>
               <button class="btn smp-btn-lg" id="smp-fix-reveal" type="button">Show in Finder</button>
               <button class="btn smp-btn-lg" id="smp-fix-to-3d" type="button">Turn Into 3D Photo</button>
               <button class="btn smp-btn-lg" id="smp-fix-again" type="button">Try Another Photo</button>
@@ -1650,6 +1655,7 @@
             </div>
             <div class="smp-btn-row smp-result-actions">
               <a class="btn btn-primary smp-btn-lg" id="smp-anim-save" href="#" download>Save Video</a>
+              <button class="btn smp-btn-lg" id="smp-anim-share" type="button">Share</button>
               <button class="btn smp-btn-lg" id="smp-anim-reveal" type="button">Show in Finder</button>
               <button class="btn smp-btn-lg" id="smp-anim-again" type="button">Make Another</button>
             </div>
@@ -1742,6 +1748,7 @@
               <button class="btn smp-btn-md" id="smp-pic-ref-clear" type="button">Clear</button>
             </div>
             <textarea class="textarea smp-textarea" id="smp-pic-prompt" placeholder="Example: A quiet mountain lake at sunrise with mist over the water..."></textarea>
+            <div class="token-meter" id="smp-pic-token-meter">0 words · ~0 tokens</div>
           </div>
 
           <div class="smp-action-bar">
@@ -1758,6 +1765,7 @@
             </div>
             <div class="smp-btn-row smp-result-actions">
               <a class="btn btn-primary smp-btn-lg" id="smp-pic-save" href="#" download>Save Picture</a>
+              <button class="btn smp-btn-lg" id="smp-pic-share" type="button">Share</button>
               <button class="btn smp-btn-lg" id="smp-pic-remix" type="button">Remix / Variations</button>
               <button class="btn smp-btn-lg" id="smp-pic-copy-img" type="button">Copy Image</button>
               <button class="btn smp-btn-lg" id="smp-pic-copy-prompt" type="button">Copy Prompt</button>
@@ -1904,6 +1912,8 @@
           <button class="btn btn-sm hidden" id="lb-anim-btn" type="button">Animate</button>
           <button class="btn btn-sm" id="lb-copy-img" type="button">Copy Image</button>
           <button class="btn btn-sm" id="lb-copy-prompt" type="button">Copy Prompt</button>
+          <button class="btn btn-sm" id="lb-share-btn" type="button">Share</button>
+          <button class="btn btn-sm" id="lb-grab-frame-btn" type="button">Grab Frame</button>
           <button class="btn btn-sm" id="lb-reveal-btn" type="button">Finder</button>
           <a class="btn btn-sm" id="lb-raw-link" href="#" target="_blank" rel="noopener">Open Raw</a>
           <button class="btn btn-sm" data-close-modal="lightbox-modal" type="button">Close</button>
@@ -1993,6 +2003,21 @@
             <div class="mono muted cmp-meta" id="cmp-b-meta"></div>
           </div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Command Palette (Cmd+K) -->
+  <div class="modal-backdrop hidden" id="cmd-palette-modal" role="dialog" aria-modal="true" aria-label="Command Palette">
+    <div class="modal-card cmd-card">
+      <div class="cmd-head">
+        <input type="search" class="input cmd-input" id="cmd-input" placeholder="Type a command, task, tab, or action…" autocomplete="off" />
+      </div>
+      <div class="cmd-list" id="cmd-list" role="listbox"></div>
+      <div class="cmd-foot mono dim">
+        <span>&uarr;&darr; navigate</span>
+        <span>&crarr; run</span>
+        <span>esc close</span>
       </div>
     </div>
   </div>

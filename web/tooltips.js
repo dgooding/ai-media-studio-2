@@ -137,6 +137,11 @@
     'sys-check-release-btn': { title: 'Check for App Update', body: 'Makes a one-time opt-in check against GitHub Releases for a newer AI Media Studio version.' },
     'sys-update-btn': { title: 'Update App & Engines', body: 'Runs update_app.sh with rollback safety to refresh local engines and packages.' },
     'sys-copy-diag-btn': { title: 'Copy Diagnostics', body: 'Copies a sanitized support bundle (specs, versions, models, scrubbed log tails — zero prompts or tokens).' },
+    'sys-audit-btn': { title: 'Offline Self-Audit', body: 'Verifies Offline Lock, HF_HUB_OFFLINE=1, zero telemetry env vars, loopback binding, and config.json mode 0600.' },
+    'sys-clean-incomplete-btn': { title: 'Clean Partial Downloads', body: 'Removes stalled *.incomplete blobs from the Hugging Face cache safely while idle.' },
+    'sys-export-ws-btn': { title: 'Export Workspace Backup', body: 'Downloads portable JSON of settings, custom presets, favorites, and ratings (zero tokens/secrets).' },
+    'lb-share-btn': { title: 'Share via macOS', body: 'Opens the native macOS Share Sheet (AirDrop, Photos, Mail, Messages) inside the desktop app.' },
+    'lb-grab-frame-btn': { title: 'Grab Video Frame', body: 'Saves the exact paused video frame as a lossless PNG download.' },
     'sys-open-logs-btn': { title: 'Open Runner Logs', body: 'Expand the live streaming console drawer at the bottom of Studio Mode.' },
     'sys-kill-btn': { title: 'Kill Active Render', body: 'Force-terminates the active job, clears queue, and frees unified memory immediately.' },
 

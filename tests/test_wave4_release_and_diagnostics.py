@@ -140,7 +140,7 @@ class TestWave4ReleaseAndDiagnostics(unittest.TestCase):
             self.assertEqual(r1.status_code, 200)
             r2 = self.client.get("/api/thumb/_test_wave4_thumb.png?w=128")
             self.assertEqual(r2.status_code, 200)
-            created_thumbs = list(backend.THUMBS_DIR.glob("_test_wave4_thumb_*.jpg"))
+            created_thumbs = list(backend.THUMBS_DIR.glob("_test_wave4_thumb_*.webp")) + list(backend.THUMBS_DIR.glob("_test_wave4_thumb_*.jpg"))
             self.assertGreaterEqual(len(created_thumbs), 1)
         finally:
             img_path.unlink(missing_ok=True)

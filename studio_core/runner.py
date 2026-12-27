@@ -22,10 +22,12 @@ from pathlib import Path
 from typing import Any
 
 from .catalog import _estimate_disk_gb, get_model_entry, scan_hf_cache
+from . import db as studio_db
 from .config import (
     HF_HUB_CACHE,
     HISTORY_PATH,
     LTX_BIN,
+    METAL_CACHE_DIR,
     MFLUX_GENERATE_BIN,
     MLXGEN_BIN,
     MLXGEN_PYTHON,
@@ -35,7 +37,9 @@ from .config import (
     STUDIO_HOME,
     STUDIO_PYTHON,
     THUMBS_DIR,
+    TRASH_DIR,
     UPLOADS_DIR,
+    apfs_clone_file,
     atomic_write_json,
     find_ffmpeg_bin,
     get_disk_space_info,
@@ -44,6 +48,8 @@ from .config import (
     get_memory_telemetry,
     get_runtimes_status,
     load_config,
+    sanitize_filename,
+    write_spotlight_comment,
 )
 from .omlx import diagnose_photo_local, offload_omlx_if_needed, schedule_omlx_restore
 
@@ -217,9 +223,125 @@ def enforce_commercial_only(model_id: str) -> None:
         )
 
 
+def _check_blank_image(path: Path) -> bool:
+    """Detect all-black / NaN-collapsed PNG outputs cheaply."""
+    if path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"} or not path.is_file():
+        return False
+    try:
+        from PIL import Image, ImageStat
+
+        with Image.open(path) as im:
+            gray = im.convert("L")
+            gray.thumbnail((64, 64))
+            stat = ImageStat.Stat(gray)
+            return float(stat.stddev[0]) < 1.5
+    except Exception:
+        return False
+
+
+def _is_oom_error(text: str) -> bool:
+    low = (text or "").lower()
+    return any(
+        tok in low
+        for tok in ("out of memory", "kiogpu", "insufficient memory", "allocation failed", "command buffer execution failed")
+    )
+
+
+def _inject_low_ram_flags(cmd: list[str]) -> list[str]:
+    out = list(cmd)
+    if "--low-ram" not in out:
+        out.append("--low-ram")
+    if "--mlx-cache-limit-gb" in out:
+        idx = out.index("--mlx-cache-limit-gb")
+        if idx + 1 < len(out):
+            out[idx + 1] = "2"
+    return out
+
+
+def _encode_mp4_with_videotoolbox_fallback(
+    ffmpeg_bin: str,
+    input_args: list[str],
+    out_mp4: Path,
+    *,
+    vf: str | None = None,
+    audio_args: list[str] | None = None,
+    extra_args: list[str] | None = None,
+    timeout: int = 120,
+) -> str:
+    """Encode MP4 using Apple Silicon VideoToolbox hardware first, falling back to libx264."""
+    base = [ffmpeg_bin, "-y", *input_args]
+    if vf:
+        base += ["-vf", vf]
+    vt_cmd = [
+        *base,
+        "-c:v", "h264_videotoolbox",
+        "-b:v", "8M",
+        "-allow_sw", "1",
+        "-pix_fmt", "yuv420p",
+        *(audio_args or []),
+        *(extra_args or []),
+        str(out_mp4),
+    ]
+    res = subprocess.run(vt_cmd, capture_output=True, text=True, timeout=timeout)
+    if res.returncode == 0 and out_mp4.is_file() and out_mp4.stat().st_size > 0:
+        return "h264_videotoolbox"
+    sw_cmd = [
+        *base,
+        "-c:v", "libx264",
+        "-pix_fmt", "yuv420p",
+        "-crf", "18",
+        *(audio_args or []),
+        *(extra_args or []),
+        str(out_mp4),
+    ]
+    subprocess.run(sw_cmd, capture_output=True, text=True, timeout=timeout, check=True)
+    return "libx264"
+
+
+def _trash_index_path() -> Path:
+    return TRASH_DIR / "index.json"
+
+
+def _load_trash_index() -> list[dict[str, Any]]:
+    tp = _trash_index_path()
+    if not tp.is_file():
+        return []
+    try:
+        data = json.loads(tp.read_text(encoding="utf-8"))
+        return [x for x in data if isinstance(x, dict)] if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _prune_old_trash(items: list[dict[str, Any]], max_age_days: int = 30) -> list[dict[str, Any]]:
+    cutoff = time.time() - max_age_days * 86400
+    kept: list[dict[str, Any]] = []
+    for entry in items:
+        deleted_ts = float(entry.get("deleted_ts") or time.time())
+        if deleted_ts < cutoff:
+            tp = Path(str(entry.get("trash_path") or ""))
+            if tp.is_file():
+                tp.unlink(missing_ok=True)
+        else:
+            kept.append(entry)
+    return kept
+
+
 def save_history_item(item: dict[str, Any]) -> dict[str, Any]:
-    """Prepend a completed output record into outputs/history.json."""
+    """Prepend a completed output record into outputs/history.json + SQLite FTS5 + Spotlight."""
     _attach_file_size(item)
+    raw_path = (item.get("output_path") or "").strip()
+    if raw_path:
+        p = Path(raw_path)
+        if _check_blank_image(p):
+            item["blank_warning"] = True
+        comment_parts = [str(item.get("prompt") or "").strip()[:400]]
+        if item.get("model"):
+            comment_parts.append(f"model:{item['model']}")
+        if item.get("seed") is not None:
+            comment_parts.append(f"seed:{item['seed']}")
+        write_spotlight_comment(p, " | ".join(part for part in comment_parts if part))
+
     with _HISTORY_LOCK:
         OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
         items = load_history()
@@ -228,6 +350,16 @@ def save_history_item(item: dict[str, Any]) -> dict[str, Any]:
         items = items[:200]
         atomic_write_json(HISTORY_PATH, items)
     write_license_sidecar(item)
+    try:
+        studio_db.upsert_asset(item)
+        if item.get("render_time_sec") and item.get("model"):
+            studio_db.record_render_stat(
+                str(item["model"]),
+                str(item.get("media_type") or "image"),
+                float(item["render_time_sec"]),
+            )
+    except Exception:
+        pass
     return item
 
 
@@ -241,7 +373,79 @@ def toggle_history_favorite(history_id: str, favorite: bool | None = None) -> di
         new_val = (not bool(target.get("favorite"))) if favorite is None else bool(favorite)
         target["favorite"] = new_val
         atomic_write_json(HISTORY_PATH, items)
-        return dict(target)
+    try:
+        studio_db.upsert_asset(target)
+    except Exception:
+        pass
+    return dict(target)
+
+
+def set_history_rating(history_id: str, rating: int) -> dict[str, Any]:
+    """Set 0..5 star rating on a saved history item."""
+    clamped = max(0, min(5, int(rating)))
+    with _HISTORY_LOCK:
+        items = load_history()
+        target = next((x for x in items if x.get("id") == history_id), None)
+        if not target:
+            raise ValueError(f"History item not found: {history_id}")
+        target["rating"] = clamped
+        atomic_write_json(HISTORY_PATH, items)
+    try:
+        studio_db.upsert_asset(target)
+    except Exception:
+        pass
+    return dict(target)
+
+
+def clone_history_item(history_id: str) -> dict[str, Any]:
+    """Duplicate a creation instantaneously via APFS copy-on-write clonefile(2)."""
+    target = get_history_item(history_id)
+    if not target:
+        raise ValueError(f"History item not found: {history_id}")
+    raw = (target.get("output_path") or "").strip()
+    if not raw:
+        raise ValueError("Item has no output file to clone.")
+    src = Path(raw).expanduser().resolve()
+    outputs_root = OUTPUTS_DIR.resolve()
+    if outputs_root not in src.parents or not src.is_file():
+        raise ValueError("Source file is missing or outside outputs/.")
+    new_id = uuid.uuid4().hex[:10]
+    safe_stem = sanitize_filename(src.stem, fallback="copy")
+    dst = OUTPUTS_DIR / f"{safe_stem}_clone_{new_id[:6]}{src.suffix}"
+    used_cow = apfs_clone_file(src, dst)
+    cloned = dict(target)
+    cloned["id"] = new_id
+    cloned["output_path"] = str(dst)
+    cloned["output_url"] = f"/outputs/{dst.name}"
+    cloned["created_at"] = datetime.now(timezone.utc).isoformat()
+    cloned["cloned_from"] = history_id
+    cloned["apfs_cow"] = used_cow
+    save_history_item(cloned)
+    return cloned
+
+
+def list_trash_items() -> list[dict[str, Any]]:
+    items = _prune_old_trash(_load_trash_index())
+    return items
+
+
+def restore_history_item(history_id: str) -> dict[str, Any]:
+    """Restore a soft-deleted creation from outputs/.trash back into history."""
+    with _HISTORY_LOCK:
+        trash = _load_trash_index()
+        entry = next((x for x in trash if x.get("id") == history_id), None)
+        if not entry:
+            raise ValueError(f"Trash item not found: {history_id}")
+        item = dict(entry.get("item") or {})
+        trash_path = Path(str(entry.get("trash_path") or ""))
+        orig_path = Path(str(item.get("output_path") or ""))
+        if trash_path.is_file() and orig_path:
+            orig_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(trash_path), str(orig_path))
+        remaining_trash = [x for x in trash if x.get("id") != history_id]
+        atomic_write_json(_trash_index_path(), remaining_trash)
+    save_history_item(item)
+    return item
 
 
 def build_history_export_zip(ids: list[str], include_license_sidecar: bool = True) -> tuple[bytes, str]:
@@ -308,21 +512,41 @@ def delete_history_item(history_id: str) -> dict[str, Any]:
         if (
             outputs_root in p.parents
             and THUMBS_DIR.resolve() not in p.parents
+            and TRASH_DIR.resolve() not in p.parents
             and p not in protected
             and p.is_file()
             and not still_referenced
         ):
             bytes_freed = p.stat().st_size
-            p.unlink(missing_ok=True)
+            TRASH_DIR.mkdir(parents=True, exist_ok=True)
+            trash_dest = TRASH_DIR / f"{history_id}_{sanitize_filename(p.name)}"
+            shutil.move(str(p), str(trash_dest))
             _license_sidecar_path(p).unlink(missing_ok=True)
+            trash_idx = _prune_old_trash(_load_trash_index())
+            trash_idx.insert(
+                0,
+                {
+                    "id": history_id,
+                    "trash_path": str(trash_dest),
+                    "deleted_ts": time.time(),
+                    "item": target,
+                },
+            )
+            atomic_write_json(_trash_index_path(), trash_idx[:100])
             deleted_file = str(p)
             if THUMBS_DIR.is_dir():
-                for tfile in THUMBS_DIR.glob(f"{glob.escape(p.stem)}_*.jpg"):
-                    tfile.unlink(missing_ok=True)
+                for ext in ("jpg", "webp"):
+                    for tfile in THUMBS_DIR.glob(f"{glob.escape(p.stem)}_*.{ext}"):
+                        tfile.unlink(missing_ok=True)
+    try:
+        studio_db.delete_asset(history_id)
+    except Exception:
+        pass
 
     return {
         "deleted": True,
         "id": history_id,
+        "restorable": bool(deleted_file),
         "deleted_file": deleted_file,
         "bytes_freed": bytes_freed,
     }
@@ -766,12 +990,19 @@ class JobManager:
                 pass
 
     def _emit(self, job_id: str, event_type: str, payload: dict[str, Any]) -> None:
-        event = {"type": event_type, "job_id": job_id, "ts": time.time(), **payload}
+        event: dict[str, Any] = {"type": event_type, "job_id": job_id, "ts": time.time(), **payload}
         with self._lock:
             job = self._jobs.get(job_id)
             if job is not None:
                 if job.get("status") == "killed" and event_type in ("done", "error"):
                     return
+                seq = int(job.get("_seq") or 0) + 1
+                job["_seq"] = seq
+                event["seq"] = seq
+                ev_buf = job.setdefault("events", [])
+                ev_buf.append(event)
+                if len(ev_buf) > 200:
+                    job["events"] = ev_buf[-200:]
                 if event_type == "log" and "line" in payload:
                     job["logs"].append(payload["line"])
                     if len(job["logs"]) > 400:
@@ -822,37 +1053,42 @@ class JobManager:
             if not self._subscribers.get(jid):
                 self._subscribers.pop(jid, None)
 
-    def subscribe(self, job_id: str) -> asyncio.Queue[dict[str, Any]]:
+    def subscribe(self, job_id: str, last_event_id: int = 0) -> asyncio.Queue[dict[str, Any]]:
         loop = asyncio.get_running_loop()
         q: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         with self._lock:
             job = self._jobs.get(job_id)
             if job:
-                for line in job["logs"][-100:]:
-                    q.put_nowait({"type": "log", "job_id": job_id, "line": line})
-                if job["status"] in ("running", "queued"):
-                    q.put_nowait(
-                        {
-                            "type": "progress",
-                            "job_id": job_id,
-                            "progress": job.get("progress", 0),
-                            "phase": job.get("phase") or job.get("summary") or "Working…",
-                            "rate": job.get("rate", ""),
-                            "eta_sec": job.get("eta_sec"),
-                            "step": job.get("step"),
-                            "total_steps": job.get("total_steps"),
-                            "started_at": job.get("started_at"),
-                        }
-                    )
-                elif job["status"] in ("done", "error", "killed"):
-                    q.put_nowait(
-                        {
-                            "type": job["status"],
-                            "job_id": job_id,
-                            "result": job.get("result"),
-                            "error": job.get("error"),
-                        }
-                    )
+                if last_event_id > 0 and job.get("events"):
+                    for ev in job["events"]:
+                        if int(ev.get("seq") or 0) > last_event_id:
+                            q.put_nowait(ev)
+                else:
+                    for line in job["logs"][-100:]:
+                        q.put_nowait({"type": "log", "job_id": job_id, "line": line})
+                    if job["status"] in ("running", "queued"):
+                        q.put_nowait(
+                            {
+                                "type": "progress",
+                                "job_id": job_id,
+                                "progress": job.get("progress", 0),
+                                "phase": job.get("phase") or job.get("summary") or "Working…",
+                                "rate": job.get("rate", ""),
+                                "eta_sec": job.get("eta_sec"),
+                                "step": job.get("step"),
+                                "total_steps": job.get("total_steps"),
+                                "started_at": job.get("started_at"),
+                            }
+                        )
+                    elif job["status"] in ("done", "error", "killed"):
+                        q.put_nowait(
+                            {
+                                "type": job["status"],
+                                "job_id": job_id,
+                                "result": job.get("result"),
+                                "error": job.get("error"),
+                            }
+                        )
             self._subscribers.setdefault(job_id, []).append((loop, q))
         return q
 
@@ -1043,6 +1279,12 @@ class JobManager:
         hf_home = get_effective_hf_home()
         if hf_home is not None:
             env["HF_HOME"] = str(hf_home)
+        try:
+            METAL_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            env["MTL_SHADER_CACHE_PATH"] = str(METAL_CACHE_DIR)
+        except OSError:
+            pass
+        env["MLX_METAL_FAST_SYNCH"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
         env["TQDM_MININTERVAL"] = "0.25"
         return env
@@ -1699,7 +1941,15 @@ def start_image_job(**kwargs: Any) -> str:
 
         try:
             two_stage = bool(not meta["draft_preview"] and meta.get("engine") == "ltx-2-mlx")
-            JOB_MANAGER._run_subprocess(job_id, cmd, allow_network=False, post_hook=_after, two_stage=two_stage)
+            try:
+                JOB_MANAGER._run_subprocess(job_id, cmd, allow_network=False, post_hook=_after, two_stage=two_stage)
+            except RuntimeError as exc:
+                if _is_oom_error(str(exc)):
+                    JOB_MANAGER._emit(job_id, "log", {"line": "[OOM-LADDER] Retrying image with --low-ram & reduced MLX cache…"})
+                    meta["oom_recovered"] = True
+                    JOB_MANAGER._run_subprocess(job_id, _inject_low_ram_flags(cmd), allow_network=False, post_hook=_after, two_stage=two_stage)
+                else:
+                    raise
         finally:
             if offload_res.get("offloaded") or offload_res.get("needs_restore"):
                 JOB_MANAGER._emit(job_id, "log", {"line": "[AUTO-RAM] Restoring local oMLX LLM in background…"})
@@ -1745,7 +1995,15 @@ def start_video_job(**kwargs: Any) -> str:
 
         try:
             two_stage = bool(not meta["draft_preview"] and meta.get("engine") == "ltx-2-mlx")
-            JOB_MANAGER._run_subprocess(job_id, cmd, allow_network=False, post_hook=_after, two_stage=two_stage)
+            try:
+                JOB_MANAGER._run_subprocess(job_id, cmd, allow_network=False, post_hook=_after, two_stage=two_stage)
+            except RuntimeError as exc:
+                if _is_oom_error(str(exc)):
+                    JOB_MANAGER._emit(job_id, "log", {"line": "[OOM-LADDER] Retrying video with --low-ram & reduced MLX cache…"})
+                    meta["oom_recovered"] = True
+                    JOB_MANAGER._run_subprocess(job_id, _inject_low_ram_flags(cmd), allow_network=False, post_hook=_after, two_stage=two_stage)
+                else:
+                    raise
         finally:
             if offload_res.get("offloaded") or offload_res.get("needs_restore"):
                 JOB_MANAGER._emit(job_id, "log", {"line": "[AUTO-RAM] Restoring local oMLX LLM in background…"})
@@ -1892,11 +2150,13 @@ def start_scene_cuts_job(
             concat_cmd = [ffmpeg_bin, "-y", "-f", "concat", "-safe", "0", "-i", str(list_file), "-c", "copy", str(final_path)]
             res = subprocess.run(concat_cmd, capture_output=True, text=True, timeout=120)
             if res.returncode != 0 or not final_path.is_file():
-                reencode_cmd = [
-                    ffmpeg_bin, "-y", "-f", "concat", "-safe", "0", "-i", str(list_file),
-                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(final_path),
-                ]
-                subprocess.run(reencode_cmd, capture_output=True, text=True, timeout=180, check=True)
+                _encode_mp4_with_videotoolbox_fallback(
+                    ffmpeg_bin,
+                    ["-f", "concat", "-safe", "0", "-i", str(list_file)],
+                    final_path,
+                    audio_args=["-c:a", "aac"],
+                    timeout=180,
+                )
 
             elapsed_sec = round(max(0.0, time.monotonic() - render_started), 2)
             meta = {
@@ -2551,12 +2811,13 @@ def reclaim_storage(targets: list[str]) -> dict[str, Any]:
 
     freed = 0
     if "thumbs" in requested and THUMBS_DIR.is_dir():
-        for f in THUMBS_DIR.glob("*.jpg"):
-            try:
-                freed += f.stat().st_size
-                f.unlink(missing_ok=True)
-            except OSError:
-                continue
+        for ext in ("jpg", "webp"):
+            for f in THUMBS_DIR.glob(f"*.{ext}"):
+                try:
+                    freed += f.stat().st_size
+                    f.unlink(missing_ok=True)
+                except OSError:
+                    continue
 
     if "uploads" in requested and UPLOADS_DIR.is_dir():
         referenced: set[Path] = set()
@@ -2578,6 +2839,10 @@ def reclaim_storage(targets: list[str]) -> dict[str, Any]:
             except OSError:
                 continue
 
+    try:
+        studio_db.optimize_db()
+    except Exception:
+        pass
     return {
         "bytes_freed": freed,
         "mb_freed": round(freed / (1024 * 1024), 2),
@@ -2623,7 +2888,7 @@ def get_app_versions() -> dict[str, Any]:
             ltx_ver = m.group(1)
 
     return {
-        "studio_version": "1.2.0",
+        "studio_version": "1.3.0",
         "studio_commit": studio_commit,
         "mlx_gen": mlx_gen_ver,
         "ltx_2_mlx": ltx_ver,
@@ -2808,26 +3073,14 @@ def export_world_flythrough_mp4(
                     pass
 
         ffmpeg_bin = _find_ffmpeg_bin()
-        cmd = [
+        encoder = _encode_mp4_with_videotoolbox_fallback(
             ffmpeg_bin,
-            "-y",
-            "-framerate",
-            str(max(12, min(60, int(fps)))),
-            "-i",
-            str(tmp_dir / "frame_%04d.jpg"),
-            "-vf",
-            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-            "-c:v",
-            "libx264",
-            "-pix_fmt",
-            "yuv420p",
-            "-crf",
-            "18",
-            "-movflags",
-            "+faststart",
-            str(out_mp4),
-        ]
-        subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=True)
+            ["-framerate", str(max(12, min(60, int(fps)))), "-i", str(tmp_dir / "frame_%04d.jpg")],
+            out_mp4,
+            vf="scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            extra_args=["-movflags", "+faststart"],
+            timeout=120,
+        )
         elapsed_sec = round(max(0.0, time.monotonic() - t0), 2)
         meta = {
             "id": item_id,

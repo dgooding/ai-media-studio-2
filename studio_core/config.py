@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import ctypes
 import fcntl
 import functools
 import json
 import os
 import platform
+import plistlib
+import re
 import shutil
 import socket
 import subprocess
+import unicodedata
 import uuid
 from pathlib import Path
 from typing import Any
@@ -21,6 +25,8 @@ MODELS_DIR = STUDIO_HOME / "models"
 OUTPUTS_DIR = STUDIO_HOME / "outputs"
 UPLOADS_DIR = OUTPUTS_DIR / "uploads"
 THUMBS_DIR = OUTPUTS_DIR / ".thumbs"
+TRASH_DIR = OUTPUTS_DIR / ".trash"
+METAL_CACHE_DIR = STUDIO_HOME / ".cache" / "metal"
 WEB_DIR = STUDIO_HOME / "web"
 
 CONFIG_PATH = STUDIO_HOME / "config.json"
@@ -68,6 +74,23 @@ def get_machine_info() -> dict[str, Any]:
     hw_model = _sysctl_str("hw.model")
     ram_gb = detect_system_memory_gb()
     cpu_cores = os.cpu_count() or 0
+    try:
+        perf_cores = int(_sysctl_str("hw.perflevel0.physicalcpu") or 0)
+    except ValueError:
+        perf_cores = 0
+    try:
+        eff_cores = int(_sysctl_str("hw.perflevel1.physicalcpu") or 0)
+    except ValueError:
+        eff_cores = 0
+    chip_low = chip.lower()
+    if "ultra" in chip_low:
+        gpu_tier = "Ultra"
+    elif "max" in chip_low:
+        gpu_tier = "Max"
+    elif "pro" in chip_low:
+        gpu_tier = "Pro"
+    else:
+        gpu_tier = "Base"
     arch = platform.machine()
     macos_version = platform.mac_ver()[0] or ""
 
@@ -82,9 +105,12 @@ def get_machine_info() -> dict[str, Any]:
 
     return {
         "chip": chip,
+        "gpu_tier": gpu_tier,
         "hw_model": hw_model,
         "ram_gb": ram_gb,
         "cpu_cores": cpu_cores,
+        "perf_cores": perf_cores,
+        "eff_cores": eff_cores,
         "arch": arch,
         "macos_version": macos_version,
         "summary": " · ".join(parts),
@@ -334,6 +360,54 @@ def check_hf_token() -> bool:
         return True
     try:
         return HF_TOKEN_FILE.exists() and bool(HF_TOKEN_FILE.read_text(encoding="utf-8").strip())
+    except Exception:
+        return False
+
+
+def sanitize_filename(name: str, fallback: str = "file") -> str:
+    """Normalize Unicode NFC and strip path separators and control characters."""
+    norm = unicodedata.normalize("NFC", str(name or ""))
+    base = Path(norm).name
+    cleaned = re.sub(r"[\x00-\x1f\x7f<>:\"/\\|?*]+", "_", base).strip(" ._")
+    return cleaned[:160] or fallback
+
+
+def apfs_clone_file(src: Path, dst: Path) -> bool:
+    """Instant zero-byte APFS copy-on-write clone via clonefile(2), falling back to copy2."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if platform.system() == "Darwin":
+        try:
+            libc = ctypes.CDLL("/usr/lib/libc.dylib", use_errno=True)
+            clonefile = libc.clonefile
+            clonefile.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
+            clonefile.restype = ctypes.c_int
+            if dst.exists():
+                dst.unlink()
+            rc = clonefile(os.fsencode(str(src)), os.fsencode(str(dst)), 0)
+            if rc == 0:
+                return True
+        except Exception:
+            pass
+    shutil.copy2(str(src), str(dst))
+    return False
+
+
+def write_spotlight_comment(path: Path, comment: str) -> bool:
+    """Write macOS Finder/Spotlight comment xattr so generated prompts are searchable via Cmd+Space."""
+    if platform.system() != "Darwin" or not path.is_file():
+        return False
+    clean = str(comment or "").strip()[:1000]
+    if not clean:
+        return False
+    try:
+        blob = plistlib.dumps(clean, fmt=plistlib.FMT_BINARY)
+        xattr_bin = shutil.which("xattr") or "/usr/bin/xattr"
+        res = subprocess.run(
+            [xattr_bin, "-wx", "com.apple.metadata:kMDItemFinderComment", blob.hex(), str(path)],
+            capture_output=True,
+            timeout=3,
+        )
+        return res.returncode == 0
     except Exception:
         return False
 

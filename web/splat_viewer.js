@@ -506,6 +506,18 @@
       };
       this._onKeyUp = (e) => this.keys.delete(e.key.toLowerCase());
       this._onResize = () => { this._needsResize = true; };
+      this._onHostPressure = (e) => {
+        const d = (e && e.detail) || {};
+        if (d.level === 'warning' || d.level === 'critical') {
+          this.motionMode = 'manual';
+          if (d.level === 'critical') {
+            this._pausedForPressure = true;
+          }
+        } else {
+          this._pausedForPressure = false;
+        }
+      };
+      window.addEventListener('studio:host-pressure', this._onHostPressure);
 
       if (typeof ResizeObserver !== 'undefined') {
         this._resizeObs = new ResizeObserver((entries) => {
@@ -782,7 +794,7 @@
           this.resize();
           this._needsResize = false;
         }
-        if (this._visible) {
+        if (this._visible && !this._pausedForPressure) {
           if (this.scene) {
             if (this.motionMode !== 'manual' && !this._reducedMotion && !this.dragging) {
               this.motionT += dt;
@@ -807,9 +819,46 @@
       this.rafId = requestAnimationFrame(tick);
     }
 
+    autoFitCamera() {
+      if (!this.scene || !this.scene.positions || !this.scene.count) return;
+      const p = this.scene.positions;
+      const n = this.scene.count;
+      let cx = 0, cy = 0, cz = 0;
+      const stride = Math.max(1, Math.floor(n / 4000));
+      let samples = 0;
+      for (let i = 0; i < n; i += stride) {
+        cx += p[i * 3]; cy += p[i * 3 + 1]; cz += p[i * 3 + 2];
+        samples++;
+      }
+      if (samples > 0) {
+        this.target = [cx / samples, cy / samples, cz / samples];
+        this.lastSortDir = [99, 99, 99];
+      }
+    }
+
     capturePngBlob() {
       this.renderOnce();
       return new Promise((resolve) => this.canvas.toBlob((blob) => resolve(blob), 'image/png'));
+    }
+
+    captureHighResPngBlob(scale = 2) {
+      const gl = this.gl;
+      const prevW = this.canvas.width;
+      const prevH = this.canvas.height;
+      const s = Math.max(1, Math.min(4, Number(scale) || 2));
+      this.canvas.width = Math.min(4096, Math.max(1, Math.round(prevW * s)));
+      this.canvas.height = Math.min(4096, Math.max(1, Math.round(prevH * s)));
+      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+      this.renderOnce();
+      return new Promise((resolve) => {
+        this.canvas.toBlob((blob) => {
+          this.canvas.width = prevW;
+          this.canvas.height = prevH;
+          gl.viewport(0, 0, prevW, prevH);
+          this.renderOnce();
+          resolve(blob);
+        }, 'image/png');
+      });
     }
 
     renderTrajectoryFrames(mode, numFrames = 72) {
@@ -896,6 +945,7 @@
       window.removeEventListener('keydown', this._onKeyDown);
       window.removeEventListener('keyup', this._onKeyUp);
       window.removeEventListener('resize', this._onResize);
+      if (this._onHostPressure) window.removeEventListener('studio:host-pressure', this._onHostPressure);
 
       const gl = this.gl;
       if (gl) {

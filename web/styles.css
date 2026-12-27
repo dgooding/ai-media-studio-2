@@ -2852,6 +2852,55 @@ html[data-ui-mode="studio"] #simple-shell {
   color: var(--signal);
 }
 
+/* v1.3.0: Command Palette (0px Apple Glass), Token Meter, Toast Undo */
+.cmd-card { max-width: 560px; }
+.cmd-head { padding: 10px; border-bottom: 1px solid var(--border); }
+.cmd-input { height: 38px; font-size: 14px; }
+.cmd-list { max-height: 320px; overflow-y: auto; display: flex; flex-direction: column; }
+.cmd-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.cmd-item:hover, .cmd-item.is-active { background: var(--signal-soft); color: var(--ink); }
+.cmd-item-sub { font-family: var(--mono); font-size: 11px; color: var(--ink-2); }
+.cmd-foot {
+  display: flex;
+  gap: 14px;
+  padding: 7px 14px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+}
+.token-meter {
+  margin-top: 5px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-3);
+  text-align: right;
+}
+.token-meter.is-warn, #img-token-meter.is-warn { color: var(--danger); }
+.toast-undo {
+  margin-left: 8px;
+  padding: 2px 7px;
+  border: 1px solid var(--signal);
+  border-radius: 0;
+  background: var(--signal-soft);
+  color: var(--signal);
+  font-family: var(--mono);
+  font-size: 11px;
+  cursor: pointer;
+}
+
 .smp-action-bar {
   display: flex;
   gap: 12px;

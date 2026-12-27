@@ -1682,6 +1682,101 @@ def get_model_entry(model_id_or_repo: str) -> dict[str, Any] | None:
     return None
 
 
+def _verify_safetensors_header(path: Path) -> str | None:
+    """Return error string if safetensors header length/JSON is invalid, else None."""
+    try:
+        fsize = path.stat().st_size
+        if fsize < 8:
+            return f"{path.name}: file too small ({fsize} bytes)"
+        with path.open("rb") as fh:
+            hdr_len = struct.unpack("<Q", fh.read(8))[0]
+            if hdr_len == 0 or hdr_len > min(64 * 1024 * 1024, fsize - 8):
+                return f"{path.name}: corrupt header length ({hdr_len})"
+            hdr_raw = fh.read(hdr_len)
+            parsed = json.loads(hdr_raw.decode("utf-8"))
+            if not isinstance(parsed, dict):
+                return f"{path.name}: header JSON is not an object"
+        return None
+    except Exception as exc:
+        return f"{path.name}: {exc}"
+
+
+def check_model_integrity(repo_id: str) -> dict[str, Any]:
+    """Verify cached weight files are non-empty and safetensors headers parse cleanly."""
+    entry = get_model_entry(repo_id)
+    local_raw = (entry or {}).get("local_path") or ""
+    if not local_raw:
+        return {"repo_id": repo_id, "ok": False, "files_checked": 0, "errors": ["Model is not cached locally."]}
+    local_path = Path(local_raw)
+    if not local_path.exists():
+        return {"repo_id": repo_id, "ok": False, "files_checked": 0, "errors": [f"Missing path: {local_path}"]}
+
+    files = [local_path] if local_path.is_file() else [p for p in local_path.rglob("*") if p.is_file()]
+    errors: list[str] = []
+    checked = 0
+    for f in files:
+        if f.suffix.lower() not in WEIGHT_EXTENSIONS:
+            continue
+        checked += 1
+        try:
+            if f.stat().st_size == 0:
+                errors.append(f"{f.name}: empty 0-byte weight file")
+                continue
+        except OSError as exc:
+            errors.append(f"{f.name}: {exc}")
+            continue
+        if f.suffix.lower() == ".safetensors":
+            err = _verify_safetensors_header(f)
+            if err:
+                errors.append(err)
+    return {
+        "repo_id": repo_id,
+        "ok": checked > 0 and len(errors) == 0,
+        "files_checked": checked,
+        "errors": errors,
+    }
+
+
+def list_incomplete_downloads() -> list[dict[str, Any]]:
+    """Scan local Hugging Face cache for stalled *.incomplete partial download blobs."""
+    if not HF_HUB_CACHE.is_dir():
+        return []
+    hits: list[dict[str, Any]] = []
+    for p in HF_HUB_CACHE.rglob("*.incomplete"):
+        try:
+            st = p.stat()
+            hits.append(
+                {
+                    "path": str(p),
+                    "name": p.name,
+                    "size_bytes": int(st.st_size),
+                    "size_mb": round(st.st_size / (1024 * 1024), 2),
+                }
+            )
+        except OSError:
+            continue
+    return hits
+
+
+def clean_incomplete_downloads() -> dict[str, Any]:
+    """Remove stalled *.incomplete download blobs inside HF_HUB_CACHE."""
+    hits = list_incomplete_downloads()
+    freed = 0
+    removed = 0
+    cache_root = HF_HUB_CACHE.resolve()
+    for item in hits:
+        p = Path(item["path"]).resolve()
+        if cache_root not in p.parents or not p.name.endswith(".incomplete"):
+            continue
+        try:
+            freed += p.stat().st_size
+            p.unlink(missing_ok=True)
+            removed += 1
+        except OSError:
+            continue
+    return {"removed": removed, "bytes_freed": freed, "mb_freed": round(freed / (1024 * 1024), 2)}
+
+
 def add_custom_model(
     repo_id: str,
     filename: str | None = None,
