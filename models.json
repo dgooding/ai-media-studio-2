@@ -964,5 +964,27 @@
     "description": "One-step causal streaming generative video restoration model (mlxgen upscale --model swiftvr, ungated).",
     "default_steps_draft": 1,
     "default_steps_hq": 1
+  },
+  {
+    "id": "apple/Sharp",
+    "repo_id": "apple/Sharp",
+    "name": "Apple SHARP 3D (Single Photo \u2192 3D Gaussian Splat)",
+    "engine": "ml-sharp",
+    "category": "world_3d",
+    "role": "checkpoint",
+    "family": "ml-sharp",
+    "supports_t2i": false,
+    "supports_i2i": false,
+    "supports_t2v": false,
+    "supports_i2v": false,
+    "supports_audio": false,
+    "supports_3d": true,
+    "gated": false,
+    "unfiltered": true,
+    "est_ram_gb": 6,
+    "filename": "sharp_2572gikvuh.pt",
+    "description": "Apple Research feedforward single-photo to metric 3D Gaussian Splatting (.ply) on Apple Silicon MPS.",
+    "default_steps_draft": 1,
+    "default_steps_hq": 1
   }
 ]

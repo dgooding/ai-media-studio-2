@@ -76,6 +76,25 @@ else
   echo "[4/4] ltx-2-mlx repo missing — skipping."
 fi
 
+# [5/5] apple/ml-sharp engine (3D Gaussian Splatting)
+if [ -d "$STUDIO_DIR/engines/ml-sharp/.git" ]; then
+  echo "[5/5] Updating apple/ml-sharp engine..."
+  (
+    cd "$STUDIO_DIR/engines/ml-sharp" \
+      && git fetch --depth 1 origin main \
+      && git reset --hard FETCH_HEAD
+  )
+  uv pip install --python "$STUDIO_DIR/engines/ml-sharp/.venv/bin/python" -e "$STUDIO_DIR/engines/ml-sharp" --no-deps >/dev/null || true
+elif [ -f "$STUDIO_DIR/engines/ml-sharp/pyproject.toml" ]; then
+  echo "[5/5] Updating apple/ml-sharp from tarball..."
+  TMP_SHARP="$(mktemp -d)"
+  curl -LsSf https://github.com/apple/ml-sharp/archive/refs/heads/main.tar.gz \
+    | tar -xz --strip-components=1 -C "$TMP_SHARP"
+  rsync -a --exclude='.venv' "$TMP_SHARP/" "$STUDIO_DIR/engines/ml-sharp/"
+  rm -rf "$TMP_SHARP"
+  uv pip install --python "$STUDIO_DIR/engines/ml-sharp/.venv/bin/python" -e "$STUDIO_DIR/engines/ml-sharp" --no-deps >/dev/null || true
+fi
+
 echo ""
 "$STUDIO_DIR/.venv-mlxgen/bin/python" -c "import importlib.metadata as m; print('mlx-gen:', m.version('mlx-gen'), '| mlx:', m.version('mlx'))" 2>/dev/null || true
 grep -m1 '^version' "$STUDIO_DIR/engines/ltx-2-mlx/pyproject.toml" 2>/dev/null | sed 's/^/ltx-2-mlx /' || true

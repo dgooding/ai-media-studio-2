@@ -14,7 +14,7 @@
     }
   };
 
-  const VALID_TABS = ['easy', 'image', 'video', 'scene', 'enhance', 'models', 'gallery'];
+  const VALID_TABS = ['easy', 'image', 'video', 'scene', 'world', 'enhance', 'models', 'gallery'];
   const VALID_EASY = ['image', 'video', 'i2v'];
 
   const SCENE_PRESET_DEFAULTS = {
@@ -142,6 +142,17 @@
     },
     scenePendingJobs: {},
     sceneUploadBeatIdx: null,
+
+    // 3D World state
+    w3dSourcePath: '',
+    w3dSourceUrl: '',
+    w3dSourceName: '',
+    w3dSourceMeta: '',
+    w3dSelectedId: null,
+    w3dMotion: 'manual',
+    w3dPoints: 550000,
+    w3dViewer: null,
+    w3dLoadedUrl: '',
 
     // Lightbox & Specs
     lbItems: [],
@@ -333,6 +344,7 @@
     else if (name === 'image') renderImageAll();
     else if (name === 'video') renderVideoAll();
     else if (name === 'scene') renderSceneAll();
+    else if (name === 'world') renderWorldAll();
     else if (name === 'enhance') renderEnhanceAll();
     else if (name === 'models') renderModelsView();
     else if (name === 'gallery') renderGalleryView();
@@ -392,6 +404,7 @@
       ['img-prog-wrap', 'img-prog-label', 'img-prog-pct', 'img-prog-fill', 'img-gen-btn', 'img-stop-btn'],
       ['vid-prog-wrap', 'vid-prog-label', 'vid-prog-pct', 'vid-prog-fill', 'vid-gen-btn', 'vid-stop-btn'],
       ['scn-prog-wrap', 'scn-prog-label', 'scn-prog-pct', 'scn-prog-fill', 'scn-render-btn', 'scn-stop-btn'],
+      ['w3d-prog-wrap', 'w3d-prog-label', 'w3d-prog-pct', 'w3d-prog-fill', 'w3d-gen-btn', 'w3d-stop-btn'],
       ['enh-prog-wrap', 'enh-prog-label', 'enh-prog-pct', 'enh-prog-fill', 'enh-run-btn', 'enh-stop-btn']
     ];
     sets.forEach(([wrapId, lblId, pctId, fillId, _runId, stopId]) => {
@@ -638,6 +651,7 @@
       renderEnhanceSeedvr2Row();
       if (state.tab === 'models') renderModelsView();
       if (state.tab === 'scene') renderSceneRail();
+      if (state.tab === 'world') renderWorldEngineRow();
     } catch (err) {
       addLog(`Failed to load models: ${err.message}`, 'error');
     }
@@ -665,6 +679,7 @@
       if (state.tab === 'image') renderImageStageAndStrip();
       if (state.tab === 'video') renderVideoStageAndStrip();
       if (state.tab === 'scene') renderSceneVideoView();
+      if (state.tab === 'world') renderWorldStripAndAutoLoad();
       if (state.tab === 'enhance') renderEnhanceStrip();
       if (state.tab === 'gallery') renderGalleryView();
     } catch (err) {
@@ -912,6 +927,7 @@
         acts.innerHTML = `
           <button class="btn btn-sm btn-primary" type="button" id="easy-act-animate">Animate This</button>
           <button class="btn btn-sm" type="button" id="easy-act-scene">Use in Scene</button>
+          <button class="btn btn-sm" type="button" id="easy-act-3d">Make 3D</button>
           <button class="btn btn-sm" type="button" id="easy-act-enhance">Enhance</button>
           <a class="btn btn-sm" href="${escapeHtml(item.output_url)}" download>Download</a>
           <button class="btn btn-sm" type="button" id="easy-act-expand">Expand</button>
@@ -919,6 +935,7 @@
         `;
         $('easy-act-animate')?.addEventListener('click', () => sendItemToEasyI2V(item));
         $('easy-act-scene')?.addEventListener('click', () => sendItemToSceneAnchor(item));
+        $('easy-act-3d')?.addEventListener('click', () => sendItemToWorld3D(item));
         $('easy-act-enhance')?.addEventListener('click', () => sendItemToEnhance(item));
       }
 
@@ -1147,6 +1164,7 @@
       acts.innerHTML = `
         ${item.draft_preview ? '<button class="btn btn-sm btn-primary" type="button" id="img-act-hq">Render HQ</button>' : ''}
         <button class="btn btn-sm" type="button" id="img-act-scene">Use in Scene</button>
+        <button class="btn btn-sm" type="button" id="img-act-3d">Make 3D</button>
         <button class="btn btn-sm" type="button" id="img-act-enh">Enhance</button>
         <button class="btn btn-sm" type="button" id="img-act-anim">Animate</button>
         <button class="btn btn-sm" type="button" id="img-act-inspect">Inspect</button>
@@ -1155,6 +1173,7 @@
       `;
       $('img-act-hq')?.addEventListener('click', () => promoteToHQ(item));
       $('img-act-scene')?.addEventListener('click', () => sendItemToSceneAnchor(item));
+      $('img-act-3d')?.addEventListener('click', () => sendItemToWorld3D(item));
       $('img-act-enh')?.addEventListener('click', () => sendItemToEnhance(item));
       $('img-act-anim')?.addEventListener('click', () => sendItemToVideoI2V(item));
       $('img-act-inspect')?.addEventListener('click', () => inspectItem(item, 'imgQa'));
@@ -1989,6 +2008,200 @@
     }
   }
 
+  /* ---------------- VIEW 3.8: 3D WORLD (APPLE SHARP 3DGS) ---------------- */
+  function ensureWorldViewer() {
+    if (state.w3dViewer) return state.w3dViewer;
+    if (!window.SplatViewer) return null;
+    try {
+      state.w3dViewer = new window.SplatViewer($('w3d-canvas'), {
+        maxPoints: state.w3dPoints,
+        onStats: ({ rendered, total, fps }) => {
+          const rStr = rendered >= 1000000 ? `${(rendered / 1000000).toFixed(2)}M` : `${Math.round(rendered / 1000)}k`;
+          const tStr = total >= 1000000 ? `${(total / 1000000).toFixed(2)}M` : `${Math.round(total / 1000)}k`;
+          $('w3d-stage-badge').textContent = `3D SPLAT · ${rStr}/${tStr}${fps ? ` · ${fps} FPS` : ''}`;
+        }
+      });
+      state.w3dViewer.setMotionMode(state.w3dMotion);
+      state.w3dViewer.setFov(parseFloat($('w3d-fov').value) || 55);
+    } catch (err) {
+      $('w3d-empty').textContent = `WebGL2 error: ${err.message}`;
+      return null;
+    }
+    return state.w3dViewer;
+  }
+
+  function renderWorldEngineRow() {
+    const m = state.models.find((x) => x.id === 'apple/Sharp' || x.engine === 'ml-sharp');
+    const cached = !!(m && m.downloaded);
+    $('w3d-dl-row').classList.toggle('hidden', cached);
+    $('w3d-engine-tag').textContent = cached ? 'APPLE SHARP · READY' : 'NOT CACHED';
+    $('w3d-engine-tag').className = 'tag ' + (cached ? 'ok' : 'signal');
+  }
+
+  function renderWorldSourceCard() {
+    const has = !!state.w3dSourcePath;
+    $('w3d-drop').classList.toggle('hidden', has);
+    $('w3d-card').classList.toggle('hidden', !has);
+    if (has) {
+      $('w3d-src-img').src = state.w3dSourceUrl || thumbUrl('/outputs/' + state.w3dSourcePath.split('/outputs/').pop(), 200);
+      $('w3d-src-name').textContent = state.w3dSourceName || 'photo.png';
+      $('w3d-src-meta').textContent = state.w3dSourceMeta || 'Ready for 3D';
+    }
+  }
+
+  function setWorldActionButtons(enabled, plyUrl = '') {
+    $('w3d-to-video-btn').disabled = !enabled;
+    $('w3d-to-scene-btn').disabled = !enabled;
+    $('w3d-export-mp4-btn').disabled = !enabled;
+    const dl = $('w3d-dl-ply-link');
+    if (plyUrl) {
+      dl.href = plyUrl;
+      dl.classList.remove('hidden');
+    } else {
+      dl.classList.add('hidden');
+    }
+  }
+
+  async function loadWorldItem(item) {
+    if (!item || !item.output_url) return;
+    state.w3dSelectedId = item.id;
+    const viewer = ensureWorldViewer();
+    if (!viewer) return;
+    $('w3d-empty').classList.remove('hidden');
+    $('w3d-empty').textContent = 'Loading 3D Gaussian Splat…';
+    $('w3d-stage-meta').textContent = `${item.prompt || '3D Environment'} · ${fmtTime(item.render_time_sec)}`;
+    setWorldActionButtons(false, item.output_url);
+    try {
+      await viewer.loadUrl(item.output_url, state.w3dPoints);
+      state.w3dLoadedUrl = item.output_url;
+      $('w3d-empty').classList.add('hidden');
+      setWorldActionButtons(true, item.output_url);
+    } catch (err) {
+      $('w3d-empty').textContent = `Failed to load 3D splat: ${err.message}`;
+      toast(`3D load failed: ${err.message}`, 'danger');
+    }
+  }
+
+  function renderWorldStripAndAutoLoad() {
+    const items = state.history.filter((h) => h.media_type === 'world_3d');
+    if (!items.some((x) => x.id === state.w3dSelectedId)) {
+      state.w3dSelectedId = items[0]?.id || null;
+    }
+    const strip = $('w3d-strip');
+    if (!items.length) {
+      strip.innerHTML = '<div class="mono dim" style="font-size:11px; padding:0 8px;">No 3D worlds created yet.</div>';
+    } else {
+      strip.innerHTML = items.slice(0, 20).map((item) => {
+        const active = item.id === state.w3dSelectedId ? 'active' : '';
+        const src = item.source_url ? thumbUrl(item.source_url, 240) : '';
+        const pts = item.gaussian_count ? `${(item.gaussian_count / 1000000).toFixed(1)}M` : '3DGS';
+        return `
+          <button class="thumb-card ${active}" type="button" data-w3d-pick="${escapeHtml(item.id)}">
+            <div class="thumb-art">
+              ${src ? `<img src="${escapeHtml(src)}" loading="lazy" alt="" />` : ''}
+              <span class="thumb-kind">3D</span>
+            </div>
+            <div class="thumb-info">
+              <div class="thumb-title">${escapeHtml(item.prompt || '3D World')}</div>
+              <div class="thumb-meta">${pts} · ${fmtTime(item.render_time_sec)}</div>
+            </div>
+          </button>
+        `;
+      }).join('');
+      strip.querySelectorAll('[data-w3d-pick]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const picked = items.find((x) => x.id === b.dataset.w3dPick);
+          if (picked) { loadWorldItem(picked); renderWorldStripAndAutoLoad(); }
+        });
+      });
+    }
+
+    const activeItem = items.find((x) => x.id === state.w3dSelectedId);
+    if (activeItem && state.w3dLoadedUrl !== activeItem.output_url) {
+      loadWorldItem(activeItem);
+    } else if (!activeItem && !state.w3dLoadedUrl) {
+      $('w3d-empty').classList.remove('hidden');
+      setWorldActionButtons(false, '');
+    }
+  }
+
+  function renderWorldAll() {
+    renderWorldEngineRow();
+    renderWorldSourceCard();
+    ensureWorldViewer();
+    renderWorldStripAndAutoLoad();
+  }
+
+  function sendItemToWorld3D(item) {
+    if (!item) return;
+    state.w3dSourcePath = item.output_path || '';
+    state.w3dSourceUrl = item.output_url || '';
+    state.w3dSourceName = (item.output_path || 'photo.png').split('/').pop();
+    state.w3dSourceMeta = `${item.width || '--'}×${item.height || '--'}`;
+    switchTab('world');
+    toast('Loaded photo in 3D tab. Click Create 3D Environment.', 'ok');
+  }
+
+  async function runWorldGenerate() {
+    if (!state.w3dSourcePath) {
+      toast('Choose a photo first.', 'danger');
+      return;
+    }
+    try {
+      const res = await api('/api/world/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ input_image: state.w3dSourcePath, device: 'mps' })
+      });
+      handleJobSubmission(res, `Creating 3D environment (${state.w3dSourceName})…`, () => {
+        const newest = state.history.find((h) => h.media_type === 'world_3d');
+        if (newest) {
+          state.w3dLoadedUrl = '';
+          state.w3dSelectedId = newest.id;
+          loadWorldItem(newest);
+          renderWorldStripAndAutoLoad();
+        }
+      });
+    } catch (err) {
+      toast(`3D generation failed: ${err.message}`, 'danger');
+    }
+  }
+
+  async function captureWorldViewToUpload() {
+    if (!state.w3dViewer || !state.w3dLoadedUrl) throw new Error('Load a 3D environment first.');
+    const blob = await state.w3dViewer.capturePngBlob();
+    if (!blob) throw new Error('Failed to capture canvas view.');
+    const file = new File([blob], 'world_view.png', { type: 'image/png' });
+    return uploadFile(file);
+  }
+
+  async function exportWorldFlythrough() {
+    if (!state.w3dViewer || !state.w3dLoadedUrl) return;
+    const btn = $('w3d-export-mp4-btn');
+    btn.disabled = true;
+    const mode = state.w3dMotion === 'manual' ? 'sway' : state.w3dMotion;
+    toast(`Capturing 72-frame 3D ${mode} fly-through…`);
+    try {
+      const frames = state.w3dViewer.renderTrajectoryFrames(mode, 72);
+      const res = await api('/api/world/export-video', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          frames,
+          fps: 24,
+          prompt: `3D ${mode} fly-through (${state.w3dSourceName || 'environment'})`,
+          source_world_id: state.w3dSelectedId
+        })
+      });
+      await refreshHistory();
+      toast(`Exported 3D fly-through MP4 to Gallery (${fmtTime(res.render_time_sec)}).`, 'ok');
+    } catch (err) {
+      toast(`Export failed: ${err.message}`, 'danger');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   /* ---------------- VIEW 4: ENHANCE ---------------- */
   function renderEnhanceSeedvr2Row() {
     const svr = state.models.find((m) => /seedvr2/i.test(m.id || '') || m.category === 'upscaler');
@@ -2273,6 +2486,7 @@
               state.modelConfirmDelRepo = null;
               if (state.tab === 'models') renderModelsView();
       if (state.tab === 'scene') renderSceneRail();
+      if (state.tab === 'world') renderWorldEngineRow();
             }
           }, 3500);
           return;
@@ -2363,23 +2577,27 @@
 
     grid.innerHTML = list.map((g) => {
       const isVid = g.media_type === 'video';
+      const is3D = g.media_type === 'world_3d';
       const isDel = state.galConfirmDelId === g.id;
-      const qual = g.mode === 'enhance' ? 'ENH' : (g.draft_preview ? 'DRAFT' : 'HQ');
+      const qual = is3D ? '3DGS' : (g.mode === 'enhance' ? 'ENH' : (g.draft_preview ? 'DRAFT' : 'HQ'));
+      const thumbSrc = is3D ? (g.source_url ? thumbUrl(g.source_url, 420) : '') : thumbUrl(g.output_url, 420);
+      const ptsStr = is3D && g.gaussian_count ? `${(g.gaussian_count / 1000000).toFixed(1)}M pts` : `${g.width || '--'}×${g.height || '--'}`;
       return `
         <div class="g-card">
           <div class="g-thumb" data-gal-open="${escapeHtml(g.id)}">
-            <img src="${escapeHtml(thumbUrl(g.output_url, 420))}" loading="lazy" alt="" />
-            <span class="tag strong g-thumb-tag">${isVid ? 'VID' : 'IMG'} · ${qual}</span>
+            ${thumbSrc ? `<img src="${escapeHtml(thumbSrc)}" loading="lazy" alt="" />` : ''}
+            <span class="tag strong g-thumb-tag">${is3D ? '3D' : (isVid ? 'VID' : 'IMG')} · ${qual}</span>
           </div>
           <div class="g-body">
             <div class="g-prompt">${escapeHtml(g.prompt || 'Untitled')}</div>
-            <div class="g-meta">${g.width || '--'}×${g.height || '--'} · ${escapeHtml(shortModelName(g.model))} · ${fmtTime(g.render_time_sec)}</div>
+            <div class="g-meta">${ptsStr} · ${escapeHtml(shortModelName(g.model))} · ${fmtTime(g.render_time_sec)}</div>
             <div class="g-actions">
-              <button class="btn btn-sm" type="button" data-gal-open="${escapeHtml(g.id)}">Expand</button>
+              ${is3D ? `<button class="btn btn-sm btn-primary" type="button" data-gal-3d-open="${escapeHtml(g.id)}">Open 3D</button>` : `<button class="btn btn-sm" type="button" data-gal-open="${escapeHtml(g.id)}">Expand</button>`}
               <button class="btn btn-sm" type="button" data-gal-specs="${escapeHtml(g.id)}">Specs</button>
-              ${!isVid ? `<button class="btn btn-sm" type="button" data-gal-enh="${escapeHtml(g.id)}">Enhance</button>` : ''}
-              ${!isVid ? `<button class="btn btn-sm" type="button" data-gal-anim="${escapeHtml(g.id)}">Animate</button>` : ''}
-              ${!isVid ? `<button class="btn btn-sm" type="button" data-gal-scene="${escapeHtml(g.id)}">Scene</button>` : ''}
+              ${!isVid && !is3D ? `<button class="btn btn-sm" type="button" data-gal-enh="${escapeHtml(g.id)}">Enhance</button>` : ''}
+              ${!isVid && !is3D ? `<button class="btn btn-sm" type="button" data-gal-anim="${escapeHtml(g.id)}">Animate</button>` : ''}
+              ${!isVid && !is3D ? `<button class="btn btn-sm" type="button" data-gal-scene="${escapeHtml(g.id)}">Scene</button>` : ''}
+              ${!isVid && !is3D ? `<button class="btn btn-sm" type="button" data-gal-3d-make="${escapeHtml(g.id)}">3D</button>` : ''}
               <button class="btn btn-sm ${isDel ? 'btn-danger-solid' : 'btn-danger'}" type="button" data-gal-del="${escapeHtml(g.id)}">${isDel ? 'Confirm?' : 'Delete'}</button>
             </div>
           </div>
@@ -2387,7 +2605,21 @@
       `;
     }).join('');
 
-    grid.querySelectorAll('[data-gal-open]').forEach((el) => el.addEventListener('click', () => openLightbox(list, el.dataset.galOpen)));
+    grid.querySelectorAll('[data-gal-open]').forEach((el) => el.addEventListener('click', () => {
+      const item = list.find((x) => x.id === el.dataset.galOpen);
+      if (item && item.media_type === 'world_3d') {
+        state.w3dSelectedId = item.id; state.w3dLoadedUrl = ''; switchTab('world');
+      } else {
+        openLightbox(list.filter((x) => x.media_type !== 'world_3d'), el.dataset.galOpen);
+      }
+    }));
+    grid.querySelectorAll('[data-gal-3d-open]').forEach((el) => el.addEventListener('click', () => {
+      state.w3dSelectedId = el.dataset.gal3dOpen; state.w3dLoadedUrl = ''; switchTab('world');
+    }));
+    grid.querySelectorAll('[data-gal-3d-make]').forEach((el) => el.addEventListener('click', () => {
+      const item = list.find((x) => x.id === el.dataset.gal3dMake);
+      if (item) sendItemToWorld3D(item);
+    }));
     grid.querySelectorAll('[data-gal-specs]').forEach((el) => el.addEventListener('click', () => {
       const item = list.find((x) => x.id === el.dataset.galSpecs);
       if (item) openSpecsModal(item);
@@ -2832,6 +3064,55 @@
     $('scn-render-btn').addEventListener('click', runSceneRenderVideo);
     $('scn-stop-btn').addEventListener('click', () => killActiveJob(false));
 
+    // 3D World events
+    wireDropzone($('w3d-drop'), $('w3d-input'), (d) => {
+      state.w3dSourcePath = d.path; state.w3dSourceUrl = d.url; state.w3dSourceName = d.filename;
+      state.w3dSourceMeta = `${d.width}×${d.height} · ${d.file_size_mb} MB`;
+      renderWorldSourceCard();
+    });
+    $('w3d-replace-btn').addEventListener('click', () => $('w3d-input').click());
+    $('w3d-clear-btn').addEventListener('click', () => {
+      state.w3dSourcePath = ''; state.w3dSourceUrl = ''; state.w3dSourceName = ''; state.w3dSourceMeta = '';
+      renderWorldSourceCard();
+    });
+    $('w3d-dl-btn').addEventListener('click', () => triggerDownloadModel('apple/Sharp'));
+    document.querySelectorAll('#w3d-motion-seg button').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('#w3d-motion-seg button').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        state.w3dMotion = b.dataset.w3dMotion;
+        if (state.w3dViewer) state.w3dViewer.setMotionMode(state.w3dMotion);
+      });
+    });
+    document.querySelectorAll('#w3d-detail-seg button').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('#w3d-detail-seg button').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        state.w3dPoints = Number(b.dataset.w3dPts) || 0;
+        if (state.w3dViewer) state.w3dViewer.setPointBudget(state.w3dPoints);
+      });
+    });
+    $('w3d-fov').addEventListener('input', (e) => {
+      $('w3d-fov-val').textContent = `${e.target.value}°`;
+      if (state.w3dViewer) state.w3dViewer.setFov(Number(e.target.value));
+    });
+    $('w3d-reset-cam-btn').addEventListener('click', () => { if (state.w3dViewer) state.w3dViewer.resetCamera(); });
+    $('w3d-gen-btn').addEventListener('click', runWorldGenerate);
+    $('w3d-stop-btn').addEventListener('click', () => killActiveJob(false));
+    $('w3d-to-video-btn').addEventListener('click', async () => {
+      try {
+        const up = await captureWorldViewToUpload();
+        sendItemToVideoI2V({ output_path: up.path, output_url: up.url, width: up.width, height: up.height });
+      } catch (err) { toast(`Capture failed: ${err.message}`, 'danger'); }
+    });
+    $('w3d-to-scene-btn').addEventListener('click', async () => {
+      try {
+        const up = await captureWorldViewToUpload();
+        sendItemToSceneAnchor({ output_path: up.path, output_url: up.url, prompt: state.w3dSourceName });
+      } catch (err) { toast(`Capture failed: ${err.message}`, 'danger'); }
+    });
+    $('w3d-export-mp4-btn').addEventListener('click', exportWorldFlythrough);
+
     // Enhance view events
     wireDropzone($('enh-dropzone'), $('enh-file-input'), (d) => {
       state.enhSourcePath = d.path;
@@ -3134,11 +3415,15 @@
       if (!imgEntry) return;
       const file = imgEntry.getAsFile();
       if (!file) return;
-      if (!['easy', 'enhance', 'image', 'video', 'scene'].includes(state.tab)) return;
+      if (!['easy', 'enhance', 'image', 'video', 'scene', 'world'].includes(state.tab)) return;
       try {
         const d = await uploadFile(file);
         if (!d) return;
-        if (state.tab === 'scene') {
+        if (state.tab === 'world') {
+          state.w3dSourcePath = d.path; state.w3dSourceUrl = d.url; state.w3dSourceName = d.filename;
+          state.w3dSourceMeta = `${d.width}×${d.height} · ${d.file_size_mb} MB`;
+          renderWorldSourceCard();
+        } else if (state.tab === 'scene') {
           state.scene.anchorPath = d.path; state.scene.anchorUrl = d.url; state.scene.anchorName = d.filename;
           saveSceneState(); renderSceneRail();
         } else if (state.tab === 'easy') {

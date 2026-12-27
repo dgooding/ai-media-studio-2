@@ -62,5 +62,25 @@ else
   echo "[3/3] ltx-2-mlx runtime already ready."
 fi
 
+if [ ! -f "$STUDIO_DIR/engines/ml-sharp/pyproject.toml" ]; then
+  echo "[4/4] Fetching apple/ml-sharp (Single-Photo 3D Gaussian Splatting)..."
+  mkdir -p "$STUDIO_DIR/engines/ml-sharp"
+  if command -v git >/dev/null 2>&1; then
+    git clone --depth 1 https://github.com/apple/ml-sharp.git "$STUDIO_DIR/engines/ml-sharp"
+  else
+    curl -LsSf https://github.com/apple/ml-sharp/archive/refs/heads/main.tar.gz \
+      | tar -xz --strip-components=1 -C "$STUDIO_DIR/engines/ml-sharp"
+  fi
+fi
+if [ ! -x "$STUDIO_DIR/engines/ml-sharp/.venv/bin/python" ]; then
+  echo "[4/4] Creating isolated ml-sharp venv (.venv, Python 3.12, zero CUDA)..."
+  uv venv --python 3.12 "$STUDIO_DIR/engines/ml-sharp/.venv"
+  uv pip install --python "$STUDIO_DIR/engines/ml-sharp/.venv/bin/python" \
+    click imageio imageio-ffmpeg matplotlib numpy pillow pillow-heif plyfile scipy timm torch torchvision huggingface-hub
+  uv pip install --python "$STUDIO_DIR/engines/ml-sharp/.venv/bin/python" -e "$STUDIO_DIR/engines/ml-sharp" --no-deps
+else
+  echo "[4/4] ml-sharp runtime already ready."
+fi
+
 echo ""
 echo "Setup complete! Download any model inside the app's Easy or Models tab."

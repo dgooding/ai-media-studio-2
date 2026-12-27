@@ -26,6 +26,8 @@ from .config import (
     MLXGEN_BIN,
     MLXGEN_PYTHON,
     OUTPUTS_DIR,
+    SHARP_PYTHON,
+    SHARP_SCRIPT,
     STUDIO_HOME,
     STUDIO_PYTHON,
     THUMBS_DIR,
@@ -2183,3 +2185,208 @@ def start_app_update_job() -> str:
         )
 
     return JOB_MANAGER.start_job("update", "Update App & MLX Engines", _run, allow_queue=False)
+
+
+def _resolve_sharp_checkpoint() -> Path | None:
+    """Locate cached apple/Sharp .pt checkpoint offline."""
+    from .catalog import _hf_cache_dir_for_repo
+    from .config import MODELS_DIR
+
+    snaps_dir = _hf_cache_dir_for_repo("apple/Sharp") / "snapshots"
+    if snaps_dir.is_dir():
+        for snap in sorted((p for p in snaps_dir.iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime, reverse=True):
+            pts = sorted(snap.glob("sharp_*.pt")) or sorted(snap.glob("*.pt"))
+            if pts:
+                return pts[0]
+    for cand_dir in (MODELS_DIR / "Sharp", MODELS_DIR / "apple--Sharp"):
+        if cand_dir.is_dir():
+            pts = sorted(cand_dir.glob("sharp_*.pt")) or sorted(cand_dir.glob("*.pt"))
+            if pts:
+                return pts[0]
+    return None
+
+
+def _parse_ply_vertex_count(ply_path: Path) -> int:
+    try:
+        with ply_path.open("rb") as fh:
+            head = fh.read(4096).decode("ascii", errors="ignore")
+        m = re.search(r"^element\s+vertex\s+(\d+)", head, re.M)
+        return int(m.group(1)) if m else 0
+    except Exception:
+        return 0
+
+
+def start_world_3d_job(input_image: str, device: str = "mps") -> str:
+    """Run Apple SHARP 3D Gaussian Splatting offline on a single input photo."""
+    if not SHARP_PYTHON.is_file():
+        raise RuntimeError("ml-sharp runtime is not installed yet. Run System -> Update App & Engines or setup.sh.")
+    if not SHARP_SCRIPT.is_file():
+        raise RuntimeError(f"Missing SHARP runner script: {SHARP_SCRIPT}")
+    ckpt = _resolve_sharp_checkpoint()
+    if ckpt is None:
+        raise RuntimeError("Apple SHARP 3D model is not downloaded yet (~2.8 GB). Click Download in the 3D or Models tab.")
+
+    src_path = Path(input_image).expanduser().resolve()
+    if not src_path.is_file():
+        raise ValueError(f"Input image not found: {src_path}")
+
+    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    item_id = uuid.uuid4().hex[:10]
+    out_ply = OUTPUTS_DIR / f"world_{item_id}.ply"
+    source_url = None
+    outputs_root = OUTPUTS_DIR.resolve()
+    if outputs_root in src_path.parents:
+        source_url = f"/outputs/{src_path.relative_to(outputs_root).as_posix()}"
+
+    cmd = [
+        str(SHARP_PYTHON),
+        str(SHARP_SCRIPT),
+        "-i",
+        str(src_path),
+        "-o",
+        str(out_ply),
+        "-c",
+        str(ckpt),
+        "--device",
+        device if device in ("mps", "cpu", "default") else "mps",
+    ]
+
+    def _run(job_id: str) -> None:
+        render_started = time.monotonic()
+
+        def _after() -> dict[str, Any]:
+            if not out_ply.is_file():
+                raise RuntimeError(f"Expected 3D splat not created: {out_ply}")
+            gauss_count = _parse_ply_vertex_count(out_ply)
+            width, height = 0, 0
+            try:
+                from PIL import Image
+
+                with Image.open(src_path) as im:
+                    width, height = im.size
+            except Exception:
+                pass
+            elapsed_sec = round(max(0.0, time.monotonic() - render_started), 2)
+            meta = {
+                "id": item_id,
+                "media_type": "world_3d",
+                "mode": "3dgs",
+                "engine": "ml-sharp",
+                "prompt": f"3D Environment from {src_path.name}",
+                "model": "apple/Sharp",
+                "draft_preview": False,
+                "width": width,
+                "height": height,
+                "gaussian_count": gauss_count,
+                "source_image": str(src_path),
+                "source_url": source_url,
+                "output_path": str(out_ply),
+                "output_url": f"/outputs/{out_ply.name}",
+                "ply_url": f"/outputs/{out_ply.name}",
+                "render_time_sec": elapsed_sec,
+                "render_time_min": round(elapsed_sec / 60.0, 2),
+                "machine": get_machine_info(),
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+            save_history_item(meta)
+            return meta
+
+        JOB_MANAGER._run_subprocess(
+            job_id,
+            cmd,
+            allow_network=False,
+            post_hook=_after,
+            emit_done=True,
+            progress_range=(8, 99),
+        )
+
+    return JOB_MANAGER.start_job("world_3d", f"3D World ({src_path.name})", _run)
+
+
+def export_world_flythrough_mp4(
+    frames_data_urls: list[str],
+    *,
+    fps: int = 24,
+    prompt: str = "",
+    source_world_id: str | None = None,
+) -> dict[str, Any]:
+    """Encode captured WebGL2 3D camera trajectory frames into an H.264 MP4 offline."""
+    import base64
+
+    if len(frames_data_urls) < 6:
+        raise ValueError("Need at least 6 frames to export a fly-through video.")
+    if len(frames_data_urls) > 180:
+        raise ValueError("Frame count exceeds 180-frame limit.")
+
+    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    item_id = uuid.uuid4().hex[:10]
+    tmp_dir = OUTPUTS_DIR / f".tmp_3dfly_{item_id}"
+    out_mp4 = OUTPUTS_DIR / f"vid_3d_{item_id}.mp4"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    t0 = time.monotonic()
+    width, height = 0, 0
+    try:
+        for i, data_url in enumerate(frames_data_urls):
+            if "," not in data_url:
+                continue
+            _, b64 = data_url.split(",", 1)
+            raw = base64.b64decode(b64)
+            fp = tmp_dir / f"frame_{i:04d}.jpg"
+            fp.write_bytes(raw)
+            if i == 0:
+                try:
+                    from PIL import Image
+
+                    with Image.open(fp) as im:
+                        width, height = im.size
+                except Exception:
+                    pass
+
+        ffmpeg_bin = _find_ffmpeg_bin()
+        cmd = [
+            ffmpeg_bin,
+            "-y",
+            "-framerate",
+            str(max(12, min(60, int(fps)))),
+            "-i",
+            str(tmp_dir / "frame_%04d.jpg"),
+            "-vf",
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-crf",
+            "18",
+            "-movflags",
+            "+faststart",
+            str(out_mp4),
+        ]
+        subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=True)
+        elapsed_sec = round(max(0.0, time.monotonic() - t0), 2)
+        meta = {
+            "id": item_id,
+            "media_type": "video",
+            "mode": "3d_flythrough",
+            "engine": "ml-sharp",
+            "prompt": (prompt or "3D Gaussian Splat Fly-Through").strip(),
+            "model": "apple/Sharp",
+            "sync_audio": False,
+            "draft_preview": False,
+            "width": width,
+            "height": height,
+            "frames": len(frames_data_urls),
+            "fps": int(fps),
+            "seed": 0,
+            "parent_id": source_world_id,
+            "output_path": str(out_mp4),
+            "output_url": f"/outputs/{out_mp4.name}",
+            "render_time_sec": elapsed_sec,
+            "render_time_min": round(elapsed_sec / 60.0, 2),
+            "machine": get_machine_info(),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        save_history_item(meta)
+        return meta
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)

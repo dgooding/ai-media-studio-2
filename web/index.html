@@ -33,6 +33,10 @@
         <svg class="ico" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="4" height="11"/><rect x="6" y="2.5" width="4" height="11"/><rect x="10.5" y="2.5" width="4" height="11"/></svg>
         Scene
       </button>
+      <button class="nav-tab" data-tab="world">
+        <svg class="ico" viewBox="0 0 16 16"><path d="M8 1.5l6 3.5v6L8 14.5 2 11V5l6-3.5z"/><path d="M8 8v6.5M8 8l6-3M8 8L2 5"/></svg>
+        3D
+      </button>
       <button class="nav-tab" data-tab="enhance">
         <svg class="ico" viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10"/><path d="M8 1v14M1 8h14" stroke-opacity="0.45"/></svg>
         Enhance
@@ -814,6 +818,124 @@
       </div>
     </section>
 
+    <!-- ==================== VIEW 3.8: 3D WORLD (SHARP 3DGS) ==================== -->
+    <section class="view-pane" id="pane-world">
+      <div class="studio-split">
+        <aside class="rail">
+          <div class="rail-head">
+            <span class="rail-title">3D World</span>
+            <span class="mono dim" style="font-size:10px;">SHARP 3DGS</span>
+          </div>
+
+          <div class="rail-body">
+            <div class="scn-section">
+              <div class="field-label">
+                <span class="scn-step">01 · PHOTO TO 3D</span>
+                <span class="tag ok" id="w3d-engine-tag">APPLE SHARP</span>
+              </div>
+              <div class="muted" style="font-size:11px; line-height:1.4;">
+                Turn any single photo into an interactive 3D Gaussian Splat environment you can orbit, fly through, and export as video.
+              </div>
+
+              <input type="file" id="w3d-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
+              <div class="dropzone" id="w3d-drop" tabindex="0" role="button">
+                <div>Drop a photo here or click to choose</div>
+                <div class="dropzone-sub">PNG / JPG / WEBP · or paste with ⌘V</div>
+              </div>
+              <div class="source-card hidden" id="w3d-card">
+                <div class="source-thumb"><img id="w3d-src-img" alt="3D source photo" /></div>
+                <div class="source-meta">
+                  <div class="source-name" id="w3d-src-name">photo.png</div>
+                  <div class="source-sub" id="w3d-src-meta">Ready for 3D</div>
+                  <div class="source-actions">
+                    <button class="btn btn-sm" type="button" id="w3d-replace-btn">Replace</button>
+                    <button class="btn btn-sm btn-ghost" type="button" id="w3d-clear-btn">Clear</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="notice-row hidden" id="w3d-dl-row">
+                <span>Apple SHARP 3D not cached (~2.8 GB)</span>
+                <button class="btn btn-sm btn-primary" id="w3d-dl-btn" type="button">Download</button>
+              </div>
+            </div>
+
+            <div class="scn-section">
+              <div class="field-label"><span class="scn-step">02 · CAMERA MOTION</span></div>
+              <div class="seg seg-full seg-sm" id="w3d-motion-seg">
+                <button class="active" data-w3d-motion="manual" type="button">Manual</button>
+                <button data-w3d-motion="sway" type="button">Sway</button>
+                <button data-w3d-motion="orbit" type="button">Orbit</button>
+                <button data-w3d-motion="dolly" type="button">Dolly</button>
+              </div>
+
+              <div>
+                <div class="field-label"><span class="k">Render Detail</span></div>
+                <div class="seg seg-full seg-sm" id="w3d-detail-seg">
+                  <button data-w3d-pts="250000" type="button">Fast 250k</button>
+                  <button class="active" data-w3d-pts="550000" type="button">High 550k</button>
+                  <button data-w3d-pts="0" type="button">All Splats</button>
+                </div>
+              </div>
+
+              <div class="slider-row">
+                <div class="slider-head"><span>Lens FOV</span><span id="w3d-fov-val">55°</span></div>
+                <input type="range" class="flat-range" id="w3d-fov" min="35" max="80" step="1" value="55" />
+              </div>
+
+              <button class="btn btn-sm btn-full" id="w3d-reset-cam-btn" type="button">Reset Camera</button>
+            </div>
+          </div>
+
+          <div class="rail-footer">
+            <div class="hidden" id="w3d-prog-wrap">
+              <div class="prog-meta">
+                <span id="w3d-prog-label" class="truncate">Building 3D splat…</span>
+                <span id="w3d-prog-pct">0%</span>
+              </div>
+              <div class="prog-track" style="margin-top:5px;"><div class="prog-fill" id="w3d-prog-fill"></div></div>
+            </div>
+            <div class="flex-row">
+              <button class="btn btn-lg btn-primary" style="flex:1;" id="w3d-gen-btn" type="button">Create 3D Environment</button>
+              <button class="btn btn-lg btn-danger hidden" id="w3d-stop-btn" type="button">Stop</button>
+            </div>
+          </div>
+        </aside>
+
+        <main class="stage-col">
+          <div class="stage-bar">
+            <div class="stage-bar-group">
+              <span class="tag strong" id="w3d-stage-badge">3D VIEWPORT</span>
+              <span class="mono muted truncate" style="font-size:12px;" id="w3d-stage-meta">Ready</span>
+            </div>
+            <div class="stage-bar-group">
+              <button class="btn btn-sm" type="button" id="w3d-to-video-btn" disabled>Use View in Video</button>
+              <button class="btn btn-sm" type="button" id="w3d-to-scene-btn" disabled>Use View in Scene</button>
+              <button class="btn btn-sm btn-primary" type="button" id="w3d-export-mp4-btn" disabled>Export MP4</button>
+              <a class="btn btn-sm hidden" id="w3d-dl-ply-link" href="#" download>Download .PLY</a>
+            </div>
+          </div>
+
+          <div class="w3d-stage">
+            <div class="w3d-canvas-wrap" id="w3d-canvas-wrap">
+              <canvas id="w3d-canvas" class="w3d-canvas"></canvas>
+              <div class="w3d-empty" id="w3d-empty">
+                Drop a photo on the left and click Create 3D Environment.
+              </div>
+              <div class="w3d-hud" id="w3d-hud">Drag: Orbit · Shift+Drag: Pan · Scroll: Zoom · WASD: Fly · Double-Click: Reset</div>
+            </div>
+          </div>
+
+          <div class="filmstrip">
+            <span class="filmstrip-label">3D</span>
+            <button class="btn btn-icon btn-sm" data-scroll-strip="w3d-strip" data-dir="-1" aria-label="Scroll left">&lt;</button>
+            <div class="filmstrip-track" id="w3d-strip"></div>
+            <button class="btn btn-icon btn-sm" data-scroll-strip="w3d-strip" data-dir="1" aria-label="Scroll right">&gt;</button>
+          </div>
+        </main>
+      </div>
+    </section>
+
     <!-- ==================== VIEW 4: ENHANCE ==================== -->
     <section class="view-pane" id="pane-enhance">
       <div class="studio-split">
@@ -1014,6 +1136,7 @@
               <option value="lora">LoRAs</option>
               <option value="text_encoder">Text Encoders</option>
               <option value="upscaler">Upscalers (SeedVR2)</option>
+              <option value="world_3d">3D Worlds (SHARP)</option>
             </select>
           </div>
           <div class="toolbar-right">
@@ -1259,6 +1382,7 @@
 
 </div>
 
+<script src="/splat_viewer.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

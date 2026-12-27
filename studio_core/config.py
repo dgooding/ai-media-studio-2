@@ -30,6 +30,8 @@ MLXGEN_BIN = STUDIO_HOME / ".venv-mlxgen" / "bin" / "mlxgen"
 MFLUX_GENERATE_BIN = STUDIO_HOME / ".venv-mlxgen" / "bin" / "mflux-generate"
 MLXGEN_PYTHON = STUDIO_HOME / ".venv-mlxgen" / "bin" / "python"
 LTX_BIN = STUDIO_HOME / "engines" / "ltx-2-mlx" / ".venv" / "bin" / "ltx-2-mlx"
+SHARP_PYTHON = STUDIO_HOME / "engines" / "ml-sharp" / ".venv" / "bin" / "python"
+SHARP_SCRIPT = STUDIO_HOME / "studio_core" / "sharp_predict.py"
 OMLX_BIN = Path(shutil.which("omlx") or (Path.home() / ".local" / "bin" / "omlx"))
 
 HF_HUB_CACHE = Path.home() / ".cache" / "huggingface" / "hub"

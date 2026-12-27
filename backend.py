@@ -67,6 +67,7 @@ from studio_core.presets import get_presets_grouped
 from studio_core.runner import (
     JOB_MANAGER,
     delete_history_item,
+    export_world_flythrough_mp4,
     get_app_versions,
     load_history,
     start_app_update_job,
@@ -76,6 +77,7 @@ from studio_core.runner import (
     start_promote_hq_job,
     start_scene_cuts_job,
     start_video_job,
+    start_world_3d_job,
 )
 
 OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -322,6 +324,18 @@ class SceneRenderReq(BaseModel):
     seed: int = -1
 
 
+class WorldGenReq(BaseModel):
+    input_image: str
+    device: str = "mps"
+
+
+class WorldFlythroughReq(BaseModel):
+    frames: list[str]
+    fps: int = Field(default=24, ge=12, le=60)
+    prompt: str = ""
+    source_world_id: str | None = None
+
+
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 
 
@@ -404,6 +418,11 @@ def serve_js() -> FileResponse:
 @app.get("/theme.js")
 def serve_theme_js() -> FileResponse:
     return FileResponse(WEB_DIR / "theme.js", media_type="application/javascript", headers=_NO_CACHE_HEADERS)
+
+
+@app.get("/splat_viewer.js")
+def serve_splat_viewer_js() -> FileResponse:
+    return FileResponse(WEB_DIR / "splat_viewer.js", media_type="application/javascript", headers=_NO_CACHE_HEADERS)
 
 
 @app.get("/api/thumb/{rel_path:path}")
@@ -664,6 +683,33 @@ def api_scene_plan(req: ScenePlanReq) -> dict[str, Any]:
 def api_scene_angles_from_photo(req: SceneAnglesReq) -> dict[str, Any]:
     resolved = _resolve_studio_media_path(req.image_path)
     return plan_angles_from_photo_local(resolved, req.extra_hint)
+
+
+@app.post("/api/world/generate")
+def api_world_generate(req: WorldGenReq) -> dict[str, Any]:
+    try:
+        resolved = _resolve_studio_media_path(req.input_image)
+        job_id = start_world_3d_job(input_image=str(resolved), device=req.device)
+        return _job_start_response(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/world/export-video")
+def api_world_export_video(req: WorldFlythroughReq) -> dict[str, Any]:
+    try:
+        return export_world_flythrough_mp4(
+            req.frames,
+            fps=req.fps,
+            prompt=req.prompt,
+            source_world_id=req.source_world_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Fly-through export failed: {exc}") from exc
 
 
 @app.post("/api/scene/beat-image")
