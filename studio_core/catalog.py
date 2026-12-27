@@ -15,6 +15,7 @@ from .config import (
     HF_HUB_CACHE,
     MODELS_DIR,
     MODELS_JSON_PATH,
+    atomic_write_json,
     check_hf_token,
     detect_system_memory_gb,
 )
@@ -1074,9 +1075,8 @@ def load_catalog() -> list[dict[str, Any]]:
 
 
 def save_catalog(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Persist models.json cleanly."""
-    MODELS_JSON_PATH.parent.mkdir(parents=True, exist_ok=True)
-    MODELS_JSON_PATH.write_text(json.dumps(items, indent=2) + "\n", encoding="utf-8")
+    """Persist models.json atomically with locking."""
+    atomic_write_json(MODELS_JSON_PATH, items)
     return items
 
 

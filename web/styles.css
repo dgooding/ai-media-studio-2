@@ -2711,6 +2711,20 @@ html[data-ui-mode="studio"] #simple-shell {
   margin-top: 6px;
   word-break: break-word;
 }
+/* Wave 3: RAM safety warning */
+.smp-ram-warn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border: 1px solid var(--danger);
+  background: var(--danger-soft);
+  margin-bottom: 16px;
+}
+.smp-ram-warn-copy strong { display: block; font-size: 15px; }
+.smp-ram-warn-copy span { display: block; font-size: 13px; color: var(--ink-2); }
 
 .smp-action-bar {
   display: flex;

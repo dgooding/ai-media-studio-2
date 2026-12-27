@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import hashlib
 import json
 import os
@@ -61,6 +62,7 @@ from studio_core.config import (
     load_custom_presets,
     save_config,
     save_hf_token,
+    validate_user_dir,
 )
 from studio_core.omlx import (
     diagnose_photo_local,
@@ -82,7 +84,9 @@ from studio_core.runner import (
     delete_history_item,
     export_world_flythrough_mp4,
     get_app_versions,
+    get_storage_summary,
     load_history,
+    reclaim_storage,
     start_app_update_job,
     start_download_job,
     start_engine_install_job,
@@ -99,7 +103,16 @@ OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 THUMBS_DIR.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="AI Media Studio", version="1.1.0")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    yield
+    try:
+        JOB_MANAGER.kill_active_job(clear_queue=True)
+    except Exception:
+        pass
+
+
+app = FastAPI(title="AI Media Studio", version="1.2.0", lifespan=lifespan)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "::1"])
 
 
@@ -182,6 +195,12 @@ class ConfigUpdate(BaseModel):
     mlx_low_ram: bool | None = None
     mlx_cache_limit_gb: int | None = None
     commercial_only: bool | None = None
+    outputs_dir: str | None = None
+    hf_home: str | None = None
+
+
+class ReclaimStorageReq(BaseModel):
+    targets: list[str]
 
 
 class RevealOutputReq(BaseModel):
@@ -625,7 +644,32 @@ def api_update_config(req: ConfigUpdate) -> dict[str, Any]:
         cfg["mlx_cache_limit_gb"] = max(1, min(32, int(req.mlx_cache_limit_gb)))
     if req.commercial_only is not None:
         cfg["commercial_only"] = bool(req.commercial_only)
+    if req.outputs_dir is not None:
+        try:
+            cfg["outputs_dir"] = validate_user_dir(req.outputs_dir)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if req.hf_home is not None:
+        try:
+            cfg["hf_home"] = validate_user_dir(req.hf_home)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"config": save_config(cfg)}
+
+
+@app.get("/api/storage/summary")
+def api_storage_summary() -> dict[str, Any]:
+    return get_storage_summary()
+
+
+@app.post("/api/storage/reclaim")
+def api_storage_reclaim(req: ReclaimStorageReq) -> dict[str, Any]:
+    try:
+        return reclaim_storage(req.targets)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.post("/api/omlx/offload")
@@ -970,41 +1014,13 @@ def api_enhance_photo(req: EnhancePhotoReq) -> dict[str, Any]:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@app.post("/api/upload")
-async def api_upload(file: UploadFile = File(...)) -> dict[str, Any]:
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    suffix = Path(file.filename or "keyframe.png").suffix.lower()
-    if suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
-        suffix = ".png"
-    dest = UPLOADS_DIR / f"upload_{uuid.uuid4().hex[:10]}{suffix}"
-    written = 0
-    with dest.open("wb") as out:
-        while chunk := await file.read(1024 * 1024):
-            written += len(chunk)
-            if written > MAX_UPLOAD_BYTES:
-                out.close()
-                dest.unlink(missing_ok=True)
-                raise HTTPException(status_code=413, detail="Upload exceeds 25 MB limit")
-            out.write(chunk)
-    try:
-        size_bytes = dest.stat().st_size
-    except FileNotFoundError:
-        size_bytes = written
-    size_mb = round(size_bytes / (1024 * 1024), 2)
-    width = 0
-    height = 0
-    try:
-        with Image.open(dest) as im:
-            width, height = ImageOps.exif_transpose(im).size
-        if width <= 0 or height <= 0:
-            raise ValueError("Invalid image dimensions")
-    except Exception as exc:
-        dest.unlink(missing_ok=True)
-        raise HTTPException(
-            status_code=400,
-            detail="Uploaded file is not a valid image (PNG, JPEG, or WebP).",
-        ) from exc
-    # Uploads are scratch space for keyframes; keep the newest 50 only.
+def _validate_and_prune_upload(dest: Path) -> tuple[int, int, int]:
+    """Blocking image validation & upload pruning run inside a threadpool."""
+    size_bytes = dest.stat().st_size
+    with Image.open(dest) as im:
+        width, height = ImageOps.exif_transpose(im).size
+    if width <= 0 or height <= 0:
+        raise ValueError("Invalid image dimensions")
     candidates: list[tuple[float, Path]] = []
     for f in UPLOADS_DIR.glob("upload_*"):
         try:
@@ -1013,6 +1029,44 @@ async def api_upload(file: UploadFile = File(...)) -> dict[str, Any]:
             continue
     for _, stale in sorted(candidates, key=lambda pair: pair[0])[:-50]:
         stale.unlink(missing_ok=True)
+    return size_bytes, width, height
+
+
+def _write_upload_chunk(dest: Path, chunk: bytes, mode: str) -> None:
+    with dest.open(mode) as out:
+        out.write(chunk)
+
+
+@app.post("/api/upload")
+async def api_upload(file: UploadFile = File(...)) -> dict[str, Any]:
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    suffix = Path(file.filename or "keyframe.png").suffix.lower()
+    if suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
+        suffix = ".png"
+    dest = UPLOADS_DIR / f"upload_{uuid.uuid4().hex[:10]}{suffix}"
+    written = 0
+    first = True
+    try:
+        while chunk := await file.read(1024 * 1024):
+            written += len(chunk)
+            if written > MAX_UPLOAD_BYTES:
+                dest.unlink(missing_ok=True)
+                raise HTTPException(status_code=413, detail="Upload exceeds 25 MB limit")
+            await asyncio.to_thread(_write_upload_chunk, dest, chunk, "wb" if first else "ab")
+            first = False
+        if first:
+            dest.unlink(missing_ok=True)
+            raise HTTPException(status_code=400, detail="Empty upload.")
+        size_bytes, width, height = await asyncio.to_thread(_validate_and_prune_upload, dest)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=400,
+            detail="Uploaded file is not a valid image (PNG, JPEG, or WebP).",
+        ) from exc
+    size_mb = round(size_bytes / (1024 * 1024), 2)
     return {
         "path": str(dest),
         "url": f"/outputs/uploads/{dest.name}",

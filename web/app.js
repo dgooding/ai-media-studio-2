@@ -183,6 +183,7 @@
     smpPicLook: 'natural realistic photograph, crisp clear detail, authentic lighting',
     smpPicResult: null,
     smpOnboardDismissed: false,
+    smpRamWarnDismissed: false,
     runtimes: null,
     disk: null,
     activeDownload: null,
@@ -768,6 +769,16 @@
       const fill = $('topbar-ram-fill');
       fill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
       fill.classList.toggle('high', pct >= 85);
+
+      const ramWarn = $('smp-ram-warn');
+      if (ramWarn) {
+        const avail = d.memory?.available_gb ?? 99;
+        const lowRam = (total > 0 && total <= 24) || avail < 8;
+        ramWarn.classList.toggle('hidden', state.smpRamWarnDismissed || !lowRam);
+        if (lowRam) {
+          $('smp-ram-warn-text').textContent = `${avail.toFixed(1)} GB free of ${total.toFixed(0)} GB unified memory. Free LLM RAM before large video or 3D renders.`;
+        }
+      }
 
       $('sys-machine-short').textContent = total ? `${total.toFixed(0)}GB ${state.machine.chip ? state.machine.chip.replace('Apple ', '') : ''}` : 'LOCAL';
       $('sys-llm-model').textContent = d.omlx?.model_id || (state.omlxOnline ? 'Online' : 'Built-in templates (oMLX optional)');
@@ -2586,7 +2597,9 @@
     const mode = state.w3dMotion === 'manual' ? 'sway' : state.w3dMotion;
     toast(`Capturing 72-frame 3D ${mode} fly-through…`);
     try {
-      const frames = state.w3dViewer.renderTrajectoryFrames(mode, 72);
+      const frames = await (state.w3dViewer.renderTrajectoryFramesAsync
+        ? state.w3dViewer.renderTrajectoryFramesAsync(mode, 72)
+        : state.w3dViewer.renderTrajectoryFrames(mode, 72));
       const res = await api('/api/world/export-video', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -3635,7 +3648,9 @@
     const mode = state.smp3dMotion === 'manual' ? 'sway' : state.smp3dMotion;
     toast('Saving a short 3D video clip…');
     try {
-      const frames = state.smp3dViewer.renderTrajectoryFrames(mode, 72);
+      const frames = await (state.smp3dViewer.renderTrajectoryFramesAsync
+        ? state.smp3dViewer.renderTrajectoryFramesAsync(mode, 72)
+        : state.smp3dViewer.renderTrajectoryFrames(mode, 72));
       const res = await api('/api/world/export-video', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -3748,6 +3763,22 @@
     }
   }
 
+  async function refreshStorageSummary() {
+    const el = $('sys-storage-summary');
+    if (!el) return;
+    try {
+      const s = await api('/api/storage/summary');
+      const free = s.disk?.free_gb != null ? `${Number(s.disk.free_gb).toFixed(1)} GB free` : '';
+      el.textContent = `Outputs ${s.outputs_human} · Cache ${s.thumbs_human} · Models ${s.hf_cache_human}${free ? ' · ' + free : ''}`;
+      if ($('sys-outputs-dir') && document.activeElement !== $('sys-outputs-dir')) {
+        $('sys-outputs-dir').value = state.config.outputs_dir || '';
+      }
+      if ($('sys-hf-home') && document.activeElement !== $('sys-hf-home')) {
+        $('sys-hf-home').value = state.config.hf_home || '';
+      }
+    } catch {}
+  }
+
   function bindSimpleEvents() {
     const returnToEasy = () => {
       applyUiMode('simple');
@@ -3772,6 +3803,17 @@
     $('smp-onboard-dismiss')?.addEventListener('click', () => {
       state.smpOnboardDismissed = true;
       $('smp-onboarding-card')?.classList.add('hidden');
+    });
+    $('smp-ram-warn-dismiss')?.addEventListener('click', () => {
+      state.smpRamWarnDismissed = true;
+      $('smp-ram-warn')?.classList.add('hidden');
+    });
+    $('smp-free-ram-btn')?.addEventListener('click', async () => {
+      try {
+        await api('/api/omlx/offload', { method: 'POST' });
+        await refreshStatus();
+        toast('Requested RAM free from local LLM.', 'ok');
+      } catch (err) { toast(`Free RAM failed: ${err.message}`, 'danger'); }
     });
     $('smp-theme-btn').addEventListener('click', () => applyTheme(state.theme === 'dark' ? 'light' : 'dark'));
     $('smp-gallery-btn').addEventListener('click', () => openSimpleView('creations'));
@@ -4147,6 +4189,35 @@
       $('sys-popover').classList.add('hidden');
       $('logs-drawer').classList.remove('hidden');
       renderLogs();
+    });
+    $('sys-reclaim-btn')?.addEventListener('click', async () => {
+      try {
+        const res = await api('/api/storage/reclaim', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ targets: ['thumbs', 'uploads'] })
+        });
+        toast(`Reclaimed ${res.mb_freed} MB of temp cache.`, 'ok');
+        await refreshStorageSummary();
+      } catch (err) { toast(`Reclaim failed: ${err.message}`, 'danger'); }
+    });
+    $('sys-save-paths-btn')?.addEventListener('click', async () => {
+      const outputs_dir = $('sys-outputs-dir')?.value.trim() || '';
+      const hf_home = $('sys-hf-home')?.value.trim() || '';
+      try {
+        await api('/api/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ outputs_dir, hf_home })
+        });
+        await refreshStatus();
+        toast('Storage paths saved. Restart app to apply new directories.', 'ok', 4000);
+      } catch (err) { toast(`Invalid path: ${err.message}`, 'danger'); }
+    });
+    $('sys-toggle-btn')?.addEventListener('click', () => {
+      setTimeout(() => {
+        if (!$('sys-popover').classList.contains('hidden')) refreshStorageSummary();
+      }, 0);
     });
     $('sys-install-all-btn')?.addEventListener('click', () => {
       $('sys-popover').classList.add('hidden');

@@ -130,8 +130,22 @@
           <button class="btn btn-sm btn-primary btn-full hidden" id="sys-install-all-btn" type="button">Install All Engines</button>
         </div>
 
+        <div class="sys-row" id="sys-storage-box" style="flex-direction:column; align-items:stretch; gap:6px; padding-top:6px; border-top:1px solid var(--border);">
+          <div class="sys-row-title">Storage &amp; Cache</div>
+          <div class="sys-row-sub" id="sys-storage-summary">Loading disk usage…</div>
+          <button class="btn btn-sm btn-full" id="sys-reclaim-btn" type="button">Reclaim Temp Cache</button>
+          <details class="sys-paths-details">
+            <summary class="sys-row-sub" style="cursor:pointer;">Custom Storage Paths (restart)</summary>
+            <div style="display:flex; flex-direction:column; gap:5px; margin-top:6px;">
+              <input type="text" class="input mono" id="sys-outputs-dir" placeholder="Outputs folder (blank = default)" style="font-size:11px; height:28px;" />
+              <input type="text" class="input mono" id="sys-hf-home" placeholder="HF cache / HF_HOME (blank = default)" style="font-size:11px; height:28px;" />
+              <button class="btn btn-sm btn-full" id="sys-save-paths-btn" type="button">Save Storage Paths</button>
+            </div>
+          </details>
+        </div>
+
         <div style="display:flex; flex-direction:column; gap:6px; padding-top:6px; border-top:1px solid var(--border);">
-          <div class="sys-row-sub" id="sys-app-versions" style="text-align:center;">v1.1.0</div>
+          <div class="sys-row-sub" id="sys-app-versions" style="text-align:center;">v1.2.0</div>
           <a class="btn btn-sm btn-signal btn-full hidden" id="sys-release-link" href="#" target="_blank" rel="noopener">Download Update</a>
           <button class="btn btn-sm btn-easy-return btn-full" id="sys-easy-mode-btn" type="button">&larr; Switch to Easy Mode</button>
           <button class="btn btn-sm btn-full" id="sys-check-release-btn" type="button">Check for App Release Update</button>
@@ -1303,6 +1317,17 @@
         <div class="smp-hero">
           <h1 class="smp-h1">What would you like to do?</h1>
           <p class="smp-sub">Everything stays private on your Mac. Pick one option below to start.</p>
+        </div>
+
+        <div class="smp-ram-warn hidden" id="smp-ram-warn" role="alert">
+          <div class="smp-ram-warn-copy">
+            <strong id="smp-ram-warn-title">Low Unified Memory Available</strong>
+            <span id="smp-ram-warn-text">Close heavy apps or free local LLM memory for smoother renders.</span>
+          </div>
+          <div class="smp-btn-row">
+            <button class="btn btn-primary smp-btn-md" id="smp-free-ram-btn" type="button">Free RAM Now</button>
+            <button class="btn btn-ghost smp-btn-md" id="smp-ram-warn-dismiss" type="button">Dismiss</button>
+          </div>
         </div>
 
         <div class="smp-onboarding-card hidden" id="smp-onboarding-card" role="region" aria-label="First-time setup">

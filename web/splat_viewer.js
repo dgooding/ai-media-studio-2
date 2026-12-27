@@ -428,10 +428,21 @@
       this.sortedCovB = null;
       this.sortKeys = null;
       this.sortOrder = null;
+      this.sortDists = null;
       this.buckets = new Uint32Array(65536);
       this.bucketOff = new Uint32Array(65536);
       this.lastSortDir = [99, 99, 99];
       this.lastSortPos = [99, 99, 99];
+
+      this._visible = true;
+      this._needsResize = true;
+      this._resizeObs = null;
+      this._motionMq = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+      this._reducedMotion = !!(this._motionMq && this._motionMq.matches);
+      this._onMotionChange = (e) => { this._reducedMotion = !!e.matches; };
+      if (this._motionMq && this._motionMq.addEventListener) {
+        this._motionMq.addEventListener('change', this._onMotionChange);
+      }
 
       this.keys = new Set();
       this.dragging = false;
@@ -487,12 +498,25 @@
       this._onDbl = () => this.resetCamera();
       this._onCtx = (e) => e.preventDefault();
       this._onKeyDown = (e) => {
-        const tag = (e.target && e.target.tagName) || '';
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        const target = e.target;
+        const tag = (target && target.tagName) || '';
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (target && target.isContentEditable)) return;
+        if (document.querySelector('.modal-backdrop:not(.hidden)')) return;
         this.keys.add(e.key.toLowerCase());
       };
       this._onKeyUp = (e) => this.keys.delete(e.key.toLowerCase());
-      this._onResize = () => this.resize();
+      this._onResize = () => { this._needsResize = true; };
+
+      if (typeof ResizeObserver !== 'undefined') {
+        this._resizeObs = new ResizeObserver((entries) => {
+          for (const entry of entries) {
+            const cr = entry.contentRect;
+            this._visible = cr.width > 0 && cr.height > 0;
+          }
+          this._needsResize = true;
+        });
+        this._resizeObs.observe(this.canvas.parentElement || this.canvas);
+      }
 
       this.canvas.addEventListener('pointerdown', this._onDown);
       this.canvas.addEventListener('pointermove', this._onMove);
@@ -535,6 +559,7 @@
       this.sortedCovB = new Float32Array(n * 3);
       this.sortKeys = new Uint16Array(n);
       this.sortOrder = new Uint32Array(n);
+      this.sortDists = new Float32Array(n);
 
       gl.bindVertexArray(this.vao);
       const setupInst = (buf, loc, size, data) => {
@@ -586,6 +611,8 @@
         yaw = overridePose.yaw;
         pitch = overridePose.pitch;
         radius = overridePose.radius;
+      } else if (this._reducedMotion) {
+        // Respect prefers-reduced-motion by pausing automatic camera sway/orbit.
       } else if (this.motionMode === 'sway') {
         yaw += Math.sin(this.motionT * 0.9) * 0.16;
         pitch += Math.sin(this.motionT * 0.45) * 0.05;
@@ -627,7 +654,9 @@
       const { count, positions, colors, covA, covB } = this.scene;
       const ex = eye[0], ey = eye[1], ez = eye[2];
       let minD = Infinity, maxD = -Infinity;
-      const dists = new Float32Array(count);
+      const dists = (this.sortDists && this.sortDists.length === count)
+        ? this.sortDists
+        : (this.sortDists = new Float32Array(count));
       for (let i = 0; i < count; i++) {
         const px = positions[i * 3 + 0] - ex;
         const py = positions[i * 3 + 1] - ey;
@@ -749,11 +778,13 @@
         const dt = Math.min(0.05, (now - prev) / 1000);
         prev = now;
 
-        const rect = this.canvas.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) {
+        if (this._needsResize) {
           this.resize();
+          this._needsResize = false;
+        }
+        if (this._visible) {
           if (this.scene) {
-            if (this.motionMode !== 'manual' && !this.dragging) {
+            if (this.motionMode !== 'manual' && !this._reducedMotion && !this.dragging) {
               this.motionT += dt;
             }
             this._stepKeys(dt);
@@ -808,9 +839,53 @@
       return frames;
     }
 
+    async renderTrajectoryFramesAsync(mode, numFrames = 72) {
+      if (!this.scene) throw new Error('Load a 3D scene first.');
+      const frames = [];
+      const activeMode = mode && mode !== 'manual' ? mode : 'sway';
+      for (let i = 0; i < numFrames; i++) {
+        const u = i / numFrames;
+        const theta = u * Math.PI * 2;
+        const pose = { yaw: this.yaw, pitch: this.pitch, radius: this.radius };
+        if (activeMode === 'orbit') {
+          pose.yaw += Math.sin(theta) * 0.34;
+          pose.pitch += (Math.cos(theta) - 1) * 0.04;
+        } else if (activeMode === 'dolly') {
+          pose.radius = Math.max(0.5, this.baseRadius * (1.02 - 0.24 * (0.5 - 0.5 * Math.cos(theta))));
+          pose.yaw += Math.sin(theta) * 0.06;
+        } else {
+          pose.yaw += Math.sin(theta) * 0.16;
+          pose.pitch += Math.sin(theta * 2) * 0.03;
+        }
+        this.lastSortDir = [99, 99, 99];
+        this.renderOnce(pose);
+        const dataUrl = await new Promise((resolve, reject) => {
+          this.canvas.toBlob((blob) => {
+            if (!blob) { reject(new Error('Frame capture failed')); return; }
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result));
+            reader.onerror = () => reject(new Error('Frame read failed'));
+            reader.readAsDataURL(blob);
+          }, 'image/jpeg', 0.88);
+        });
+        frames.push(dataUrl);
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      }
+      this.lastSortDir = [99, 99, 99];
+      this.renderOnce();
+      return frames;
+    }
+
     destroy() {
       this.disposed = true;
       if (this.rafId) cancelAnimationFrame(this.rafId);
+      if (this._resizeObs) {
+        this._resizeObs.disconnect();
+        this._resizeObs = null;
+      }
+      if (this._motionMq && this._motionMq.removeEventListener) {
+        this._motionMq.removeEventListener('change', this._onMotionChange);
+      }
       this.canvas.removeEventListener('pointerdown', this._onDown);
       this.canvas.removeEventListener('pointermove', this._onMove);
       this.canvas.removeEventListener('pointerup', this._onUp);
@@ -821,6 +896,26 @@
       window.removeEventListener('keydown', this._onKeyDown);
       window.removeEventListener('keyup', this._onKeyUp);
       window.removeEventListener('resize', this._onResize);
+
+      const gl = this.gl;
+      if (gl) {
+        if (this.cornerBuf) gl.deleteBuffer(this.cornerBuf);
+        if (this.posBuf) gl.deleteBuffer(this.posBuf);
+        if (this.colBuf) gl.deleteBuffer(this.colBuf);
+        if (this.covABuf) gl.deleteBuffer(this.covABuf);
+        if (this.covBBuf) gl.deleteBuffer(this.covBBuf);
+        if (this.vao) gl.deleteVertexArray(this.vao);
+        if (this.prog) gl.deleteProgram(this.prog);
+      }
+      this.sortedPos = null;
+      this.sortedCol = null;
+      this.sortedCovA = null;
+      this.sortedCovB = null;
+      this.sortKeys = null;
+      this.sortOrder = null;
+      this.sortDists = null;
+      this.scene = null;
+      this.parsed = null;
     }
   }
 

@@ -91,6 +91,82 @@ def get_machine_info() -> dict[str, Any]:
     }
 
 
+_FORBIDDEN_DIR_PREFIXES = (
+    "/System",
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/etc",
+    "/private/etc",
+    "/Library/System",
+)
+
+
+def validate_user_dir(raw: str) -> str:
+    """Validate an optional user-configured directory (empty string resets to default)."""
+    val = (raw or "").strip()
+    if not val:
+        return ""
+    p = Path(val).expanduser()
+    if not p.is_absolute():
+        raise ValueError("Directory path must be absolute (e.g. /Volumes/SSD/AI-Outputs).")
+    resolved = str(p.resolve(strict=False))
+    for prefix in _FORBIDDEN_DIR_PREFIXES:
+        if resolved == prefix or resolved.startswith(prefix + "/"):
+            raise ValueError(f"System directory '{prefix}' is not allowed.")
+    return resolved
+
+
+def _read_raw_config_paths() -> dict[str, str]:
+    try:
+        if CONFIG_PATH.exists():
+            data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {
+                    "outputs_dir": str(data.get("outputs_dir") or "").strip(),
+                    "hf_home": str(data.get("hf_home") or "").strip(),
+                }
+    except Exception:
+        pass
+    return {"outputs_dir": "", "hf_home": ""}
+
+
+_CFG_PATH_OVERRIDES = _read_raw_config_paths()
+_ENV_OUTPUTS = os.environ.get("AI_MEDIA_STUDIO_OUTPUTS", "").strip() or _CFG_PATH_OVERRIDES["outputs_dir"]
+if _ENV_OUTPUTS:
+    try:
+        _validated_out = validate_user_dir(_ENV_OUTPUTS)
+        if _validated_out:
+            OUTPUTS_DIR = Path(_validated_out)
+            UPLOADS_DIR = OUTPUTS_DIR / "uploads"
+            THUMBS_DIR = OUTPUTS_DIR / ".thumbs"
+            HISTORY_PATH = OUTPUTS_DIR / "history.json"
+    except ValueError:
+        pass
+
+_ENV_HF_HOME = os.environ.get("HF_HOME", "").strip() or _CFG_PATH_OVERRIDES["hf_home"]
+if _ENV_HF_HOME:
+    try:
+        _validated_hf = validate_user_dir(_ENV_HF_HOME)
+        if _validated_hf:
+            HF_HUB_CACHE = Path(_validated_hf) / "hub"
+            HF_TOKEN_FILE = Path(_validated_hf) / "token"
+    except ValueError:
+        pass
+
+
+def get_effective_hf_home() -> Path | None:
+    """Return configured external HF_HOME path if valid, else None."""
+    raw = os.environ.get("HF_HOME", "").strip() or str(load_config().get("hf_home") or "").strip()
+    if not raw:
+        return None
+    try:
+        validated = validate_user_dir(raw)
+        return Path(validated) if validated else None
+    except ValueError:
+        return None
+
+
 def default_config() -> dict[str, Any]:
     """Return optimal defaults tuned for 64GB Apple Silicon alongside a small oMLX LLM."""
     total_gb = detect_system_memory_gb()
@@ -111,6 +187,8 @@ def default_config() -> dict[str, Any]:
         "mlx_low_ram": True,
         "mlx_cache_limit_gb": 4 if total_gb <= 64 else 8,
         "commercial_only": False,
+        "outputs_dir": "",
+        "hf_home": "",
         "host": "127.0.0.1",
         "port": 7860,
     }

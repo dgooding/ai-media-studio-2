@@ -35,9 +35,11 @@ from .config import (
     STUDIO_HOME,
     STUDIO_PYTHON,
     THUMBS_DIR,
+    UPLOADS_DIR,
     atomic_write_json,
     find_ffmpeg_bin,
     get_disk_space_info,
+    get_effective_hf_home,
     get_machine_info,
     get_memory_telemetry,
     get_runtimes_status,
@@ -733,6 +735,7 @@ class JobManager:
     """Tracks the active render/download subprocess plus a thread-safe FIFO render queue."""
 
     MAX_QUEUE = 20
+    MAX_COMPLETED_JOBS = 100
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -793,6 +796,7 @@ class JobManager:
                         job["result"] = payload["result"]
                     if "error" in payload:
                         job["error"] = payload["error"]
+                    self._prune_completed_jobs_locked()
 
             subs = list(self._subscribers.get(job_id, []))
 
@@ -801,6 +805,22 @@ class JobManager:
                 loop.call_soon_threadsafe(q.put_nowait, event)
             except Exception:
                 pass
+
+    def _prune_completed_jobs_locked(self) -> None:
+        """Retain active/queued jobs plus at most MAX_COMPLETED_JOBS terminal records."""
+        completed = [
+            (jid, j)
+            for jid, j in self._jobs.items()
+            if j.get("status") in ("done", "error", "killed") and jid != self._active_job_id
+        ]
+        if len(completed) <= self.MAX_COMPLETED_JOBS:
+            return
+        completed.sort(key=lambda pair: float(pair[1].get("finished_at") or pair[1].get("started_at") or 0.0))
+        to_remove = completed[: len(completed) - self.MAX_COMPLETED_JOBS]
+        for jid, _ in to_remove:
+            self._jobs.pop(jid, None)
+            if not self._subscribers.get(jid):
+                self._subscribers.pop(jid, None)
 
     def subscribe(self, job_id: str) -> asyncio.Queue[dict[str, Any]]:
         loop = asyncio.get_running_loop()
@@ -1020,6 +1040,9 @@ class JobManager:
             env.pop("TRANSFORMERS_OFFLINE", None)
             env["HF_XET_HIGH_PERFORMANCE"] = "1"
             env["HF_HUB_DISABLE_PROGRESS_BARS"] = "0"
+        hf_home = get_effective_hf_home()
+        if hf_home is not None:
+            env["HF_HOME"] = str(hf_home)
         env["PYTHONUNBUFFERED"] = "1"
         env["TQDM_MININTERVAL"] = "0.25"
         return env
@@ -2461,6 +2484,105 @@ def start_enhance_job(
 
     summary = f"Enhance {scale_int}× ({mode_clean})"
     return JOB_MANAGER.start_job("enhance", summary, _run)
+
+
+def _dir_size_bytes(path: Path) -> int:
+    if not path.exists():
+        return 0
+    total = 0
+    try:
+        for root, _dirs, files in os.walk(path):
+            for name in files:
+                fp = Path(root) / name
+                try:
+                    total += fp.stat().st_size
+                except OSError:
+                    continue
+    except OSError:
+        return total
+    return total
+
+
+def _fmt_bytes_human(num_bytes: int) -> str:
+    val = float(max(0, num_bytes))
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if val < 1024.0 or unit == "TB":
+            return f"{val:.1f} {unit}" if unit != "B" else f"{int(val)} B"
+        val /= 1024.0
+    return f"{val:.1f} TB"
+
+
+def get_storage_summary() -> dict[str, Any]:
+    """Return local disk usage breakdown across outputs, thumbs, uploads, HF cache, and engines."""
+    thumbs_b = _dir_size_bytes(THUMBS_DIR)
+    uploads_b = _dir_size_bytes(UPLOADS_DIR)
+    outputs_total_b = _dir_size_bytes(OUTPUTS_DIR)
+    outputs_media_b = max(0, outputs_total_b - thumbs_b - uploads_b)
+    hf_cache_b = _dir_size_bytes(HF_HUB_CACHE)
+    engines_b = _dir_size_bytes(STUDIO_HOME / "engines")
+    return {
+        "outputs_bytes": outputs_media_b,
+        "outputs_human": _fmt_bytes_human(outputs_media_b),
+        "thumbs_bytes": thumbs_b,
+        "thumbs_human": _fmt_bytes_human(thumbs_b),
+        "uploads_bytes": uploads_b,
+        "uploads_human": _fmt_bytes_human(uploads_b),
+        "hf_cache_bytes": hf_cache_b,
+        "hf_cache_human": _fmt_bytes_human(hf_cache_b),
+        "engines_bytes": engines_b,
+        "engines_human": _fmt_bytes_human(engines_b),
+        "outputs_dir": str(OUTPUTS_DIR),
+        "hf_cache_dir": str(HF_HUB_CACHE),
+        "disk": get_disk_space_info(OUTPUTS_DIR),
+    }
+
+
+def reclaim_storage(targets: list[str]) -> dict[str, Any]:
+    """Safely clear disposable caches (thumbs, unreferenced uploads) when idle."""
+    if JOB_MANAGER.get_active_job():
+        raise RuntimeError("Stop the active render or download before reclaiming cache space.")
+    valid_targets = {"thumbs", "uploads"}
+    requested = [str(t).strip().lower() for t in (targets or []) if str(t).strip()]
+    if not requested:
+        raise ValueError("Specify at least one target: thumbs, uploads.")
+    for t in requested:
+        if t not in valid_targets:
+            raise ValueError(f"Unknown reclaim target '{t}'. Allowed: thumbs, uploads.")
+
+    freed = 0
+    if "thumbs" in requested and THUMBS_DIR.is_dir():
+        for f in THUMBS_DIR.glob("*.jpg"):
+            try:
+                freed += f.stat().st_size
+                f.unlink(missing_ok=True)
+            except OSError:
+                continue
+
+    if "uploads" in requested and UPLOADS_DIR.is_dir():
+        referenced: set[Path] = set()
+        for item in load_history():
+            for key in ("input_image", "end_image", "source_image"):
+                raw = (item.get(key) or "").strip()
+                if raw:
+                    try:
+                        referenced.add(Path(raw).expanduser().resolve())
+                    except Exception:
+                        pass
+        for f in UPLOADS_DIR.glob("upload_*"):
+            try:
+                rp = f.resolve()
+                if rp in referenced:
+                    continue
+                freed += f.stat().st_size
+                f.unlink(missing_ok=True)
+            except OSError:
+                continue
+
+    return {
+        "bytes_freed": freed,
+        "mb_freed": round(freed / (1024 * 1024), 2),
+        "summary": get_storage_summary(),
+    }
 
 
 def get_app_versions() -> dict[str, Any]:
