@@ -26,6 +26,7 @@ os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+import httpx
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
@@ -226,7 +227,7 @@ class QwenRecommendReq(BaseModel):
 
 class ImageGenReq(BaseModel):
     prompt: str
-    model: str = "darknight9121/FLUX.2-klein-base-9B-bucket-uncensored"
+    model: str = "AbstractFramework/z-image-turbo-8bit"
     lora: str = ""
     lora_scale: float = Field(default=0.8, ge=0.0, le=1.5)
     draft_preview: bool = True
@@ -295,7 +296,7 @@ class SceneAnglesReq(BaseModel):
 
 class SceneBeatImageReq(BaseModel):
     prompt: str
-    model: str = "darknight9121/FLUX.2-klein-base-9B-bucket-uncensored"
+    model: str = "AbstractFramework/z-image-turbo-8bit"
     reference_images: list[str] = Field(default_factory=list)
     draft_preview: bool = True
     width: int = 0
@@ -482,6 +483,55 @@ def serve_thumbnail(rel_path: str, w: int = Query(default=360, ge=64, le=1600)) 
 @app.get("/api/app/version")
 def api_app_version() -> dict[str, Any]:
     return get_app_versions()
+
+
+def _parse_semver_tuple(version: str) -> tuple[int, ...]:
+    nums: list[int] = []
+    for part in str(version or "").strip().lstrip("vV").split("."):
+        digits = ""
+        for ch in part:
+            if ch.isdigit():
+                digits += ch
+            else:
+                break
+        if digits:
+            nums.append(int(digits))
+        else:
+            break
+    return tuple(nums) or (0,)
+
+
+@app.post("/api/app/check-release")
+def api_app_check_release(req: AppUpdateReq | None = None) -> dict[str, Any]:
+    _require_online_permission(bool(req and req.allow_online_once), "check GitHub Releases for a newer app version")
+    current = str(get_app_versions().get("studio_version") or "1.0.0")
+    url = "https://api.github.com/repos/dgooding/ai-media-studio-2/releases/latest"
+    try:
+        with httpx.Client(
+            timeout=6.0,
+            trust_env=False,
+            headers={"Accept": "application/vnd.github+json", "User-Agent": "AI-Media-Studio"},
+        ) as client:
+            resp = client.get(url)
+            resp.raise_for_status()
+            payload = resp.json()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Could not check releases: {exc}") from exc
+
+    latest = str(payload.get("tag_name") or "").strip().lstrip("vV") or current
+    dmg_url = None
+    for asset in payload.get("assets") or []:
+        if str(asset.get("name") or "").lower().endswith(".dmg"):
+            dmg_url = asset.get("browser_download_url")
+            break
+    return {
+        "current_version": current,
+        "latest_version": latest,
+        "update_available": _parse_semver_tuple(latest) > _parse_semver_tuple(current),
+        "release_url": payload.get("html_url") or "",
+        "dmg_url": dmg_url,
+        "release_notes": str(payload.get("body") or "")[:600],
+    }
 
 
 @app.post("/api/app/update")

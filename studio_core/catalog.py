@@ -1580,6 +1580,34 @@ def discover_local_models(existing_repo_ids: set[str]) -> list[dict[str, Any]]:
     return discovered
 
 
+def _infer_model_license(entry: dict[str, Any]) -> tuple[str, bool]:
+    """Return (license_label, commercial_ok) for catalog transparency."""
+    explicit_lic = entry.get("license")
+    explicit_ok = entry.get("commercial_ok")
+    if isinstance(explicit_lic, str) and explicit_lic.strip():
+        return explicit_lic.strip(), bool(explicit_ok)
+
+    repo_low = str(entry.get("repo_id") or entry.get("id") or "").lower()
+    fam_low = str(entry.get("family") or "").lower()
+    engine_low = str(entry.get("engine") or "").lower()
+    unfiltered = bool(entry.get("unfiltered"))
+
+    if engine_low == "ml-sharp" or "apple/sharp" in repo_low:
+        return "Apple Research", False
+    if "flux.1-dev" in repo_low or "flux1-dev" in repo_low or fam_low == "flux.1-dev":
+        return "FLUX.1 [dev] NC", False
+    if "flux.2" in repo_low or "flux-3" in repo_low or fam_low == "flux.2-klein":
+        return "FLUX Community", False
+    if fam_low in {"ltx-2.3", "ltx-2.5"} or "ltx-" in repo_low:
+        return ("Community", False) if unfiltered else ("LTX Community", True)
+    if (
+        fam_low in {"z-image", "wan2.2", "qwen-image", "seedvr2", "upscaler"}
+        or any(tok in repo_low for tok in ("z-image", "wan2.2", "seedvr2", "qwen-image"))
+    ):
+        return ("Community", False) if unfiltered else ("Apache-2.0", True)
+    return "Community", False
+
+
 def scan_hf_cache(omlx_online: bool = True) -> list[dict[str, Any]]:
     """Scan local HF hub cache & studio models dir with ZERO network calls + attach hardware fit."""
     catalog = load_catalog()
@@ -1597,9 +1625,12 @@ def scan_hf_cache(omlx_online: bool = True) -> list[dict[str, Any]]:
             preferred_file=entry.get("filename"),
         )
         fit = compute_hardware_fit(entry, total_ram_gb=total_ram_gb, omlx_online=omlx_online)
+        lic_label, comm_ok = _infer_model_license(entry)
         item = dict(entry)
         item.update(cache_info)
         item.update(fit)
+        item["license"] = lic_label
+        item["commercial_ok"] = comm_ok
         item["status_label"] = "Already Downloaded" if cache_info["downloaded"] else "Download Now"
         item["hf_token_present"] = token_ok
         item["auto_discovered"] = bool(entry.get("auto_discovered", False))
@@ -1607,7 +1638,10 @@ def scan_hf_cache(omlx_online: bool = True) -> list[dict[str, Any]]:
 
     for disc in discover_local_models(seen_repos):
         fit = compute_hardware_fit(disc, total_ram_gb=total_ram_gb, omlx_online=omlx_online)
+        lic_label, comm_ok = _infer_model_license(disc)
         disc.update(fit)
+        disc["license"] = lic_label
+        disc["commercial_ok"] = comm_ok
         disc["status_label"] = "Already Downloaded"
         disc["hf_token_present"] = token_ok
         enriched.append(disc)

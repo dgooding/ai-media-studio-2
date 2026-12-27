@@ -1068,7 +1068,7 @@ def _find_ffmpeg_bin() -> str:
 def build_image_job_args(
     *,
     prompt: str,
-    model: str = "darknight9121/FLUX.2-klein-base-9B-bucket-uncensored",
+    model: str = "AbstractFramework/z-image-turbo-8bit",
     lora: str = "",
     lora_scale: float = 0.8,
     draft_preview: bool = True,
