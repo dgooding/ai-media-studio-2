@@ -31,11 +31,15 @@ from .config import (
     STUDIO_HOME,
     STUDIO_PYTHON,
     THUMBS_DIR,
+    find_ffmpeg_bin,
     get_machine_info,
     get_memory_telemetry,
     load_config,
 )
 from .omlx import diagnose_photo_local, offload_omlx_if_needed, schedule_omlx_restore
+
+VALID_CATALOG_ENGINES = {"hf", "ltx-2-mlx", "ml-sharp", "mlx-gen"}
+VALID_VIDEO_ENGINES = {"ltx-2-mlx", "mlx-gen"}
 
 
 def _snap_div32(val: int, minimum: int = 256) -> int:
@@ -591,36 +595,61 @@ class JobManager:
         self._queue: list[tuple[str, Any]] = []
         self._subscribers: dict[str, list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]]] = {}
 
+    @staticmethod
+    def _terminate_proc(proc: subprocess.Popen[str]) -> None:
+        if proc.poll() is not None:
+            return
+        try:
+            pgid = os.getpgid(proc.pid)
+            os.killpg(pgid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                os.killpg(pgid, signal.SIGKILL)
+                proc.wait(timeout=2)
+        except ProcessLookupError:
+            pass
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
     def _emit(self, job_id: str, event_type: str, payload: dict[str, Any]) -> None:
         event = {"type": event_type, "job_id": job_id, "ts": time.time(), **payload}
-        job = self._jobs.get(job_id)
-        if job is not None:
-            if event_type == "log" and "line" in payload:
-                job["logs"].append(payload["line"])
-                if len(job["logs"]) > 400:
-                    job["logs"] = job["logs"][-400:]
-            elif event_type == "progress":
-                if "progress" in payload and payload["progress"] is not None:
-                    job["progress"] = max(0, min(100, int(payload["progress"])))
-                if "phase" in payload and payload["phase"] is not None:
-                    job["phase"] = str(payload["phase"])
-                if "rate" in payload and payload["rate"] is not None:
-                    job["rate"] = str(payload["rate"])
-                if "eta_sec" in payload:
-                    job["eta_sec"] = payload["eta_sec"]
-                if "step" in payload:
-                    job["step"] = payload["step"]
-                if "total_steps" in payload:
-                    job["total_steps"] = payload["total_steps"]
-            elif event_type in ("done", "error", "killed"):
-                job["status"] = event_type
-                job["finished_at"] = time.time()
-                if "result" in payload:
-                    job["result"] = payload["result"]
-                if "error" in payload:
-                    job["error"] = payload["error"]
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is not None:
+                if job.get("status") == "killed" and event_type in ("done", "error"):
+                    return
+                if event_type == "log" and "line" in payload:
+                    job["logs"].append(payload["line"])
+                    if len(job["logs"]) > 400:
+                        job["logs"] = job["logs"][-400:]
+                elif event_type == "progress":
+                    if "progress" in payload and payload["progress"] is not None:
+                        job["progress"] = max(0, min(100, int(payload["progress"])))
+                    if "phase" in payload and payload["phase"] is not None:
+                        job["phase"] = str(payload["phase"])
+                    if "rate" in payload and payload["rate"] is not None:
+                        job["rate"] = str(payload["rate"])
+                    if "eta_sec" in payload:
+                        job["eta_sec"] = payload["eta_sec"]
+                    if "step" in payload:
+                        job["step"] = payload["step"]
+                    if "total_steps" in payload:
+                        job["total_steps"] = payload["total_steps"]
+                elif event_type in ("done", "error", "killed"):
+                    job["status"] = event_type
+                    job["finished_at"] = time.time()
+                    if "result" in payload:
+                        job["result"] = payload["result"]
+                    if "error" in payload:
+                        job["error"] = payload["error"]
 
-        for loop, q in list(self._subscribers.get(job_id, [])):
+            subs = list(self._subscribers.get(job_id, []))
+
+        for loop, q in subs:
             try:
                 loop.call_soon_threadsafe(q.put_nowait, event)
             except Exception:
@@ -689,7 +718,11 @@ class JobManager:
     def get_job(self, job_id: str) -> dict[str, Any] | None:
         with self._lock:
             j = self._jobs.get(job_id)
-            return dict(j) if j else None
+            if not j:
+                return None
+            out = dict(j)
+            out["logs"] = list(j.get("logs", []))
+            return out
 
     def get_queue(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -733,8 +766,10 @@ class JobManager:
             try:
                 fn(job_id)
             except Exception as exc:
-                job = self._jobs.get(job_id)
-                if job and job.get("status") != "killed":
+                with self._lock:
+                    job = self._jobs.get(job_id)
+                    already_killed = bool(job and job.get("status") == "killed")
+                if not already_killed:
                     self._emit(job_id, "error", {"error": str(exc)})
             finally:
                 with self._lock:
@@ -787,35 +822,24 @@ class JobManager:
         cleared_count = self.clear_queue() if clear_queue else 0
         ram_before = get_memory_telemetry()
         killed_id: str | None = None
-        next_item: tuple[str, Any] | None = None
+        should_emit = False
         with self._lock:
             proc = self._active_proc
             killed_id = self._active_job_id
-            if proc and proc.poll() is None:
-                try:
-                    pgid = os.getpgid(proc.pid)
-                    os.killpg(pgid, signal.SIGTERM)
-                    try:
-                        proc.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        os.killpg(pgid, signal.SIGKILL)
-                        proc.wait(timeout=2)
-                except ProcessLookupError:
-                    pass
-                except Exception:
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
-            self._active_proc = None
-            self._active_job_id = None
-            if not killed_id and not clear_queue:
-                next_item = self._pop_next_queued_locked()
+            if killed_id:
+                job = self._jobs.get(killed_id)
+                should_emit = bool(job and job.get("status") != "killed")
+                if job is not None and should_emit:
+                    job["status"] = "killed"
+                    job["finished_at"] = time.time()
+                    job["error"] = "Killed by user (Panic Flush)"
+            if proc is not None:
+                self._active_proc = None
 
-        if killed_id:
+        if proc is not None:
+            self._terminate_proc(proc)
+        if killed_id and should_emit:
             self._emit(killed_id, "killed", {"error": "Killed by user (Panic Flush)"})
-        if next_item is not None:
-            self._launch_worker(*next_item)
         time.sleep(0.3)
         ram_after = get_memory_telemetry()
         return {
@@ -867,7 +891,11 @@ class JobManager:
         env = self._subprocess_env(allow_network=allow_network)
         self._emit(job_id, "log", {"line": f"$ {' '.join(cmd)}"})
 
-        job_rec = self._jobs.get(job_id, {})
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if (job and job.get("status") == "killed") or self._active_job_id != job_id:
+                raise RuntimeError("Job was killed by user.")
+            job_rec = dict(job) if job else {}
         tracker = _ProgressTracker(
             kind=str(job_rec.get("kind") or "image"),
             two_stage=two_stage,
@@ -886,7 +914,13 @@ class JobManager:
             env=env,
         )
         with self._lock:
-            self._active_proc = proc
+            job = self._jobs.get(job_id)
+            aborted = (self._active_job_id != job_id) or bool(job and job.get("status") == "killed")
+            if not aborted:
+                self._active_proc = proc
+        if aborted:
+            self._terminate_proc(proc)
+            raise RuntimeError("Job was killed by user.")
 
         assert proc.stdout is not None
         for raw_line in proc.stdout:
@@ -904,12 +938,13 @@ class JobManager:
         with self._lock:
             if self._active_proc is proc:
                 self._active_proc = None
+            job = self._jobs.get(job_id)
+            was_killed = bool(job and job.get("status") == "killed")
+            tail = "\n".join((job or {}).get("logs", [])[-15:])
 
-        job = self._jobs.get(job_id)
-        if job and job.get("status") == "killed":
+        if was_killed:
             raise RuntimeError("Job was killed by user.")
         if rc != 0:
-            tail = "\n".join((job or {}).get("logs", [])[-15:])
             raise RuntimeError(f"Subprocess exited with code {rc}.\n{tail}")
 
         result = post_hook() if post_hook else {"ok": True}
@@ -939,10 +974,7 @@ class JobManager:
             for old_id in finished[:-40]:
                 self._jobs.pop(old_id, None)
             job_id = uuid.uuid4().hex[:12]
-            busy = False
-            if self._active_job_id is not None:
-                active = self._jobs.get(self._active_job_id, {})
-                busy = active.get("status") == "running"
+            busy = self._active_job_id is not None
             if busy:
                 if not allow_queue:
                     active = self._jobs.get(self._active_job_id or "", {})
@@ -1030,18 +1062,7 @@ def _ensure_model_available(model_id: str) -> dict[str, Any] | None:
 
 
 def _find_ffmpeg_bin() -> str:
-    venv_ffmpeg = STUDIO_HOME / ".venv" / "bin" / "ffmpeg"
-    if venv_ffmpeg.is_file() and venv_ffmpeg.stat().st_mode & 0o111:
-        return str(venv_ffmpeg)
-    found = shutil.which("ffmpeg")
-    if found:
-        return found
-    hb_ffmpeg = Path("/opt/homebrew/bin/ffmpeg")
-    if hb_ffmpeg.is_file():
-        return str(hb_ffmpeg)
-    import imageio_ffmpeg
-
-    return imageio_ffmpeg.get_ffmpeg_exe()
+    return find_ffmpeg_bin()
 
 
 def build_image_job_args(
@@ -1263,7 +1284,10 @@ def build_video_job_args(
     mode_tag = "draft" if draft_preview else "hq"
     out_path = OUTPUTS_DIR / f"vid_{mode_tag}_{item_id}_s{resolved_seed}.mp4"
 
-    engine = entry.get("engine") if entry else ("ltx-2-mlx" if "ltx" in model.lower() else "mlx-gen")
+    default_engine = "ltx-2-mlx" if "ltx" in model.lower() else "mlx-gen"
+    engine = (entry.get("engine") if entry else None) or default_engine
+    if engine not in VALID_VIDEO_ENGINES:
+        raise ValueError(f"Unsupported video engine '{engine}' for model '{model}'.")
 
     if engine == "ltx-2-mlx":
         cmd = [
@@ -1703,7 +1727,9 @@ def start_download_job(repo_id: str) -> str:
     """Explicitly download a Hugging Face model or LoRA into local cache."""
     entry = get_model_entry(repo_id)
     actual_repo = entry["repo_id"] if entry else repo_id
-    engine = entry.get("engine") if entry else "hf"
+    engine = (entry.get("engine") if entry else None) or "hf"
+    if engine not in VALID_CATALOG_ENGINES:
+        raise ValueError(f"Unknown model engine '{engine}' for '{actual_repo}'.")
     role = entry.get("role") if entry else "checkpoint"
     family = (entry.get("family") if entry else "") or ""
 

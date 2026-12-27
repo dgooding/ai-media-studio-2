@@ -160,3 +160,19 @@ def check_hf_token() -> bool:
         return HF_TOKEN_FILE.exists() and bool(HF_TOKEN_FILE.read_text(encoding="utf-8").strip())
     except Exception:
         return False
+
+
+def find_ffmpeg_bin() -> str:
+    """Resolve ffmpeg binary across studio venv, PATH, Homebrew, or imageio_ffmpeg."""
+    venv_ffmpeg = STUDIO_HOME / ".venv" / "bin" / "ffmpeg"
+    if venv_ffmpeg.is_file() and venv_ffmpeg.stat().st_mode & 0o111:
+        return str(venv_ffmpeg)
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    hb_ffmpeg = Path("/opt/homebrew/bin/ffmpeg")
+    if hb_ffmpeg.is_file():
+        return str(hb_ffmpeg)
+    import imageio_ffmpeg
+
+    return imageio_ffmpeg.get_ffmpeg_exe()

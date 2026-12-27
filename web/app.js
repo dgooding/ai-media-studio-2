@@ -201,9 +201,14 @@
 
   async function api(url, opts = {}) {
     const res = await fetch(url, opts);
-    const data = await res.json().catch(() => ({}));
+    const text = await res.text().catch(() => '');
+    let data = {};
+    if (text) { try { data = JSON.parse(text); } catch { data = {}; } }
     if (!res.ok) {
-      throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+      let detail = data.detail ?? data.error ?? '';
+      if (typeof detail !== 'string') detail = JSON.stringify(detail);
+      if (!detail && text && text.length <= 200) detail = text;
+      throw new Error(detail || `HTTP ${res.status}`);
     }
     return data;
   }
@@ -537,10 +542,34 @@
     };
 
     es.onerror = () => {
-      // Keep quiet on transient EOF after completion
-      if (!state.activeJobId) {
-        detachStream();
-      }
+      // Stop native auto-reconnect (reconnect-storm risk); verify job state instead.
+      es.close();
+      if (state.activeSource === es) state.activeSource = null;
+      if (!state.activeJobId) return; // already completed/failed
+      const jobId = state.activeJobId;
+      const label = state.activeJobLabel;
+      api(`/api/jobs/${encodeURIComponent(jobId)}`)
+        .then((job) => {
+          if (state.activeJobId !== jobId) return; // superseded by a newer job
+          const status = job.status || '';
+          if (status === 'running' || status === 'queued') {
+            setTimeout(() => {
+              if (state.activeJobId === jobId) attachJobStream(jobId, label, null);
+            }, 2000);
+          } else {
+            state.activeJobId = null;
+            setJobUi(false);
+            refreshStatus();
+            refreshHistory();
+          }
+        })
+        .catch(() => {
+          if (state.activeJobId === jobId) {
+            state.activeJobId = null;
+            setJobUi(false);
+            refreshStatus();
+          }
+        });
     };
   }
 
@@ -548,9 +577,31 @@
     if (res && res.queued) {
       toast(`Queued (#${res.queue_length || state.queue.length + 1}): ${label}`, 'ok');
       refreshStatus();
+      if (res.job_id) watchQueuedJob(res.job_id, label, onDone);
       return;
     }
     attachJobStream(res.job_id, label, onDone);
+  }
+
+  // Queued jobs get no stream until they start running; poll until then so
+  // progress + completion handling (scene cards, history refresh) still fire.
+  function watchQueuedJob(jobId, label, onDone) {
+    const timer = setInterval(async () => {
+      try {
+        const job = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
+        const status = job.status || '';
+        if (status === 'running') {
+          clearInterval(timer);
+          attachJobStream(jobId, label, onDone);
+        } else if (status && status !== 'queued') {
+          clearInterval(timer); // terminal before we ever watched it (cancelled etc.)
+          refreshStatus();
+          refreshHistory();
+        }
+      } catch {
+        clearInterval(timer); // job gone (cleared/cancelled/pruned)
+      }
+    }, 3000);
   }
 
   function renderQueueUi() {
@@ -1290,8 +1341,16 @@
     const [width, height] = getImageTargetDims();
     const count = Math.max(1, state.imgBatch || 1);
 
+    const jobLabel = `Generating image (${shortModelName(modelId)})...`;
+    const onBatchImageDone = () => {
+      const newest = state.history.find((h) => h.media_type === 'image');
+      if (newest) state.imgSelectedId = newest.id;
+      renderImageStageAndStrip();
+    };
+
     try {
       let queuedCount = 0;
+      const startedJobIds = [];
       for (let i = 0; i < count; i++) {
         const res = await api('/api/generate/image', {
           method: 'POST',
@@ -1313,13 +1372,15 @@
         });
         if (res.queued) {
           queuedCount += 1;
-        } else {
-          attachJobStream(res.job_id, `Generating image (${shortModelName(modelId)})...`, () => {
-            const newest = state.history.find((h) => h.media_type === 'image');
-            if (newest) state.imgSelectedId = newest.id;
-            renderImageStageAndStrip();
-          });
+          if (res.job_id) watchQueuedJob(res.job_id, jobLabel, onBatchImageDone);
+        } else if (res.job_id) {
+          startedJobIds.push(res.job_id);
         }
+      }
+      // Worker is serial: attach only the last started job. Its completion
+      // refreshes history, so earlier batch items are already reflected.
+      if (startedJobIds.length) {
+        attachJobStream(startedJobIds[startedJobIds.length - 1], jobLabel, onBatchImageDone);
       }
       if (queuedCount > 0) {
         toast(count > 1 ? `Submitted ${count} images (${queuedCount} queued).` : `Queued (#${queuedCount}): ${shortModelName(modelId)}`, 'ok');
@@ -1603,7 +1664,9 @@
 
   function renderSceneRail() {
     const s = state.scene;
-    $('scn-brief').value = s.brief || '';
+    const briefInput = $('scn-brief');
+    // Don't clobber the brief while the user is typing in it.
+    if (document.activeElement !== briefInput) briefInput.value = s.brief || '';
     const hasAnchor = !!s.anchorPath;
     $('scn-anchor-drop').classList.toggle('hidden', hasAnchor);
     $('scn-anchor-card').classList.toggle('hidden', !hasAnchor);

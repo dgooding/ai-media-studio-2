@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 import httpx
 from PIL import Image
 
-from .config import OMLX_BIN, get_memory_telemetry, load_config
+from .config import OMLX_BIN, find_ffmpeg_bin, get_memory_telemetry, load_config
 from .presets import get_preset
 
 THINK_RE = re.compile(r"<think>.*?</think>", flags=re.DOTALL | re.IGNORECASE)
@@ -330,6 +330,7 @@ def offload_omlx_if_needed(required_gb: float, force: bool = False, keep_small_l
             }
         return {
             "offloaded": False,
+            "needs_restore": had_pending_restore,
             "reason": f"omlx stop returned {res.returncode}: {(res.stderr or res.stdout).strip()}"
             + (f" | {admin_error}" if admin_error else ""),
             "available_gb": avail_gb,
@@ -337,6 +338,7 @@ def offload_omlx_if_needed(required_gb: float, force: bool = False, keep_small_l
 
     return {
         "offloaded": False,
+        "needs_restore": had_pending_restore,
         "reason": "No oMLX LaunchAgent, CLI or admin token available"
         + (f" | {admin_error}" if admin_error else ""),
         "available_gb": avail_gb,
@@ -402,9 +404,13 @@ def _image_to_data_url(image_path: Path, max_dim: int = 1024) -> str:
 
 
 def _extract_video_frame(video_path: Path) -> Path | None:
+    try:
+        ffmpeg_bin = find_ffmpeg_bin()
+    except Exception:
+        return None
     tmp = Path(tempfile.mkdtemp(prefix="studio_vlm_")) / "frame.jpg"
     cmd = [
-        "ffmpeg",
+        ffmpeg_bin,
         "-y",
         "-ss",
         "0.5",
@@ -420,7 +426,7 @@ def _extract_video_frame(video_path: Path) -> Path | None:
     if res.returncode == 0 and tmp.exists():
         return tmp
     # Fallback to frame 0 if clip < 0.5s
-    cmd_first = ["ffmpeg", "-y", "-i", str(video_path), "-frames:v", "1", "-q:v", "2", str(tmp)]
+    cmd_first = [ffmpeg_bin, "-y", "-i", str(video_path), "-frames:v", "1", "-q:v", "2", str(tmp)]
     res2 = subprocess.run(cmd_first, capture_output=True, text=True, timeout=15)
     if res2.returncode == 0 and tmp.exists():
         return tmp

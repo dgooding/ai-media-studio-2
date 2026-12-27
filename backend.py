@@ -46,6 +46,7 @@ from studio_core.config import (
     UPLOADS_DIR,
     WEB_DIR,
     check_hf_token,
+    find_ffmpeg_bin,
     get_machine_info,
     get_memory_telemetry,
     load_config,
@@ -340,18 +341,7 @@ MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 
 
 def _find_ffmpeg() -> str:
-    venv_ffmpeg = STUDIO_HOME / ".venv" / "bin" / "ffmpeg"
-    if venv_ffmpeg.is_file() and venv_ffmpeg.stat().st_mode & 0o111:
-        return str(venv_ffmpeg)
-    found = shutil.which("ffmpeg")
-    if found:
-        return found
-    hb_ffmpeg = Path("/opt/homebrew/bin/ffmpeg")
-    if hb_ffmpeg.is_file():
-        return str(hb_ffmpeg)
-    import imageio_ffmpeg
-
-    return imageio_ffmpeg.get_ffmpeg_exe()
+    return find_ffmpeg_bin()
 
 
 def _job_start_response(job_id: str) -> dict[str, Any]:
@@ -613,11 +603,21 @@ def api_discover_models(req: DiscoverModelsReq) -> dict[str, Any]:
 
 @app.post("/api/models/import")
 def api_import_model(entry: dict[str, Any]) -> dict[str, Any]:
+    for key in ("repo_id", "id"):
+        val = entry.get(key)
+        if val is not None and (not isinstance(val, str) or ".." in val):
+            raise HTTPException(status_code=400, detail=f"Invalid {key}")
+    engine = entry.get("engine")
+    if engine is not None and engine != "" and engine not in {"hf", "ltx-2-mlx", "ml-sharp", "mlx-gen"}:
+        raise HTTPException(status_code=400, detail=f"Invalid engine: {engine}")
+    role = entry.get("role")
+    if role is not None and role != "" and role not in {"checkpoint", "lora", "text_encoder", "upscaler"}:
+        raise HTTPException(status_code=400, detail=f"Invalid role: {role}")
     try:
         item = import_discovered_model(entry)
         omlx_up = get_omlx_status(timeout=0.6).get("online", True)
         return {"item": item, "models": scan_hf_cache(omlx_online=omlx_up)}
-    except ValueError as exc:
+    except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
@@ -627,6 +627,8 @@ def api_download(req: DownloadReq) -> dict[str, Any]:
     try:
         job_id = start_download_job(req.repo_id)
         return _job_start_response(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -824,17 +826,32 @@ async def api_upload(file: UploadFile = File(...)) -> dict[str, Any]:
                 dest.unlink(missing_ok=True)
                 raise HTTPException(status_code=413, detail="Upload exceeds 25 MB limit")
             out.write(chunk)
-    size_bytes = dest.stat().st_size
+    try:
+        size_bytes = dest.stat().st_size
+    except FileNotFoundError:
+        size_bytes = written
     size_mb = round(size_bytes / (1024 * 1024), 2)
     width = 0
     height = 0
     try:
         with Image.open(dest) as im:
             width, height = ImageOps.exif_transpose(im).size
-    except Exception:
-        pass
+        if width <= 0 or height <= 0:
+            raise ValueError("Invalid image dimensions")
+    except Exception as exc:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=400,
+            detail="Uploaded file is not a valid image (PNG, JPEG, or WebP).",
+        ) from exc
     # Uploads are scratch space for keyframes; keep the newest 50 only.
-    for stale in sorted(UPLOADS_DIR.glob("upload_*"), key=lambda f: f.stat().st_mtime)[:-50]:
+    candidates: list[tuple[float, Path]] = []
+    for f in UPLOADS_DIR.glob("upload_*"):
+        try:
+            candidates.append((f.stat().st_mtime, f))
+        except FileNotFoundError:
+            continue
+    for _, stale in sorted(candidates, key=lambda pair: pair[0])[:-50]:
         stale.unlink(missing_ok=True)
     return {
         "path": str(dest),
@@ -894,6 +911,8 @@ def api_generate_video(req: VideoGenReq) -> dict[str, Any]:
             strength=req.strength,
         )
         return _job_start_response(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
