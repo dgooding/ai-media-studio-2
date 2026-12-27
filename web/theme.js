@@ -1,1 +1,1 @@
-(function(){try{var t=localStorage.getItem('studio_theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();
+(function(){try{var d=document.documentElement;var t=localStorage.getItem('studio_theme');if(t==='light'||t==='dark')d.setAttribute('data-theme',t);var m=localStorage.getItem('studio_ui_mode');d.setAttribute('data-ui-mode',m==='studio'?'studio':'simple');}catch(e){document.documentElement.setAttribute('data-ui-mode','simple');}})();

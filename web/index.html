@@ -67,6 +67,8 @@
 
       <button class="btn btn-sm btn-danger-solid hidden" id="topbar-stop-btn" title="Stop active render">Stop</button>
 
+      <button class="btn btn-sm" id="open-simple-btn" type="button" title="Switch to easy Simple Mode">Simple</button>
+
       <button class="btn btn-sm" id="theme-toggle-btn" title="Switch Dark / Light theme">Light</button>
 
       <button class="btn btn-sm" id="sys-toggle-btn" aria-expanded="false" aria-controls="sys-popover">
@@ -1242,6 +1244,386 @@
       </button>
     </div>
   </footer>
+
+  <!-- ==================== SIMPLE MODE (SENIOR-FRIENDLY DEFAULT) ==================== -->
+  <div id="simple-shell" class="smp-shell" aria-label="Simple Mode">
+    <header class="smp-topbar">
+      <div class="smp-brand">
+        <div class="brand-mark">MLX</div>
+        <span class="smp-brand-title">AI Media Studio</span>
+        <span class="smp-privacy" id="smp-privacy-pill" title="Everything runs privately on your Mac">
+          <span class="sq-dot ok" id="smp-privacy-dot"></span>
+          <span id="smp-privacy-text">Private · Offline</span>
+        </span>
+      </div>
+      <div class="smp-top-actions">
+        <button class="btn smp-top-btn" id="smp-gallery-btn" type="button">My Creations</button>
+        <button class="btn smp-top-btn" id="smp-theme-btn" type="button">Light</button>
+        <button class="btn smp-top-btn btn-primary" id="open-studio-btn" type="button" title="Open the full 8-tab Studio workbench">Studio Mode</button>
+      </div>
+    </header>
+
+    <div class="smp-progress hidden" id="smp-progress-bar" role="status" aria-live="polite">
+      <div class="smp-progress-top">
+        <span id="smp-prog-text">Working on it…</span>
+        <div class="smp-progress-right">
+          <span class="mono" id="smp-prog-pct">0%</span>
+          <button class="btn btn-danger smp-cancel-btn" id="smp-cancel-btn" type="button">Cancel</button>
+        </div>
+      </div>
+      <div class="smp-prog-track"><div class="smp-prog-fill" id="smp-prog-fill"></div></div>
+    </div>
+
+    <main class="smp-main">
+      <!-- HOME -->
+      <section class="smp-view" id="smp-home">
+        <div class="smp-hero">
+          <h1 class="smp-h1">What would you like to do?</h1>
+          <p class="smp-sub">Everything stays private on your Mac. Pick one option below to start.</p>
+        </div>
+
+        <div class="smp-card-grid">
+          <button class="smp-card" type="button" data-smp-go="fix">
+            <span class="smp-card-icon">
+              <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16"/><path d="M12 4v16"/><path d="M7 9l2 2-2 2M17 9l-2 2 2 2"/></svg>
+            </span>
+            <span class="smp-card-title">Fix a Photo</span>
+            <span class="smp-card-desc">Make an old, blurry, or dark photo look sharp and clear again.</span>
+            <span class="smp-card-cta">Start &rarr;</span>
+          </button>
+
+          <button class="smp-card" type="button" data-smp-go="3d">
+            <span class="smp-card-icon">
+              <svg viewBox="0 0 24 24"><path d="M12 3l9 5v8l-9 5-9-5V8l9-5z"/><path d="M12 13v8M12 13l9-5M12 13L3 8"/></svg>
+            </span>
+            <span class="smp-card-title">Make a 3D Photo</span>
+            <span class="smp-card-desc">Turn any picture into a real 3D scene you can gently tilt and explore.</span>
+            <span class="smp-card-cta">Start &rarr;</span>
+          </button>
+
+          <button class="smp-card" type="button" data-smp-go="animate">
+            <span class="smp-card-icon">
+              <svg viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="14"/><path d="M16 10l6-3.5v11L16 14"/><path d="M7 10v4l3.5-2L7 10z"/></svg>
+            </span>
+            <span class="smp-card-title">Bring a Photo to Life</span>
+            <span class="smp-card-desc">Turn a still photo into a short moving video with gentle natural sound.</span>
+            <span class="smp-card-cta">Start &rarr;</span>
+          </button>
+
+          <button class="smp-card" type="button" data-smp-go="picture">
+            <span class="smp-card-icon">
+              <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16"/><path d="M3 16l5-5 4 4 4-4 5 5"/><rect x="7" y="7.5" width="2.5" height="2.5"/></svg>
+            </span>
+            <span class="smp-card-title">Make a Picture</span>
+            <span class="smp-card-desc">Pick a starter idea or type what you imagine to create a new picture.</span>
+            <span class="smp-card-cta">Start &rarr;</span>
+          </button>
+        </div>
+
+        <div class="smp-recent-section" id="smp-home-recent-wrap">
+          <div class="smp-section-head">
+            <h2 class="smp-h2">Your Recent Creations</h2>
+            <button class="btn smp-btn-md" id="smp-see-all-btn" type="button">See All</button>
+          </div>
+          <div class="smp-recent-grid" id="smp-home-recent"></div>
+        </div>
+      </section>
+
+      <!-- TASK WORKSPACE -->
+      <section class="smp-view hidden" id="smp-task">
+        <div class="smp-task-nav">
+          <button class="btn smp-back-btn" id="smp-back-btn" type="button">&larr; Back to Home</button>
+          <span class="smp-task-badge" id="smp-task-badge">TASK</span>
+        </div>
+
+        <!-- FIX A PHOTO -->
+        <div class="smp-panel hidden" id="smp-panel-fix">
+          <h1 class="smp-h1">Fix a Photo</h1>
+          <p class="smp-sub">Choose a photo from your Mac, pick how to improve it, then press the big button.</p>
+
+          <div class="smp-step">
+            <div class="smp-step-label">1. Choose your photo</div>
+            <input type="file" id="smp-fix-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
+            <div class="smp-drop" id="smp-fix-drop" tabindex="0" role="button">
+              <strong>Click here to choose a photo</strong>
+              <span>or drag a photo into this box (or press ⌘V to paste)</span>
+            </div>
+            <div class="smp-picked hidden" id="smp-fix-src-card">
+              <img id="smp-fix-src-img" alt="Selected photo to fix" />
+              <div class="smp-picked-info">
+                <strong id="smp-fix-src-name">photo.png</strong>
+                <span id="smp-fix-src-meta">Ready to improve</span>
+                <div class="smp-btn-row">
+                  <button class="btn smp-btn-md" id="smp-fix-replace" type="button">Choose Different Photo</button>
+                  <button class="btn smp-btn-md btn-ghost" id="smp-fix-clear" type="button">Remove</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="smp-step">
+            <div class="smp-step-label">2. Pick a fixing style</div>
+            <div class="smp-choice-grid cols-3" id="smp-fix-styles">
+              <button class="smp-choice active" type="button" data-fix-mode="ultra" data-fix-preset="ultra_10000x">
+                <strong>Sharpen &amp; Restore</strong>
+                <span>Best overall clarity and clean detail.</span>
+              </button>
+              <button class="smp-choice" type="button" data-fix-mode="ultra" data-fix-preset="restore_old">
+                <strong>Old Photo Repair</strong>
+                <span>Gentle rescue for faded or vintage prints.</span>
+              </button>
+              <button class="smp-choice" type="button" data-fix-mode="optical" data-fix-preset="ultra_10000x">
+                <strong>Quick Crisp Fix</strong>
+                <span>Fast polish in just a few seconds.</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="smp-action-bar">
+            <button class="btn btn-primary smp-go-btn" id="smp-fix-go" type="button">Fix My Photo</button>
+          </div>
+
+          <div class="smp-result hidden" id="smp-fix-result">
+            <div class="smp-section-head">
+              <h2 class="smp-h2">Your Fixed Photo</h2>
+              <span class="tag ok">DONE</span>
+            </div>
+            <div class="smp-compare-grid">
+              <div class="smp-compare-card">
+                <div class="smp-compare-label">Original</div>
+                <img id="smp-fix-res-before" alt="Original photo" />
+              </div>
+              <div class="smp-compare-card is-after">
+                <div class="smp-compare-label">Fixed</div>
+                <img id="smp-fix-res-after" alt="Fixed photo" />
+              </div>
+            </div>
+            <div class="smp-btn-row smp-result-actions">
+              <a class="btn btn-primary smp-btn-lg" id="smp-fix-save" href="#" download>Save Fixed Photo</a>
+              <button class="btn smp-btn-lg" id="smp-fix-to-3d" type="button">Turn Into 3D Photo</button>
+              <button class="btn smp-btn-lg" id="smp-fix-again" type="button">Try Another Photo</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- MAKE A 3D PHOTO -->
+        <div class="smp-panel hidden" id="smp-panel-3d">
+          <h1 class="smp-h1">Make a 3D Photo</h1>
+          <p class="smp-sub">Choose any photo and we will turn it into a 3D picture you can gently move around.</p>
+
+          <div class="smp-dl-box hidden" id="smp-3d-dl-box">
+            <div>
+              <strong>One-time 3D helper needed</strong>
+              <span>Download the Apple SHARP 3D engine (~2.8 GB) once so it works offline forever.</span>
+            </div>
+            <button class="btn btn-primary smp-btn-md" id="smp-3d-dl-btn" type="button">Download Helper</button>
+          </div>
+
+          <div class="smp-step">
+            <div class="smp-step-label">1. Choose your photo</div>
+            <input type="file" id="smp-3d-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
+            <div class="smp-drop" id="smp-3d-drop" tabindex="0" role="button">
+              <strong>Click here to choose a photo</strong>
+              <span>or drag a photo into this box (or press ⌘V to paste)</span>
+            </div>
+            <div class="smp-picked hidden" id="smp-3d-src-card">
+              <img id="smp-3d-src-img" alt="Selected photo for 3D" />
+              <div class="smp-picked-info">
+                <strong id="smp-3d-src-name">photo.png</strong>
+                <span id="smp-3d-src-meta">Ready for 3D</span>
+                <div class="smp-btn-row">
+                  <button class="btn smp-btn-md" id="smp-3d-replace" type="button">Choose Different Photo</button>
+                  <button class="btn smp-btn-md btn-ghost" id="smp-3d-clear" type="button">Remove</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="smp-action-bar">
+            <button class="btn btn-primary smp-go-btn" id="smp-3d-go" type="button">Turn Into 3D Photo</button>
+          </div>
+
+          <div class="smp-result hidden" id="smp-3d-result">
+            <div class="smp-section-head">
+              <h2 class="smp-h2">Your 3D Photo</h2>
+              <span class="mono muted" id="smp-3d-stats">Drag to look around</span>
+            </div>
+            <div class="smp-3d-wrap">
+              <canvas id="smp-3d-canvas" class="smp-3d-canvas"></canvas>
+              <div class="smp-3d-hint" id="smp-3d-hint">Drag to tilt · Scroll to zoom</div>
+            </div>
+            <div class="smp-btn-row smp-3d-controls">
+              <button class="btn smp-btn-md active" type="button" data-smp-3d-mode="sway">Gentle Motion</button>
+              <button class="btn smp-btn-md" type="button" data-smp-3d-mode="orbit">Slow Spin</button>
+              <button class="btn smp-btn-md" type="button" data-smp-3d-mode="manual">Stop Moving</button>
+              <button class="btn smp-btn-md" type="button" id="smp-3d-reset">Reset View</button>
+            </div>
+            <div class="smp-btn-row smp-result-actions">
+              <button class="btn btn-primary smp-btn-lg" id="smp-3d-export" type="button">Save as Video (MP4)</button>
+              <a class="btn smp-btn-lg" id="smp-3d-download" href="#" download>Download 3D File</a>
+            </div>
+          </div>
+        </div>
+
+        <!-- BRING A PHOTO TO LIFE -->
+        <div class="smp-panel hidden" id="smp-panel-animate">
+          <h1 class="smp-h1">Bring a Photo to Life</h1>
+          <p class="smp-sub">Pick a photo and choose how it should move. It creates a short video clip right on your Mac.</p>
+
+          <div class="smp-dl-box hidden" id="smp-anim-dl-box">
+            <div>
+              <strong>One-time video helper needed</strong>
+              <span id="smp-anim-dl-text">Download a local video model once so it works offline forever.</span>
+            </div>
+            <button class="btn btn-primary smp-btn-md" id="smp-anim-dl-btn" type="button">Download Helper</button>
+          </div>
+
+          <div class="smp-step">
+            <div class="smp-step-label">1. Choose your photo</div>
+            <input type="file" id="smp-anim-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
+            <div class="smp-drop" id="smp-anim-drop" tabindex="0" role="button">
+              <strong>Click here to choose a photo</strong>
+              <span>or drag a photo into this box (or press ⌘V to paste)</span>
+            </div>
+            <div class="smp-picked hidden" id="smp-anim-src-card">
+              <img id="smp-anim-src-img" alt="Selected photo to animate" />
+              <div class="smp-picked-info">
+                <strong id="smp-anim-src-name">photo.png</strong>
+                <span id="smp-anim-src-meta">Ready to animate</span>
+                <div class="smp-btn-row">
+                  <button class="btn smp-btn-md" id="smp-anim-replace" type="button">Choose Different Photo</button>
+                  <button class="btn smp-btn-md btn-ghost" id="smp-anim-clear" type="button">Remove</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="smp-step">
+            <div class="smp-step-label">2. Tap a movement (or write your own below)</div>
+            <div class="smp-chip-grid" id="smp-anim-chips">
+              <button class="smp-chip active" type="button" data-motion="Subtle natural breathing, warm gentle smile, soft natural eye blink, steady camera">Gentle Smile &amp; Blink</button>
+              <button class="smp-chip" type="button" data-motion="Very slow smooth camera push-in, calm natural lighting, subtle lifelike motion">Slow Camera Zoom</button>
+              <button class="smp-chip" type="button" data-motion="Soft breeze gently moving hair, leaves, and fabric, calm natural atmosphere">Soft Breeze &amp; Movement</button>
+              <button class="smp-chip" type="button" data-motion="Subject slowly turns head and looks naturally toward the camera, gentle smile, smooth camera">Turn &amp; Look Around</button>
+            </div>
+            <textarea class="textarea smp-textarea" id="smp-anim-prompt" placeholder="Optional: describe what should move in your own words...">Subtle natural breathing, warm gentle smile, soft natural eye blink, steady camera</textarea>
+            <div class="smp-toggle-row" id="smp-anim-audio-row" role="checkbox" aria-checked="true" tabindex="0">
+              <span><strong>Include natural sound</strong> — adds gentle matching audio automatically</span>
+              <span class="chk-box checked smp-chk-lg" id="smp-anim-audio-box">
+                <svg class="ico ico-sm" viewBox="0 0 12 12"><path d="M2 6l3 3 5-6" stroke-width="2"/></svg>
+              </span>
+            </div>
+          </div>
+
+          <div class="smp-action-bar">
+            <button class="btn btn-primary smp-go-btn" id="smp-anim-go" type="button">Bring Photo to Life</button>
+          </div>
+
+          <div class="smp-result hidden" id="smp-anim-result">
+            <div class="smp-section-head">
+              <h2 class="smp-h2">Your Living Photo</h2>
+              <span class="tag ok">DONE</span>
+            </div>
+            <div class="smp-media-box">
+              <video id="smp-anim-video" controls playsinline></video>
+            </div>
+            <div class="smp-btn-row smp-result-actions">
+              <a class="btn btn-primary smp-btn-lg" id="smp-anim-save" href="#" download>Save Video</a>
+              <button class="btn smp-btn-lg" id="smp-anim-again" type="button">Make Another</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- MAKE A PICTURE -->
+        <div class="smp-panel hidden" id="smp-panel-picture">
+          <h1 class="smp-h1">Make a Picture</h1>
+          <p class="smp-sub">Tap a starter idea or write a short description in plain English. All settings are chosen for you.</p>
+
+          <div class="smp-dl-box hidden" id="smp-pic-dl-box">
+            <div>
+              <strong>One-time picture helper needed</strong>
+              <span id="smp-pic-dl-text">Download a local picture model once so it works offline forever.</span>
+            </div>
+            <button class="btn btn-primary smp-btn-md" id="smp-pic-dl-btn" type="button">Download Helper</button>
+          </div>
+
+          <div class="smp-step">
+            <div class="smp-step-label">1. Starter ideas (optional — tap any one)</div>
+            <div class="smp-chip-grid" id="smp-pic-ideas">
+              <button class="smp-chip" type="button" data-idea="Cozy wooden log cabin in quiet pine woods during soft snowfall, warm golden light glowing from windows">Cozy Snowy Cabin</button>
+              <button class="smp-chip" type="button" data-idea="Happy golden retriever sitting in a sunny backyard meadow, warm afternoon light, clear friendly eyes">Happy Golden Retriever</button>
+              <button class="smp-chip" type="button" data-idea="Peaceful ocean beach at golden sunset with gentle rolling waves, warm orange and pink sky, soft sand">Sunset Ocean Beach</button>
+              <button class="smp-chip" type="button" data-idea="Lush spring flower garden in morning sunlight with colorful tulips, lavender, and a stone pathway">Spring Flower Garden</button>
+              <button class="smp-chip" type="button" data-idea="Vintage red 1960s classic convertible parked along a scenic coastal road on a bright clear day">Vintage Red Classic Car</button>
+            </div>
+          </div>
+
+          <div class="smp-step">
+            <div class="smp-step-label">2. Pick a look</div>
+            <div class="smp-choice-grid cols-3" id="smp-pic-looks">
+              <button class="smp-choice active" type="button" data-look="natural realistic photograph, crisp clear detail, authentic lighting">
+                <strong>Real Photo</strong>
+                <span>Looks like it was taken on a camera.</span>
+              </button>
+              <button class="smp-choice" type="button" data-look="warm classic oil painting, soft brushstrokes, timeless gallery lighting">
+                <strong>Warm Painting</strong>
+                <span>Rich painted look with warm color.</span>
+              </button>
+              <button class="smp-choice" type="button" data-look="clean studio portrait, sharp focus, soft flattering natural light">
+                <strong>Clean Portrait</strong>
+                <span>Clear, bright, flattering close-up.</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="smp-step">
+            <div class="smp-step-label">3. Describe your picture</div>
+            <textarea class="textarea smp-textarea" id="smp-pic-prompt" placeholder="Example: A quiet mountain lake at sunrise with mist over the water..."></textarea>
+          </div>
+
+          <div class="smp-action-bar">
+            <button class="btn btn-primary smp-go-btn" id="smp-pic-go" type="button">Make My Picture</button>
+          </div>
+
+          <div class="smp-result hidden" id="smp-pic-result">
+            <div class="smp-section-head">
+              <h2 class="smp-h2">Your New Picture</h2>
+              <span class="tag ok">DONE</span>
+            </div>
+            <div class="smp-media-box">
+              <img id="smp-pic-img" alt="Generated picture" />
+            </div>
+            <div class="smp-btn-row smp-result-actions">
+              <a class="btn btn-primary smp-btn-lg" id="smp-pic-save" href="#" download>Save Picture</a>
+              <button class="btn smp-btn-lg" id="smp-pic-again" type="button">Make Another</button>
+              <button class="btn smp-btn-lg" id="smp-pic-to-3d" type="button">Turn Into 3D Photo</button>
+              <button class="btn smp-btn-lg" id="smp-pic-to-anim" type="button">Bring to Life</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- MY SAVED CREATIONS -->
+      <section class="smp-view hidden" id="smp-panel-creations">
+        <div class="smp-task-nav">
+          <button class="btn smp-back-btn" id="smp-creations-back" type="button">&larr; Back to Home</button>
+          <span class="mono muted" id="smp-creations-count">0 items</span>
+        </div>
+
+        <div class="smp-creations-head">
+          <h1 class="smp-h1">My Saved Creations</h1>
+          <div class="seg smp-filter-seg" id="smp-creations-filter">
+            <button class="active" type="button" data-smp-filter="all">All</button>
+            <button type="button" data-smp-filter="image">Photos</button>
+            <button type="button" data-smp-filter="video">Videos</button>
+            <button type="button" data-smp-filter="world_3d">3D Photos</button>
+          </div>
+        </div>
+
+        <div class="smp-creations-grid" id="smp-creations-grid"></div>
+      </section>
+    </main>
+  </div>
 
   <!-- Custom Repo / LoRA Modal -->
   <div class="modal-backdrop hidden" id="custom-modal" role="dialog" aria-modal="true" aria-label="Add Custom HF Repo or LoRA">

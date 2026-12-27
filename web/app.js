@@ -48,6 +48,7 @@
   const _savedScene = loadSavedScene();
 
   const state = {
+    uiMode: LS.get('studio_ui_mode', 'simple') === 'studio' ? 'studio' : 'simple',
     theme: LS.get('studio_theme', 'dark') === 'light' ? 'light' : 'dark',
     tab: VALID_TABS.includes(LS.get('studio_tab', 'easy')) ? LS.get('studio_tab', 'easy') : 'easy',
     easyMode: VALID_EASY.includes(LS.get('studio_easy_mode', 'image')) ? LS.get('studio_easy_mode', 'image') : 'image',
@@ -154,6 +155,34 @@
     w3dViewer: null,
     w3dLoadedUrl: '',
 
+    // Simple Mode state
+    smpView: 'home', // 'home' | 'task' | 'creations'
+    smpTask: 'fix',  // 'fix' | '3d' | 'animate' | 'picture'
+    smpCreationsFilter: 'all',
+    smpFixPath: '',
+    smpFixUrl: '',
+    smpFixName: '',
+    smpFixMeta: '',
+    smpFixMode: 'ultra',
+    smpFixPreset: 'ultra_10000x',
+    smpFixResult: null,
+    smp3dPath: '',
+    smp3dUrl: '',
+    smp3dName: '',
+    smp3dMeta: '',
+    smp3dItem: null,
+    smp3dMotion: 'sway',
+    smp3dViewer: null,
+    smp3dLoadedUrl: '',
+    smpAnimPath: '',
+    smpAnimUrl: '',
+    smpAnimName: '',
+    smpAnimMeta: '',
+    smpAnimAudio: true,
+    smpAnimResult: null,
+    smpPicLook: 'natural realistic photograph, crisp clear detail, authentic lighting',
+    smpPicResult: null,
+
     // Lightbox & Specs
     lbItems: [],
     lbIndex: 0,
@@ -254,7 +283,10 @@
     state.theme = t === 'light' ? 'light' : 'dark';
     document.documentElement.setAttribute('data-theme', state.theme);
     LS.set('studio_theme', state.theme);
-    $('theme-toggle-btn').textContent = state.theme === 'dark' ? 'Light' : 'Dark';
+    const label = state.theme === 'dark' ? 'Light' : 'Dark';
+    $('theme-toggle-btn').textContent = label;
+    const smpBtn = $('smp-theme-btn');
+    if (smpBtn) smpBtn.textContent = label;
   }
 
   /* ---------------- Uncensored-First Model Selection ---------------- */
@@ -327,6 +359,10 @@
         }
       }
     });
+    const smpVid = $('smp-anim-video');
+    if (smpVid && (state.uiMode !== 'simple' || state.smpView !== 'task' || state.smpTask !== 'animate')) {
+      smpVid.pause();
+    }
   }
 
   function switchTab(name) {
@@ -427,6 +463,24 @@
       $('models-prog-pct').textContent = `${Math.round(pct)}%`;
       $('models-prog-fill').style.width = `${Math.round(pct)}%`;
     }
+
+    const smpProg = $('smp-progress-bar');
+    if (smpProg) {
+      smpProg.classList.toggle('hidden', !running);
+      if (running) {
+        const p = Math.max(0, Math.min(100, Math.round(pct)));
+        $('smp-prog-text').textContent = label || 'Working on it…';
+        $('smp-prog-pct').textContent = `${p}%`;
+        $('smp-prog-fill').style.width = `${p}%`;
+      } else {
+        $('smp-prog-pct').textContent = '0%';
+        $('smp-prog-fill').style.width = '0%';
+      }
+    }
+    ['smp-fix-go', 'smp-3d-go', 'smp-anim-go', 'smp-pic-go'].forEach((id) => {
+      const btn = $(id);
+      if (btn) btn.disabled = !!running;
+    });
   }
 
   function detachStream() {
@@ -620,6 +674,13 @@
         ? 'Strict offline mode — outbound network blocked unless you confirm an action'
         : 'Offline Lock is disabled — online actions proceed without confirmation';
 
+      const smpPill = $('smp-privacy-pill');
+      if (smpPill) {
+        smpPill.classList.toggle('is-online', !netLocked);
+        $('smp-privacy-dot').className = netLocked ? 'sq-dot ok' : 'sq-dot signal';
+        $('smp-privacy-text').textContent = netLocked ? 'Private · Offline' : 'Online Allowed';
+      }
+
       $('hf-status-text').textContent = netLocked
         ? 'Offline Lock active — clicking Scan will ask to allow once'
         : 'Ready to scan Hugging Face';
@@ -652,6 +713,7 @@
       if (state.tab === 'models') renderModelsView();
       if (state.tab === 'scene') renderSceneRail();
       if (state.tab === 'world') renderWorldEngineRow();
+      renderSimpleDownloadBoxes();
     } catch (err) {
       addLog(`Failed to load models: ${err.message}`, 'error');
     }
@@ -682,6 +744,7 @@
       if (state.tab === 'world') renderWorldStripAndAutoLoad();
       if (state.tab === 'enhance') renderEnhanceStrip();
       if (state.tab === 'gallery') renderGalleryView();
+      renderSimpleRecentAndCreations();
     } catch (err) {
       addLog(`Failed to load history: ${err.message}`, 'error');
     }
@@ -2712,8 +2775,604 @@
     $('specs-modal').classList.remove('hidden');
   }
 
+  /* ---------------- SIMPLE MODE CONTROLLER ---------------- */
+  function destroyWorldViewer() {
+    if (state.w3dViewer) {
+      try { state.w3dViewer.destroy(); } catch {}
+      state.w3dViewer = null;
+      state.w3dLoadedUrl = '';
+    }
+  }
+
+  function destroySimple3dViewer() {
+    if (state.smp3dViewer) {
+      try { state.smp3dViewer.destroy(); } catch {}
+      state.smp3dViewer = null;
+      state.smp3dLoadedUrl = '';
+    }
+  }
+
+  function applyUiMode(mode) {
+    const next = mode === 'studio' ? 'studio' : 'simple';
+    state.uiMode = next;
+    LS.set('studio_ui_mode', next);
+    document.documentElement.setAttribute('data-ui-mode', next);
+    $('sys-popover').classList.add('hidden');
+    $('sys-toggle-btn').setAttribute('aria-expanded', 'false');
+    $('logs-drawer').classList.add('hidden');
+
+    if (next === 'simple') {
+      destroyWorldViewer();
+      clearUnusedVideos('__none__');
+      renderSimpleView();
+      renderSimpleDownloadBoxes();
+      renderSimpleRecentAndCreations();
+    } else {
+      destroySimple3dViewer();
+      switchTab(state.tab);
+    }
+  }
+
+  function openSimpleView(view, task = null) {
+    state.smpView = view;
+    if (task) state.smpTask = task;
+    if (view !== 'task' || state.smpTask !== '3d') {
+      destroySimple3dViewer();
+    }
+    clearUnusedVideos(state.uiMode === 'studio' ? state.tab : '__none__');
+    renderSimpleView();
+    if (view === 'creations' || view === 'home') {
+      renderSimpleRecentAndCreations();
+    }
+    if (view === 'task') {
+      renderSimpleDownloadBoxes();
+      if (state.smpTask === '3d' && state.smp3dItem) {
+        loadSimple3dItem(state.smp3dItem);
+      }
+      document.querySelector('.smp-main')?.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }
+
+  function renderSimpleView() {
+    const v = state.smpView;
+    $('smp-home').classList.toggle('hidden', v !== 'home');
+    $('smp-task').classList.toggle('hidden', v !== 'task');
+    $('smp-panel-creations').classList.toggle('hidden', v !== 'creations');
+
+    const labels = {
+      fix: 'FIX A PHOTO',
+      '3d': '3D PHOTO',
+      animate: 'BRING TO LIFE',
+      picture: 'MAKE A PICTURE'
+    };
+    if (v === 'task') {
+      $('smp-task-badge').textContent = labels[state.smpTask] || 'TASK';
+      ['fix', '3d', 'animate', 'picture'].forEach((t) => {
+        $(`smp-panel-${t}`).classList.toggle('hidden', state.smpTask !== t);
+      });
+    }
+  }
+
+  function renderSimplePickedCard(prefix, path, url, name, meta) {
+    const has = !!path;
+    $(`smp-${prefix}-drop`).classList.toggle('hidden', has);
+    $(`smp-${prefix}-src-card`).classList.toggle('hidden', !has);
+    if (has) {
+      $(`smp-${prefix}-src-img`).src = url || (path.includes('/outputs/') ? thumbUrl('/outputs/' + path.split('/outputs/').pop(), 320) : '');
+      $(`smp-${prefix}-src-name`).textContent = name || 'photo.png';
+      $(`smp-${prefix}-src-meta`).textContent = meta || 'Ready';
+    }
+  }
+
+  function renderSimpleDownloadBoxes() {
+    const sharp = state.models.find((m) => m.id === 'apple/Sharp' || m.engine === 'ml-sharp');
+    const sharpOk = !!(sharp && sharp.downloaded);
+    const box3d = $('smp-3d-dl-box');
+    if (box3d) box3d.classList.toggle('hidden', sharpOk || !state.models.length);
+
+    const bestVid = pickBestModel('i2v');
+    const uncachedVid = !bestVid ? pickRecommendedUncached('i2v') : null;
+    const boxAnim = $('smp-anim-dl-box');
+    if (boxAnim) {
+      boxAnim.classList.toggle('hidden', !!bestVid || !uncachedVid);
+      if (uncachedVid) {
+        $('smp-anim-dl-text').textContent = `Download ${shortModelName(uncachedVid.id)} once so video creation works offline.`;
+        $('smp-anim-dl-btn').dataset.repo = uncachedVid.repo_id || uncachedVid.id;
+      }
+    }
+
+    const bestImg = pickBestModel('image');
+    const uncachedImg = !bestImg ? pickRecommendedUncached('image') : null;
+    const boxPic = $('smp-pic-dl-box');
+    if (boxPic) {
+      boxPic.classList.toggle('hidden', !!bestImg || !uncachedImg);
+      if (uncachedImg) {
+        $('smp-pic-dl-text').textContent = `Download ${shortModelName(uncachedImg.id)} once so picture creation works offline.`;
+        $('smp-pic-dl-btn').dataset.repo = uncachedImg.repo_id || uncachedImg.id;
+      }
+    }
+  }
+
+  function simpleItemKind(item) {
+    if (item.media_type === 'world_3d') return '3D';
+    if (item.media_type === 'video') return 'VIDEO';
+    return 'PHOTO';
+  }
+
+  function simpleItemThumb(item) {
+    if (item.media_type === 'world_3d') {
+      return item.source_url ? thumbUrl(item.source_url, 360) : '';
+    }
+    return item.output_url ? thumbUrl(item.output_url, 360) : '';
+  }
+
+  function openSimpleHistoryItem(item) {
+    if (!item) return;
+    if (item.media_type === 'world_3d') {
+      state.smp3dItem = item;
+      openSimpleView('task', '3d');
+      return;
+    }
+    const list = state.history.filter((h) => h.media_type === 'image' || h.media_type === 'video');
+    openLightbox(list, item.id);
+  }
+
+  function renderSimpleRecentAndCreations() {
+    const items = state.history.filter((h) => h.media_type === 'image' || h.media_type === 'video' || h.media_type === 'world_3d');
+    const recentWrap = $('smp-home-recent-wrap');
+    const recentGrid = $('smp-home-recent');
+    if (recentWrap && recentGrid) {
+      recentWrap.classList.toggle('hidden', items.length === 0);
+      recentGrid.innerHTML = items.slice(0, 6).map((item) => {
+        const src = simpleItemThumb(item);
+        const kind = simpleItemKind(item);
+        return `
+          <button class="smp-mini-card" type="button" data-smp-open="${escapeHtml(item.id)}">
+            <div class="smp-mini-art">
+              ${src ? `<img src="${escapeHtml(src)}" loading="lazy" alt="" />` : `<span class="mono muted">${kind}</span>`}
+              <span class="smp-mini-kind">${kind}</span>
+            </div>
+            <div class="smp-mini-title">${escapeHtml(item.prompt || (kind === '3D' ? '3D Photo' : 'Saved Creation'))}</div>
+          </button>
+        `;
+      }).join('');
+      recentGrid.querySelectorAll('[data-smp-open]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const picked = items.find((x) => x.id === b.dataset.smpOpen);
+          openSimpleHistoryItem(picked);
+        });
+      });
+    }
+
+    const cGrid = $('smp-creations-grid');
+    if (!cGrid) return;
+    const f = state.smpCreationsFilter;
+    const filtered = items.filter((h) => f === 'all' ? true : h.media_type === f);
+    $('smp-creations-count').textContent = `${filtered.length} ${filtered.length === 1 ? 'item' : 'items'}`;
+    if (!filtered.length) {
+      cGrid.innerHTML = '<div class="smp-empty">Nothing saved here yet. Go back Home to create your first photo, video, or 3D scene.</div>';
+      return;
+    }
+    cGrid.innerHTML = filtered.map((item) => {
+      const src = simpleItemThumb(item);
+      const kind = simpleItemKind(item);
+      const title = item.prompt || (kind === '3D' ? '3D Photo' : 'Saved Creation');
+      return `
+        <div class="smp-creation-card">
+          <div class="smp-creation-art">
+            ${src ? `<img src="${escapeHtml(src)}" loading="lazy" alt="" />` : `<span class="mono muted">${kind}</span>`}
+            <span class="smp-mini-kind">${kind}</span>
+          </div>
+          <div class="smp-creation-body">
+            <div class="smp-creation-title">${escapeHtml(title)}</div>
+            <div class="smp-creation-actions">
+              <button class="btn smp-btn-md btn-primary" type="button" data-smp-copen="${escapeHtml(item.id)}">Open</button>
+              <a class="btn smp-btn-md" href="${escapeHtml(item.output_url)}" download>Save Copy</a>
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('');
+    cGrid.querySelectorAll('[data-smp-copen]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const picked = filtered.find((x) => x.id === b.dataset.smpCopen);
+        openSimpleHistoryItem(picked);
+      });
+    });
+  }
+
+  function ensureSimple3dViewer() {
+    if (state.smp3dViewer) return state.smp3dViewer;
+    if (!window.SplatViewer) return null;
+    try {
+      state.smp3dViewer = new window.SplatViewer($('smp-3d-canvas'), {
+        maxPoints: 550000,
+        onStats: ({ fps }) => {
+          $('smp-3d-stats').textContent = fps ? `Smooth 3D · ${fps} FPS` : 'Drag to look around';
+        }
+      });
+      state.smp3dViewer.setMotionMode(state.smp3dMotion);
+    } catch (err) {
+      $('smp-3d-stats').textContent = `3D unavailable: ${err.message}`;
+      return null;
+    }
+    return state.smp3dViewer;
+  }
+
+  async function loadSimple3dItem(item) {
+    if (!item || !item.output_url) return;
+    state.smp3dItem = item;
+    $('smp-3d-result').classList.remove('hidden');
+    $('smp-3d-download').href = item.output_url;
+    $('smp-3d-stats').textContent = 'Opening 3D photo…';
+    const viewer = ensureSimple3dViewer();
+    if (!viewer) return;
+    if (state.smp3dLoadedUrl === item.output_url) return;
+    try {
+      await viewer.loadUrl(item.output_url, 550000);
+      state.smp3dLoadedUrl = item.output_url;
+      viewer.setMotionMode(state.smp3dMotion);
+      $('smp-3d-stats').textContent = 'Ready — drag to tilt or tap Gentle Motion';
+    } catch (err) {
+      $('smp-3d-stats').textContent = `Could not load 3D photo: ${err.message}`;
+      toast(`Could not load 3D photo: ${err.message}`, 'danger');
+    }
+  }
+
+  async function runSimpleFixPhoto() {
+    if (!state.smpFixPath) {
+      toast('Choose a photo first.', 'danger');
+      return;
+    }
+    try {
+      const res = await api('/api/enhance/photo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          input_image: state.smpFixPath,
+          mode: state.smpFixMode,
+          scale: 2,
+          preset: state.smpFixPreset,
+          detail_boost: 0.75,
+          denoise_strength: 0.35,
+          color_boost: 0.65,
+          ai_strength: 0.25,
+          prompt: '',
+          use_qwen_vision: true
+        })
+      });
+      handleJobSubmission(res, 'Fixing your photo…', () => {
+        const newest = state.history.find((h) => h.mode === 'enhance') || state.history.find((h) => h.media_type === 'image');
+        if (newest) {
+          state.smpFixResult = newest;
+          $('smp-fix-res-before').src = state.smpFixUrl || newest.source_url || '';
+          $('smp-fix-res-after').src = newest.output_url;
+          $('smp-fix-save').href = newest.output_url;
+          $('smp-fix-result').classList.remove('hidden');
+          $('smp-fix-result').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          toast('Your fixed photo is ready!', 'ok');
+        }
+      });
+    } catch (err) {
+      toast(`Could not fix photo: ${err.message}`, 'danger');
+    }
+  }
+
+  async function runSimple3dPhoto() {
+    if (!state.smp3dPath) {
+      toast('Choose a photo first.', 'danger');
+      return;
+    }
+    const sharp = state.models.find((m) => m.id === 'apple/Sharp' || m.engine === 'ml-sharp');
+    if (sharp && !sharp.downloaded) {
+      toast('Click Download Helper first to install the 3D engine.', 'danger');
+      return;
+    }
+    try {
+      const res = await api('/api/world/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ input_image: state.smp3dPath, device: 'mps' })
+      });
+      handleJobSubmission(res, 'Creating your 3D photo…', () => {
+        const newest = state.history.find((h) => h.media_type === 'world_3d');
+        if (newest) {
+          state.smp3dLoadedUrl = '';
+          loadSimple3dItem(newest);
+          $('smp-3d-result').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          toast('Your 3D photo is ready!', 'ok');
+        }
+      });
+    } catch (err) {
+      toast(`Could not create 3D photo: ${err.message}`, 'danger');
+    }
+  }
+
+  async function exportSimple3dVideo() {
+    if (!state.smp3dViewer || !state.smp3dLoadedUrl) return;
+    const btn = $('smp-3d-export');
+    btn.disabled = true;
+    const mode = state.smp3dMotion === 'manual' ? 'sway' : state.smp3dMotion;
+    toast('Saving a short 3D video clip…');
+    try {
+      const frames = state.smp3dViewer.renderTrajectoryFrames(mode, 72);
+      const res = await api('/api/world/export-video', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          frames,
+          fps: 24,
+          prompt: `3D Photo Video (${state.smp3dName || 'photo'})`,
+          source_world_id: state.smp3dItem?.id || null
+        })
+      });
+      await refreshHistory();
+      toast(`Saved 3D video to My Creations (${fmtTime(res.render_time_sec)}).`, 'ok');
+    } catch (err) {
+      toast(`Could not save video: ${err.message}`, 'danger');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function runSimpleAnimatePhoto() {
+    if (!state.smpAnimPath) {
+      toast('Choose a photo first.', 'danger');
+      return;
+    }
+    const best = pickBestModel('i2v');
+    if (!best) {
+      toast('Click Download Helper first to install a video model.', 'danger');
+      return;
+    }
+    const prompt = $('smp-anim-prompt').value.trim() || 'Subtle natural breathing, warm gentle smile, soft natural eye blink, steady camera';
+    try {
+      const res = await api('/api/generate/video', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt,
+          model: best.id,
+          sync_audio: !!state.smpAnimAudio && !!best.supports_audio,
+          draft_preview: true,
+          frames: 97,
+          strength: 0.75,
+          seed: -1,
+          image_path: state.smpAnimPath
+        })
+      });
+      handleJobSubmission(res, 'Bringing your photo to life…', () => {
+        const newest = state.history.find((h) => h.media_type === 'video');
+        if (newest) {
+          state.smpAnimResult = newest;
+          $('smp-anim-video').src = newest.output_url;
+          $('smp-anim-save').href = newest.output_url;
+          $('smp-anim-result').classList.remove('hidden');
+          $('smp-anim-result').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          toast('Your video is ready!', 'ok');
+        }
+      });
+    } catch (err) {
+      toast(`Could not create video: ${err.message}`, 'danger');
+    }
+  }
+
+  async function runSimpleMakePicture() {
+    const raw = $('smp-pic-prompt').value.trim();
+    if (!raw) {
+      toast('Tap a starter idea or describe your picture first.', 'danger');
+      $('smp-pic-prompt').focus();
+      return;
+    }
+    const best = pickBestModel('image');
+    if (!best) {
+      toast('Click Download Helper first to install a picture model.', 'danger');
+      return;
+    }
+    let prompt = `${raw}, ${state.smpPicLook}`;
+    try {
+      if (state.omlxOnline) {
+        try {
+          const e = await api('/api/enhance', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ raw_prompt: prompt, media_type: 'image', sync_audio: false, preset_id: 'img_auto' })
+          });
+          if (e.enhanced_prompt) prompt = e.enhanced_prompt;
+        } catch {}
+      }
+      const res = await api('/api/generate/image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt, model: best.id, draft_preview: false, input_image: '' })
+      });
+      handleJobSubmission(res, 'Making your picture…', () => {
+        const newest = state.history.find((h) => h.media_type === 'image');
+        if (newest) {
+          state.smpPicResult = newest;
+          $('smp-pic-img').src = newest.output_url;
+          $('smp-pic-save').href = newest.output_url;
+          $('smp-pic-result').classList.remove('hidden');
+          $('smp-pic-result').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          toast('Your picture is ready!', 'ok');
+        }
+      });
+    } catch (err) {
+      toast(`Could not make picture: ${err.message}`, 'danger');
+    }
+  }
+
+  function bindSimpleEvents() {
+    $('open-simple-btn').addEventListener('click', () => applyUiMode('simple'));
+    $('open-studio-btn').addEventListener('click', () => applyUiMode('studio'));
+    $('smp-theme-btn').addEventListener('click', () => applyTheme(state.theme === 'dark' ? 'light' : 'dark'));
+    $('smp-gallery-btn').addEventListener('click', () => openSimpleView('creations'));
+    $('smp-see-all-btn').addEventListener('click', () => openSimpleView('creations'));
+    $('smp-back-btn').addEventListener('click', () => openSimpleView('home'));
+    $('smp-creations-back').addEventListener('click', () => openSimpleView('home'));
+    $('smp-cancel-btn').addEventListener('click', () => killActiveJob(false));
+
+    document.querySelectorAll('[data-smp-go]').forEach((b) => {
+      b.addEventListener('click', () => openSimpleView('task', b.dataset.smpGo));
+    });
+
+    // Creations filter
+    document.querySelectorAll('#smp-creations-filter button').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('#smp-creations-filter button').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        state.smpCreationsFilter = b.dataset.smpFilter;
+        renderSimpleRecentAndCreations();
+      });
+    });
+
+    // Fix a Photo
+    wireDropzone($('smp-fix-drop'), $('smp-fix-input'), (d) => {
+      state.smpFixPath = d.path; state.smpFixUrl = d.url; state.smpFixName = d.filename;
+      state.smpFixMeta = `${d.width}×${d.height}`;
+      state.smpFixResult = null;
+      $('smp-fix-result').classList.add('hidden');
+      renderSimplePickedCard('fix', state.smpFixPath, state.smpFixUrl, state.smpFixName, state.smpFixMeta);
+    });
+    $('smp-fix-replace').addEventListener('click', () => $('smp-fix-input').click());
+    $('smp-fix-clear').addEventListener('click', () => {
+      state.smpFixPath = ''; state.smpFixUrl = ''; state.smpFixName = ''; state.smpFixMeta = '';
+      renderSimplePickedCard('fix', '', '', '', '');
+    });
+    document.querySelectorAll('#smp-fix-styles button').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('#smp-fix-styles button').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        state.smpFixMode = b.dataset.fixMode;
+        state.smpFixPreset = b.dataset.fixPreset;
+      });
+    });
+    $('smp-fix-go').addEventListener('click', runSimpleFixPhoto);
+    $('smp-fix-again').addEventListener('click', () => {
+      state.smpFixPath = ''; state.smpFixUrl = ''; state.smpFixName = ''; state.smpFixMeta = '';
+      $('smp-fix-result').classList.add('hidden');
+      renderSimplePickedCard('fix', '', '', '', '');
+    });
+    $('smp-fix-to-3d').addEventListener('click', () => {
+      const it = state.smpFixResult;
+      if (!it) return;
+      state.smp3dPath = it.output_path || '';
+      state.smp3dUrl = it.output_url || '';
+      state.smp3dName = (it.output_path || 'fixed.png').split('/').pop();
+      state.smp3dMeta = 'From your fixed photo';
+      state.smp3dItem = null;
+      $('smp-3d-result').classList.add('hidden');
+      renderSimplePickedCard('3d', state.smp3dPath, state.smp3dUrl, state.smp3dName, state.smp3dMeta);
+      openSimpleView('task', '3d');
+    });
+
+    // Make a 3D Photo
+    $('smp-3d-dl-btn').addEventListener('click', () => triggerDownloadModel('apple/Sharp'));
+    wireDropzone($('smp-3d-drop'), $('smp-3d-input'), (d) => {
+      state.smp3dPath = d.path; state.smp3dUrl = d.url; state.smp3dName = d.filename;
+      state.smp3dMeta = `${d.width}×${d.height}`;
+      renderSimplePickedCard('3d', state.smp3dPath, state.smp3dUrl, state.smp3dName, state.smp3dMeta);
+    });
+    $('smp-3d-replace').addEventListener('click', () => $('smp-3d-input').click());
+    $('smp-3d-clear').addEventListener('click', () => {
+      state.smp3dPath = ''; state.smp3dUrl = ''; state.smp3dName = ''; state.smp3dMeta = '';
+      renderSimplePickedCard('3d', '', '', '', '');
+    });
+    $('smp-3d-go').addEventListener('click', runSimple3dPhoto);
+    document.querySelectorAll('[data-smp-3d-mode]').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('[data-smp-3d-mode]').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        state.smp3dMotion = b.dataset.smp3dMode;
+        if (state.smp3dViewer) state.smp3dViewer.setMotionMode(state.smp3dMotion);
+      });
+    });
+    $('smp-3d-reset').addEventListener('click', () => state.smp3dViewer?.resetCamera());
+    $('smp-3d-export').addEventListener('click', exportSimple3dVideo);
+
+    // Bring a Photo to Life
+    $('smp-anim-dl-btn').addEventListener('click', () => triggerDownloadModel($('smp-anim-dl-btn').dataset.repo || ''));
+    wireDropzone($('smp-anim-drop'), $('smp-anim-input'), (d) => {
+      state.smpAnimPath = d.path; state.smpAnimUrl = d.url; state.smpAnimName = d.filename;
+      state.smpAnimMeta = `${d.width}×${d.height}`;
+      renderSimplePickedCard('anim', state.smpAnimPath, state.smpAnimUrl, state.smpAnimName, state.smpAnimMeta);
+    });
+    $('smp-anim-replace').addEventListener('click', () => $('smp-anim-input').click());
+    $('smp-anim-clear').addEventListener('click', () => {
+      state.smpAnimPath = ''; state.smpAnimUrl = ''; state.smpAnimName = ''; state.smpAnimMeta = '';
+      renderSimplePickedCard('anim', '', '', '', '');
+    });
+    document.querySelectorAll('#smp-anim-chips button').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('#smp-anim-chips button').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        $('smp-anim-prompt').value = b.dataset.motion || '';
+      });
+    });
+    const toggleSmpAudio = () => {
+      state.smpAnimAudio = !state.smpAnimAudio;
+      $('smp-anim-audio-row').setAttribute('aria-checked', String(state.smpAnimAudio));
+      $('smp-anim-audio-box').classList.toggle('checked', state.smpAnimAudio);
+    };
+    $('smp-anim-audio-row').addEventListener('click', toggleSmpAudio);
+    $('smp-anim-audio-row').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSmpAudio(); }
+    });
+    $('smp-anim-go').addEventListener('click', runSimpleAnimatePhoto);
+    $('smp-anim-again').addEventListener('click', () => {
+      $('smp-anim-video').pause();
+      $('smp-anim-result').classList.add('hidden');
+    });
+
+    // Make a Picture
+    $('smp-pic-dl-btn').addEventListener('click', () => triggerDownloadModel($('smp-pic-dl-btn').dataset.repo || ''));
+    document.querySelectorAll('#smp-pic-ideas button').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('#smp-pic-ideas button').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        $('smp-pic-prompt').value = b.dataset.idea || '';
+      });
+    });
+    document.querySelectorAll('#smp-pic-looks button').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('#smp-pic-looks button').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        state.smpPicLook = b.dataset.look || state.smpPicLook;
+      });
+    });
+    $('smp-pic-go').addEventListener('click', runSimpleMakePicture);
+    $('smp-pic-again').addEventListener('click', () => {
+      $('smp-pic-result').classList.add('hidden');
+      $('smp-pic-prompt').focus();
+    });
+    $('smp-pic-to-3d').addEventListener('click', () => {
+      const it = state.smpPicResult;
+      if (!it) return;
+      state.smp3dPath = it.output_path || '';
+      state.smp3dUrl = it.output_url || '';
+      state.smp3dName = (it.output_path || 'picture.png').split('/').pop();
+      state.smp3dMeta = 'From your new picture';
+      state.smp3dItem = null;
+      $('smp-3d-result').classList.add('hidden');
+      renderSimplePickedCard('3d', state.smp3dPath, state.smp3dUrl, state.smp3dName, state.smp3dMeta);
+      openSimpleView('task', '3d');
+    });
+    $('smp-pic-to-anim').addEventListener('click', () => {
+      const it = state.smpPicResult;
+      if (!it) return;
+      state.smpAnimPath = it.output_path || '';
+      state.smpAnimUrl = it.output_url || '';
+      state.smpAnimName = (it.output_path || 'picture.png').split('/').pop();
+      state.smpAnimMeta = 'From your new picture';
+      $('smp-anim-result').classList.add('hidden');
+      renderSimplePickedCard('anim', state.smpAnimPath, state.smpAnimUrl, state.smpAnimName, state.smpAnimMeta);
+      openSimpleView('task', 'animate');
+    });
+  }
+
   /* ---------------- Event Binding ---------------- */
   function bindEvents() {
+    bindSimpleEvents();
     // Tabs
     document.querySelectorAll('.nav-tab').forEach((b) => b.addEventListener('click', () => switchTab(b.dataset.tab)));
 
@@ -3415,6 +4074,27 @@
       if (!imgEntry) return;
       const file = imgEntry.getAsFile();
       if (!file) return;
+      if (state.uiMode === 'simple') {
+        if (state.smpView !== 'task' || !['fix', '3d', 'animate'].includes(state.smpTask)) return;
+        try {
+          const d = await uploadFile(file);
+          if (!d) return;
+          if (state.smpTask === 'fix') {
+            state.smpFixPath = d.path; state.smpFixUrl = d.url; state.smpFixName = d.filename;
+            state.smpFixMeta = `${d.width}×${d.height}`;
+            renderSimplePickedCard('fix', state.smpFixPath, state.smpFixUrl, state.smpFixName, state.smpFixMeta);
+          } else if (state.smpTask === '3d') {
+            state.smp3dPath = d.path; state.smp3dUrl = d.url; state.smp3dName = d.filename;
+            state.smp3dMeta = `${d.width}×${d.height}`;
+            renderSimplePickedCard('3d', state.smp3dPath, state.smp3dUrl, state.smp3dName, state.smp3dMeta);
+          } else if (state.smpTask === 'animate') {
+            state.smpAnimPath = d.path; state.smpAnimUrl = d.url; state.smpAnimName = d.filename;
+            state.smpAnimMeta = `${d.width}×${d.height}`;
+            renderSimplePickedCard('anim', state.smpAnimPath, state.smpAnimUrl, state.smpAnimName, state.smpAnimMeta);
+          }
+        } catch (err) { toast(`Paste upload failed: ${err.message}`, 'danger'); }
+        return;
+      }
       if (!['easy', 'enhance', 'image', 'video', 'scene', 'world'].includes(state.tab)) return;
       try {
         const d = await uploadFile(file);
@@ -3458,6 +4138,15 @@
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         if (document.querySelector('.modal-backdrop:not(.hidden)')) return;
         e.preventDefault();
+        if (state.uiMode === 'simple') {
+          if (state.smpView === 'task') {
+            if (state.smpTask === 'fix') runSimpleFixPhoto();
+            else if (state.smpTask === '3d') runSimple3dPhoto();
+            else if (state.smpTask === 'animate') runSimpleAnimatePhoto();
+            else if (state.smpTask === 'picture') runSimpleMakePicture();
+          }
+          return;
+        }
         if (state.tab === 'easy') runEasyGenerate();
         else if (state.tab === 'image') runImageGenerate();
         else if (state.tab === 'video') runVideoGenerate();
@@ -3527,11 +4216,13 @@
     bindEvents();
     addLog('AI Media Studio UI initialized.');
 
-    // Render initial tab immediately
-    switchTab(state.tab);
+    // Render initial mode & tab immediately
+    applyUiMode(state.uiMode);
 
     await Promise.allSettled([refreshStatus(), refreshModels(), refreshPresets(), refreshHistory(), refreshAppVersions()]);
     renderEasyAutoLine();
+    renderSimpleDownloadBoxes();
+    renderSimpleRecentAndCreations();
 
     // 4s visibility-aware poll
     setInterval(() => {
