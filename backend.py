@@ -127,7 +127,7 @@ async def lifespan(_app: FastAPI):
         pass
 
 
-app = FastAPI(title="AI Media Studio", version="1.5.0", lifespan=lifespan)
+app = FastAPI(title="AI Media Studio", version="1.5.1", lifespan=lifespan)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "::1"])
 
 
@@ -318,6 +318,7 @@ class ImageGenReq(BaseModel):
     guidance: float = Field(default=0.0, ge=0.0, le=10.0)
     mlx_low_ram: bool | None = None
     use_seedvr2_hq: bool = True
+    real_camera_finish: bool = False
 
 
 class VideoGenReq(BaseModel):
@@ -1390,6 +1391,7 @@ def api_generate_image(req: ImageGenReq) -> dict[str, Any]:
             guidance=req.guidance,
             mlx_low_ram=req.mlx_low_ram,
             use_seedvr2_hq=req.use_seedvr2_hq,
+            real_camera_finish=req.real_camera_finish,
         )
         return _job_start_response(job_id)
     except RuntimeError as exc:
@@ -1471,7 +1473,7 @@ def api_workspace_export() -> Response:
     safe_cfg = {k: v for k, v in cfg.items() if "token" not in k.lower() and "key" not in k.lower()}
     history = load_history()
     payload = {
-        "version": "1.5.0",
+        "version": "1.5.1",
         "config": safe_cfg,
         "custom_presets": load_custom_presets(),
         "favorites": [h.get("id") for h in history if h.get("favorite")],

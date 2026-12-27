@@ -33,6 +33,7 @@
     'w3d-clean-btn': { title: 'Level Floor & Prune Floaters', body: 'Automatically aligns the room floor plane with RANSAC and removes floating outlier splats.' },
     'w3d-export-spz-btn': { title: 'Export Compressed .SPZ', body: 'Compresses the active .PLY Gaussian Splat into Niantic .SPZ format (~10× smaller file size).' },
     'sys-rt-room360': { title: '360° Room Engine', body: 'Green when Apple Metal Brush and pycolmap/COLMAP SfM are installed for full 360° room reconstruction.' },
+    'smp-pic-camera-finish-row': { title: 'True Camera Finish', body: 'Applies a fast 35mm optical calibration (highlight roll-off, neutral Leica/Portra color, subtle lens vignette & midtone grain) and anti-AI documentary prompting.' },
     'smp-theme-btn': { title: 'Switch Appearance', body: 'Toggle between Dark and Light mode. Also updates the native macOS window frame to match.' },
     'open-studio-btn': { title: 'Studio Mode', body: 'Switch to the full workspace with pro sliders, LoRAs, multi-shot scenes, model manager, and logs.', meta: 'Shortcut: ⌘⇧E' },
     'smp-cancel-btn': { title: 'Cancel Job', body: 'Immediately stops the active render or download and frees unified memory.' },

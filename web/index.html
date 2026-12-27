@@ -164,7 +164,7 @@
         <div class="sys-section-label">Maintenance &amp; Updates</div>
 
         <div style="display:flex; flex-direction:column; gap:6px; padding-top:4px;">
-          <div class="sys-row-sub" id="sys-app-versions" style="text-align:center;">v1.5.0</div>
+          <div class="sys-row-sub" id="sys-app-versions" style="text-align:center;">v1.5.1</div>
           <a class="btn btn-sm btn-signal btn-full hidden" id="sys-release-link" href="#" target="_blank" rel="noopener">Download Update</a>
           <button class="btn btn-sm btn-primary btn-full hidden" id="sys-release-download-btn" type="button">Download &amp; Verify Update</button>
           <button class="btn btn-sm btn-easy-return btn-full" id="sys-easy-mode-btn" type="button">&larr; Switch to Easy Mode</button>
@@ -1492,7 +1492,7 @@
         </div>
 
         <footer class="smp-footer" id="smp-footer">
-          AI Media Studio <span id="smp-version-label">v1.5.0</span> · 100% On-Device · &#8984;K Commands · &#8984;&#8679;E Studio Mode
+          AI Media Studio <span id="smp-version-label">v1.5.1</span> · 100% On-Device · &#8984;K Commands · &#8984;&#8679;E Studio Mode
         </footer>
       </section>
 
@@ -1801,29 +1801,35 @@
           <div class="smp-step">
             <div class="smp-step-label">1. Starter ideas (optional — tap any one)</div>
             <div class="smp-chip-grid" id="smp-pic-ideas">
-              <button class="smp-chip" type="button" data-idea="Cozy wooden log cabin in quiet pine woods during soft snowfall, warm golden light glowing from windows">Cozy Snowy Cabin</button>
-              <button class="smp-chip" type="button" data-idea="Happy golden retriever sitting in a sunny backyard meadow, warm afternoon light, clear friendly eyes">Happy Golden Retriever</button>
-              <button class="smp-chip" type="button" data-idea="Peaceful ocean beach at golden sunset with gentle rolling waves, warm orange and pink sky, soft sand">Sunset Ocean Beach</button>
-              <button class="smp-chip" type="button" data-idea="Lush spring flower garden in morning sunlight with colorful tulips, lavender, and a stone pathway">Spring Flower Garden</button>
-              <button class="smp-chip" type="button" data-idea="Vintage red 1960s classic convertible parked along a scenic coastal road on a bright clear day">Vintage Red Classic Car</button>
+              <button class="smp-chip" type="button" data-idea="Unedited candid 35mm photo of a weathered cedar cabin in pine woods after light snow, overcast winter daylight, footprints in driveway">Snowy Woods Cabin</button>
+              <button class="smp-chip" type="button" data-idea="Candid backyard photo of a golden retriever squinting slightly in afternoon sun, slightly unkempt fur, worn wooden fence in soft focus">Golden Retriever</button>
+              <button class="smp-chip" type="button" data-idea="Handheld 35mm coastal photograph of choppy waves and muted overcast sunset, natural wet sand footprints, faint sea mist on lens">Quiet Ocean Beach</button>
+              <button class="smp-chip" type="button" data-idea="Morning snapshot of a slightly overgrown garden path with tulips, damp flagstones, dappled shade from nearby maple trees">Morning Garden</button>
+              <button class="smp-chip" type="button" data-idea="Documentary street photograph of a slightly dusty 1966 red convertible parked by a concrete overlook on a breezy afternoon, chrome reflections">Vintage Red Car</button>
             </div>
           </div>
 
           <div class="smp-step">
             <div class="smp-step-label">2. Pick a look</div>
             <div class="smp-choice-grid cols-3" id="smp-pic-looks">
-              <button class="smp-choice active" type="button" data-look="natural realistic photograph, crisp clear detail, authentic lighting">
+              <button class="smp-choice active" type="button" data-camera-finish="1" data-look="candid unedited 35mm photograph, natural available light, authentic texture and natural imperfections, Kodak Portra 400 color science, shot on 50mm lens">
                 <strong>Real Photo</strong>
-                <span>Looks like it was taken on a camera.</span>
+                <span>Unedited 35mm camera realism.</span>
               </button>
-              <button class="smp-choice" type="button" data-look="warm classic oil painting, soft brushstrokes, timeless gallery lighting">
+              <button class="smp-choice" type="button" data-camera-finish="0" data-look="warm classic oil painting, soft brushstrokes, timeless gallery lighting">
                 <strong>Warm Painting</strong>
                 <span>Rich painted look with warm color.</span>
               </button>
-              <button class="smp-choice" type="button" data-look="clean studio portrait, sharp focus, soft flattering natural light">
+              <button class="smp-choice" type="button" data-camera-finish="1" data-look="candid natural light portrait shot on Leica 50mm f/2, realistic skin pores and natural hair texture, unretouched authentic lighting">
                 <strong>Clean Portrait</strong>
-                <span>Clear, bright, flattering close-up.</span>
+                <span>Unretouched natural-light portrait.</span>
               </button>
+            </div>
+            <div class="smp-toggle-row" id="smp-pic-camera-finish-row" role="checkbox" aria-checked="true" tabindex="0" style="margin-top:8px;">
+              <span><strong>True Camera Finish</strong> — subtle 35mm highlight roll-off, neutral color &amp; organic sensor grain to remove AI gloss</span>
+              <span class="chk-box checked smp-chk-lg" id="smp-pic-camera-finish-box">
+                <svg class="ico ico-sm" viewBox="0 0 12 12"><path d="M2 6l3 3 5-6" stroke-width="2"/></svg>
+              </span>
             </div>
             <div class="smp-my-looks-wrap" id="smp-my-looks-wrap">
               <div class="smp-my-looks" id="smp-my-looks"></div>

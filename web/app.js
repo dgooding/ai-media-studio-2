@@ -186,7 +186,8 @@
     smpAnimMeta: '',
     smpAnimAudio: true,
     smpAnimResult: null,
-    smpPicLook: 'natural realistic photograph, crisp clear detail, authentic lighting',
+    smpPicLook: 'candid unedited 35mm photograph, natural available light, authentic texture and natural imperfections, Kodak Portra 400 color science, shot on 50mm lens',
+    smpPicCameraFinish: true,
     smpPicResult: null,
     smpOnboardDismissed: false,
     smpRamWarnDismissed: false,
@@ -4020,7 +4021,12 @@
           const e = await api('/api/enhance', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ raw_prompt: prompt, media_type: 'image', sync_audio: false, preset_id: 'img_auto' })
+            body: JSON.stringify({
+              raw_prompt: prompt,
+              media_type: 'image',
+              sync_audio: false,
+              preset_id: state.smpPicCameraFinish ? 'img_true_camera' : 'img_auto'
+            })
           });
           if (e.enhanced_prompt) prompt = e.enhanced_prompt;
         } catch {}
@@ -4032,6 +4038,7 @@
           prompt,
           model: best.id,
           draft_preview: false,
+          real_camera_finish: !!state.smpPicCameraFinish,
           input_image: state.smpPicRefPath || '',
           image_strength: state.smpPicRefPath ? Number(state.smpPicRefStrength || 0.6) : 0.75
         })
@@ -4465,11 +4472,32 @@
         $('smp-pic-prompt').value = b.dataset.idea || '';
       });
     });
+    const syncCameraFinishUi = () => {
+      const row = $('smp-pic-camera-finish-row');
+      const box = $('smp-pic-camera-finish-box');
+      if (row) row.setAttribute('aria-checked', state.smpPicCameraFinish ? 'true' : 'false');
+      if (box) box.classList.toggle('checked', !!state.smpPicCameraFinish);
+    };
+    const camFinishRow = $('smp-pic-camera-finish-row');
+    if (camFinishRow) {
+      const toggleCamFinish = () => {
+        state.smpPicCameraFinish = !state.smpPicCameraFinish;
+        syncCameraFinishUi();
+      };
+      camFinishRow.addEventListener('click', toggleCamFinish);
+      camFinishRow.addEventListener('keydown', (e) => {
+        if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); toggleCamFinish(); }
+      });
+    }
     document.querySelectorAll('#smp-pic-looks button').forEach((b) => {
       b.addEventListener('click', () => {
         document.querySelectorAll('#smp-pic-looks button').forEach((x) => x.classList.remove('active'));
         b.classList.add('active');
         state.smpPicLook = b.dataset.look || state.smpPicLook;
+        if (b.dataset.cameraFinish !== undefined) {
+          state.smpPicCameraFinish = b.dataset.cameraFinish !== '0';
+          syncCameraFinishUi();
+        }
         renderCustomLooks();
       });
     });

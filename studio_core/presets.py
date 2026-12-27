@@ -17,6 +17,20 @@ IMAGE_PRESETS: list[dict[str, str]] = [
         "fallback_template": "{prompt}, photographed on a 50mm f/1.8 lens with directional natural lighting, crisp surface texture, and shallow depth of field.",
     },
     {
+        "id": "img_true_camera",
+        "name": "True Camera (Anti-AI)",
+        "media_type": "image",
+        "short_desc": "Unedited 35mm candid documentary photo — zero glossy AI artifacts.",
+        "directive": (
+            "Unedited candid 35mm documentary photograph shot on a Leica M11 or Kodak Portra 400. "
+            "Natural available ambient light, authentic skin pores, stray hairs, natural fabric creases, "
+            "slight lived-in background clutter, realistic shadow falloff, subtle optical grain, true-to-life "
+            "neutral colors. Strictly avoid AI buzzwords (no '8k', 'masterpiece', 'hyperrealistic', 'cinematic', "
+            "'dramatic', 'ethereal', 'studio gloss', 'perfect symmetry', or airbrushed skin)."
+        ),
+        "fallback_template": "Unedited candid 35mm photograph, Kodak Portra 400, natural available ambient light: {prompt}. Authentic skin and fabric micro-texture, natural imperfections, slight lived-in background, realistic shadow falloff, subtle optical grain, neutral true-to-life color.",
+    },
+    {
         "id": "img_editorial_portrait",
         "name": "Editorial Portrait (85mm f/1.4)",
         "media_type": "image",

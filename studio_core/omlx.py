@@ -516,11 +516,19 @@ def enhance_prompt_local(
             + "Output ONLY the final motion prompt paragraph, no preamble."
         )
     else:
+        anti_ai_guard = (
+            "Keep the tone strictly unedited, documentary, and candid — do NOT add 'cinematic', 'dramatic', "
+            "'glowing', 'ethereal', 'flawless', 'symmetrical', 'glossy', or airbrushed beauty language; "
+            "include natural imperfections, ambient lighting falloff, and lived-in realism. "
+            if preset.get("id") == "img_true_camera"
+            else ""
+        )
         system_msg = (
             "You are an art director and cinematographer for local MLX image models (Z-Image Turbo / FLUX / Qwen Image). "
             "Rewrite the user's rough idea into ONE vivid, cohesive paragraph leading with camera/lens setup, subject & action, "
             "environment, lighting architecture, surface micro-textures, and color/film stock. "
             "Never use vague buzzwords like '8k', 'masterpiece', 'hyperrealistic', or 'unreal engine'. "
+            f"{anti_ai_guard}"
             f"Directed style preset ({preset['name']}): {directive} "
             "Output ONLY the final prompt paragraph, no preamble, no bullet lists."
         )

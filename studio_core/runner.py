@@ -1531,6 +1531,7 @@ def build_image_job_args(
     image_strength: float = 0.75,
     parent_id: str | None = None,
     use_seedvr2_hq: bool = False,
+    real_camera_finish: bool = False,
     guidance: float = 0.0,
     mlx_low_ram: bool | None = None,
 ) -> tuple[list[str], dict[str, Any]]:
@@ -1673,6 +1674,7 @@ def build_image_job_args(
         "output_url": f"/outputs/{out_path.name}",
         "parent_id": parent_id,
         "use_seedvr2_hq": bool(use_seedvr2_hq),
+        "real_camera_finish": bool(real_camera_finish),
     }
     return cmd, meta
 
@@ -1930,6 +1932,15 @@ def start_image_job(**kwargs: Any) -> str:
                         meta["output_path"] = str(upscaled_path)
                         meta["output_url"] = f"/outputs/{upscaled_path.name}"
                         meta["upscaled_with"] = "AbstractFramework/seedvr2-3b-8bit"
+
+            if meta.get("real_camera_finish"):
+                try:
+                    from .photo_finish import apply_real_camera_finish
+
+                    apply_real_camera_finish(Path(meta["output_path"]), strength=1.0)
+                    JOB_MANAGER._emit(job_id, "log", {"line": "[PHOTO-FINISH] Applied True Camera 35mm optical finish."})
+                except Exception as exc:
+                    JOB_MANAGER._emit(job_id, "log", {"line": f"[PHOTO-FINISH] Skipped: {exc}"})
 
             elapsed_sec = round(max(0.0, time.monotonic() - render_started), 2)
             meta["render_time_sec"] = elapsed_sec
@@ -2888,7 +2899,7 @@ def get_app_versions() -> dict[str, Any]:
             ltx_ver = m.group(1)
 
     return {
-        "studio_version": "1.5.0",
+        "studio_version": "1.5.1",
         "studio_commit": studio_commit,
         "mlx_gen": mlx_gen_ver,
         "ltx_2_mlx": ltx_ver,
