@@ -801,3 +801,167 @@ def diagnose_photo_local(image_path: str | Path, preset: str = "ultra_10000x") -
             "fallback": True,
             "model_id": None,
         }
+
+
+SCENE_PRESETS: dict[str, list[dict[str, Any]]] = {
+    "arc": [
+        {
+            "shot": "WIDE",
+            "binding": "replace",
+            "strength": 0.95,
+            "frame_tpl": "Wide establishing shot, full body and environment clearly visible, {brief}",
+            "relay": "Slow cinematic push-in across the scene establishing subject and space",
+        },
+        {
+            "shot": "MEDIUM",
+            "binding": "guide",
+            "strength": 0.75,
+            "frame_tpl": "Medium tracking shot, same subject, outfit, and lighting in dynamic mid-action pose, {brief}",
+            "relay": "Smooth dolly arc left following subject motion continuously",
+        },
+        {
+            "shot": "CLOSE-UP",
+            "binding": "guide",
+            "strength": 0.90,
+            "frame_tpl": "Dramatic close-up portrait, exact same face, styling, and rim lighting, shallow depth of field, {brief}",
+            "relay": "Tighten smoothly onto the subject's expression and key lighting",
+        },
+    ],
+    "sheet": [
+        {
+            "shot": "FRONT",
+            "binding": "replace",
+            "strength": 0.95,
+            "frame_tpl": "Straight-on front view, clear neutral stance, balanced lighting, sharp wardrobe details, {brief}",
+            "relay": "Steady front hold transitioning into a smooth quarter turn",
+        },
+        {
+            "shot": "3/4 TURN",
+            "binding": "guide",
+            "strength": 0.75,
+            "frame_tpl": "Three-quarter angle view, identical face, hair, clothing seams, and lighting palette, {brief}",
+            "relay": "Continuous turntable orbit revealing three-quarter silhouette",
+        },
+        {
+            "shot": "PROFILE",
+            "binding": "guide",
+            "strength": 0.75,
+            "frame_tpl": "Crisp 90-degree side profile view, matching facial structure, outfit details, and lighting, {brief}",
+            "relay": "Smooth camera sweep continuing around the side profile",
+        },
+        {
+            "shot": "OVER-SHLDR",
+            "binding": "guide",
+            "strength": 0.90,
+            "frame_tpl": "Over-the-shoulder three-quarter rear angle looking into the scene ahead, wardrobe back and rim light preserved, {brief}",
+            "relay": "Settle behind the shoulder revealing the environment ahead",
+        },
+    ],
+    "orbit": [
+        {
+            "shot": "LOW WIDE",
+            "binding": "replace",
+            "strength": 0.95,
+            "frame_tpl": "Low-angle wide shot looking slightly upward, dramatic perspective, full environment framing, {brief}",
+            "relay": "Crane rising smoothly from low ground angle to eye level",
+        },
+        {
+            "shot": "DOLLY-IN",
+            "binding": "guide",
+            "strength": 0.75,
+            "frame_tpl": "Waist-up dolly-in shot, identical subject and wardrobe, subtle motion in hair and fabric, {brief}",
+            "relay": "Steady forward dolly pivoting slightly toward the right side",
+        },
+        {
+            "shot": "SIDE TRACK",
+            "binding": "guide",
+            "strength": 0.75,
+            "frame_tpl": "Lateral side-tracking shot, subject in motion past foreground depth cues, matching lighting, {brief}",
+            "relay": "Sweep laterally with natural motion blur behind foreground edges",
+        },
+        {
+            "shot": "HIGH REVEAL",
+            "binding": "guide",
+            "strength": 0.90,
+            "frame_tpl": "Elevated high-angle reveal capturing the full scene scale and lingering shadows, {brief}",
+            "relay": "Pull upward smoothly into the closing high establishing frame",
+        },
+    ],
+}
+
+
+def plan_scene_beats_local(
+    brief: str,
+    preset: str = "arc",
+    count: int = 0,
+) -> dict[str, Any]:
+    """Break a scene brief into consistent multi-angle shot prompts and motion relay beats offline."""
+    clean_brief = (brief or "").strip() or "Cinematic subject under dramatic directional lighting, consistent wardrobe and palette"
+    preset_key = preset if preset in SCENE_PRESETS else "arc"
+    base_tpls = SCENE_PRESETS[preset_key]
+
+    target_count = int(count) if count and 2 <= int(count) <= 6 else len(base_tpls)
+    fallback_beats: list[dict[str, Any]] = []
+    for i in range(target_count):
+        tpl = base_tpls[min(i, len(base_tpls) - 1)]
+        if i == 0:
+            binding, strength = "replace", 0.95
+        elif i == target_count - 1:
+            binding, strength = "guide", 0.90
+        else:
+            binding, strength = "guide", 0.75
+        fallback_beats.append(
+            {
+                "shot": tpl["shot"],
+                "prompt": tpl["frame_tpl"].format(brief=clean_brief),
+                "relay": tpl["relay"],
+                "binding": binding,
+                "strength": strength,
+            }
+        )
+
+    status = get_omlx_status(timeout=1.2)
+    if not status.get("online"):
+        return {"beats": fallback_beats, "fallback": True, "model_id": None}
+
+    try:
+        shot_list = ", ".join(b["shot"] for b in fallback_beats)
+        sys_msg = (
+            "You are a film director designing keyframes for FLUX.2 edit-reference and LTX-2.3 multi-keyframe video. "
+            "Respond with strict JSON only: "
+            '{"beats":[{"shot":"SHORT LABEL","prompt":"single-frame visual description keeping exact same character/outfit/lighting","relay":"present-tense camera and subject motion bridge to the next beat"}]}'
+        )
+        usr_msg = (
+            f"Scene brief: {clean_brief}\n"
+            f"Preset: {preset_key}\n"
+            f"Create exactly {target_count} sequential beats with shot labels: {shot_list}. "
+            "Keep character identity, wardrobe, and lighting identical across every beat; only change camera angle, framing, and pose. "
+            "Keep each prompt under 45 words and each relay under 20 words."
+        )
+        raw, model_id = _chat_completion(
+            [{"role": "system", "content": sys_msg}, {"role": "user", "content": usr_msg}],
+            max_tokens=900,
+            temperature=0.45,
+            timeout=35.0,
+        )
+        parsed = _extract_json_block(raw)
+        items = parsed.get("beats") if isinstance(parsed, dict) else None
+        if not isinstance(items, list) or len(items) < 2:
+            return {"beats": fallback_beats, "fallback": True, "model_id": model_id}
+
+        merged: list[dict[str, Any]] = []
+        for i in range(target_count):
+            fb = fallback_beats[i]
+            src = items[i] if i < len(items) and isinstance(items[i], dict) else {}
+            merged.append(
+                {
+                    "shot": str(src.get("shot") or fb["shot"]).strip().upper()[:14],
+                    "prompt": str(src.get("prompt") or fb["prompt"]).strip(),
+                    "relay": str(src.get("relay") or fb["relay"]).strip(),
+                    "binding": fb["binding"],
+                    "strength": fb["strength"],
+                }
+            )
+        return {"beats": merged, "fallback": False, "model_id": model_id}
+    except Exception:
+        return {"beats": fallback_beats, "fallback": True, "model_id": None}

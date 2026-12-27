@@ -57,6 +57,7 @@ from studio_core.omlx import (
     get_omlx_status,
     inspect_output_local,
     offload_omlx_if_needed,
+    plan_scene_beats_local,
     recommend_settings_local,
     restore_omlx_after_offload,
     suggest_i2v_motion_local,
@@ -72,6 +73,7 @@ from studio_core.runner import (
     start_enhance_job,
     start_image_job,
     start_promote_hq_job,
+    start_scene_cuts_job,
     start_video_job,
 )
 
@@ -273,6 +275,44 @@ class EnhancePhotoReq(BaseModel):
     ai_strength: float = Field(default=0.28, ge=0.10, le=0.55)
     prompt: str = ""
     use_qwen_vision: bool = True
+    seed: int = -1
+
+
+class ScenePlanReq(BaseModel):
+    brief: str
+    preset: str = "arc"
+    count: int = Field(default=0, ge=0, le=6)
+
+
+class SceneBeatImageReq(BaseModel):
+    prompt: str
+    model: str = "darknight9121/FLUX.2-klein-base-9B-bucket-uncensored"
+    reference_images: list[str] = Field(default_factory=list)
+    draft_preview: bool = True
+    width: int = 0
+    height: int = 0
+    steps: int = 0
+    seed: int = -1
+
+
+class SceneKeyframeSpec(BaseModel):
+    path: str
+    frame: str | int = "0"
+    strength: float = Field(default=0.85, ge=0.1, le=1.0)
+    binding: str = "guide"
+
+
+class SceneRenderReq(BaseModel):
+    prompt: str = ""
+    model: str = "MLXBits/ltx-2.3-10eros-v1.3-dmd-mlx-q4"
+    mode: str = "continuous"
+    keyframes: list[SceneKeyframeSpec]
+    segments: list[str] = Field(default_factory=list)
+    sync_audio: bool = True
+    draft_preview: bool = True
+    width: int = 0
+    height: int = 0
+    frames: int = 97
     seed: int = -1
 
 
@@ -607,6 +647,83 @@ def api_qwen_recommend(req: QwenRecommendReq) -> dict[str, Any]:
 def api_qwen_diagnose_photo(req: QwenDiagnosePhotoReq) -> dict[str, Any]:
     resolved = _resolve_studio_media_path(req.image_path)
     return diagnose_photo_local(resolved, req.preset)
+
+
+@app.post("/api/scene/plan")
+def api_scene_plan(req: ScenePlanReq) -> dict[str, Any]:
+    return plan_scene_beats_local(req.brief, req.preset, req.count)
+
+
+@app.post("/api/scene/beat-image")
+def api_scene_beat_image(req: SceneBeatImageReq) -> dict[str, Any]:
+    try:
+        resolved_refs = [str(_resolve_studio_media_path(p)) for p in req.reference_images if p.strip()]
+        job_id = start_image_job(
+            prompt=req.prompt,
+            model=req.model,
+            reference_images=resolved_refs,
+            draft_preview=req.draft_preview,
+            width=req.width,
+            height=req.height,
+            steps=req.steps,
+            seed=req.seed,
+        )
+        return _job_start_response(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/scene/render")
+def api_scene_render(req: SceneRenderReq) -> dict[str, Any]:
+    if len(req.keyframes) < 2:
+        raise HTTPException(status_code=400, detail="Add at least 2 shot images before rendering a dynamic scene.")
+    try:
+        kfs: list[dict[str, Any]] = []
+        for kf in req.keyframes:
+            resolved = str(_resolve_studio_media_path(kf.path))
+            binding = kf.binding if kf.binding in {"auto", "replace", "guide"} else "guide"
+            kfs.append(
+                {
+                    "path": resolved,
+                    "frame": str(kf.frame),
+                    "strength": float(kf.strength),
+                    "binding": binding,
+                }
+            )
+        segs = [s.strip() for s in req.segments if s and s.strip()]
+        if req.mode == "cuts":
+            job_id = start_scene_cuts_job(
+                prompt=req.prompt,
+                model=req.model,
+                keyframes=kfs,
+                segments=segs,
+                sync_audio=req.sync_audio,
+                draft_preview=req.draft_preview,
+                width=req.width,
+                height=req.height,
+                frames_per_cut=49 if req.draft_preview else 73,
+                seed=req.seed,
+            )
+        else:
+            job_id = start_video_job(
+                prompt=req.prompt or " | ".join(segs) or "Smooth dynamic camera movement connecting the keyframes",
+                model=req.model,
+                keyframes=kfs,
+                segments=segs,
+                sync_audio=req.sync_audio,
+                draft_preview=req.draft_preview,
+                width=req.width,
+                height=req.height,
+                frames=req.frames,
+                seed=req.seed,
+            )
+        return _job_start_response(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.post("/api/enhance/photo")

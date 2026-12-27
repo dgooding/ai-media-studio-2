@@ -8,6 +8,7 @@ import json
 import os
 import random
 import re
+import shutil
 import signal
 import subprocess
 import threading
@@ -1026,6 +1027,21 @@ def _ensure_model_available(model_id: str) -> dict[str, Any] | None:
     return entry
 
 
+def _find_ffmpeg_bin() -> str:
+    venv_ffmpeg = STUDIO_HOME / ".venv" / "bin" / "ffmpeg"
+    if venv_ffmpeg.is_file() and venv_ffmpeg.stat().st_mode & 0o111:
+        return str(venv_ffmpeg)
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    hb_ffmpeg = Path("/opt/homebrew/bin/ffmpeg")
+    if hb_ffmpeg.is_file():
+        return str(hb_ffmpeg)
+    import imageio_ffmpeg
+
+    return imageio_ffmpeg.get_ffmpeg_exe()
+
+
 def build_image_job_args(
     *,
     prompt: str,
@@ -1038,6 +1054,7 @@ def build_image_job_args(
     steps: int = 0,
     seed: int = -1,
     input_image: str = "",
+    reference_images: list[str] | None = None,
     image_strength: float = 0.75,
     parent_id: str | None = None,
     use_seedvr2_hq: bool = False,
@@ -1061,7 +1078,8 @@ def build_image_job_args(
         else:
             steps = 4 if draft_preview else 12
 
-    if input_image:
+    refs = [str(Path(p).expanduser().resolve()) for p in (reference_images or []) if str(p).strip()]
+    if input_image or refs:
         steps = max(steps, 8)
 
     OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -1124,8 +1142,24 @@ def build_image_job_args(
         cmd.extend(["--family", entry["family"]])
 
     is_edit_model = "edit" in model.lower() or "edit" in model_arg.lower()
+    is_flux2_family = bool(
+        not use_mflux_flux1
+        and (
+            (entry and entry.get("family") == "flux2")
+            or any(tok in model.lower() for tok in ("flux2", "flux.2", "klein"))
+        )
+    )
     strength_val: float | None = None
-    if input_image:
+    if refs:
+        if is_flux2_family:
+            i2i_mode = "multi-reference" if len(refs) >= 2 else "edit-reference"
+            cmd.extend(["--i2i-mode", i2i_mode, "--images", *refs])
+        else:
+            img_flag = "--image-path" if use_mflux_flux1 else "--image"
+            cmd.extend([img_flag, refs[0]])
+            strength_val = 0.65
+            cmd.extend(["--image-strength", str(strength_val)])
+    elif input_image:
         img_flag = "--image-path" if use_mflux_flux1 else "--image"
         cmd.extend([img_flag, str(Path(input_image).expanduser().resolve())])
         if not is_edit_model:
@@ -1147,7 +1181,7 @@ def build_image_job_args(
     meta = {
         "id": item_id,
         "media_type": "image",
-        "mode": "i2i" if input_image else "t2i",
+        "mode": "scene_beat" if refs else ("i2i" if input_image else "t2i"),
         "prompt": prompt,
         "model": model,
         "lora": lora.strip() or None,
@@ -1157,7 +1191,8 @@ def build_image_job_args(
         "height": h,
         "steps": steps,
         "seed": resolved_seed,
-        "input_image": input_image or None,
+        "input_image": input_image or (refs[0] if refs else None),
+        "reference_images": refs or None,
         "image_strength": strength_val,
         "guidance": effective_guidance if effective_guidance > 0 else None,
         "mlx_low_ram": mlx_low_ram,
@@ -1184,6 +1219,8 @@ def build_video_job_args(
     seed: int = -1,
     image_path: str = "",
     end_image_path: str = "",
+    keyframes: list[dict[str, Any]] | None = None,
+    segments: list[str] | None = None,
     strength: float = 0.85,
     parent_id: str | None = None,
 ) -> tuple[list[str], dict[str, Any]]:
@@ -1206,9 +1243,13 @@ def build_video_job_args(
         raw_frames = int(frames)
     snapped_frames = _snap_ltx_frames(raw_frames)
 
+    clean_kfs = [kf for kf in (keyframes or []) if isinstance(kf, dict) and str(kf.get("path") or "").strip()]
+    clean_segs = [str(s).strip() for s in (segments or []) if str(s).strip()]
+
     if width <= 0 or height <= 0:
-        if image_path:
-            iw, ih = _read_image_dims(image_path)
+        ref_for_dims = image_path or (str(clean_kfs[0]["path"]) if clean_kfs else "")
+        if ref_for_dims:
+            iw, ih = _read_image_dims(ref_for_dims)
             w, h = _aspect_video_dims(iw, ih, draft_preview)
         else:
             w, h = (512, 288) if draft_preview else (1280, 704)
@@ -1267,12 +1308,24 @@ def build_video_job_args(
             )
             if local_snaps:
                 cmd.extend(["--gemma", str(local_snaps[0])])
-        if image_path:
-            img_resolved = str(Path(image_path).expanduser().resolve())
-            cmd.extend(["--image", img_resolved, "0", str(round(float(strength), 3)), "auto"])
-        if end_image_path:
-            end_resolved = str(Path(end_image_path).expanduser().resolve())
-            cmd.extend(["--image", end_resolved, "last", str(round(float(strength), 3)), "guide"])
+        if clean_kfs:
+            for kf in clean_kfs:
+                kf_path = str(Path(str(kf["path"])).expanduser().resolve())
+                kf_frame = str(kf.get("frame", "0"))
+                kf_strength = str(round(max(0.1, min(1.0, float(kf.get("strength", strength)))), 3))
+                kf_binding = str(kf.get("binding", "guide"))
+                if kf_binding not in {"auto", "replace", "guide"}:
+                    kf_binding = "guide"
+                cmd.extend(["--image", kf_path, kf_frame, kf_strength, kf_binding])
+        else:
+            if image_path:
+                img_resolved = str(Path(image_path).expanduser().resolve())
+                cmd.extend(["--image", img_resolved, "0", str(round(float(strength), 3)), "auto"])
+            if end_image_path:
+                end_resolved = str(Path(end_image_path).expanduser().resolve())
+                cmd.extend(["--image", end_resolved, "last", str(round(float(strength), 3)), "guide"])
+        for seg in clean_segs:
+            cmd.extend(["--segment", seg])
         if lora.strip():
             lora_arg, _ = _resolve_lora_arg(lora.strip())
             cmd.extend(["--lora", lora_arg, str(round(float(lora_scale), 3))])
@@ -1310,6 +1363,8 @@ def build_video_job_args(
             cmd.extend(["--mlx-cache-limit-gb", str(cache_gb)])
         if image_path:
             cmd.extend(["--image-path", str(Path(image_path).expanduser().resolve())])
+        elif clean_kfs:
+            cmd.extend(["--image-path", str(Path(str(clean_kfs[0]["path"])).expanduser().resolve())])
         if lora.strip():
             cmd.extend(_wan_lora_args(lora.strip(), float(lora_scale), model_arg))
         actual_audio = False
@@ -1317,7 +1372,7 @@ def build_video_job_args(
     meta = {
         "id": item_id,
         "media_type": "video",
-        "mode": "i2v" if image_path else "t2v",
+        "mode": "scene" if clean_kfs else ("i2v" if image_path else "t2v"),
         "engine": engine,
         "prompt": prompt,
         "model": model,
@@ -1330,9 +1385,11 @@ def build_video_job_args(
         "frames": snapped_frames,
         "fps": fps,
         "seed": resolved_seed,
-        "input_image": image_path or None,
+        "input_image": image_path or (str(clean_kfs[0]["path"]) if clean_kfs else None),
         "end_image": end_image_path or None,
-        "strength": float(strength) if (image_path or end_image_path) else None,
+        "keyframes": clean_kfs or None,
+        "segments": clean_segs or None,
+        "strength": float(strength) if (image_path or end_image_path or clean_kfs) else None,
         "output_path": str(out_path),
         "output_url": f"/outputs/{out_path.name}",
         "parent_id": parent_id,
@@ -1502,9 +1559,142 @@ def start_promote_hq_job(history_id: str, use_seedvr2: bool = True) -> str:
         seed=int(item["seed"]),
         image_path=item.get("input_image") or "",
         end_image_path=item.get("end_image") or "",
+        keyframes=item.get("keyframes") or None,
+        segments=item.get("segments") or None,
         strength=float(item.get("strength") or 0.85),
         parent_id=item["id"],
     )
+
+
+def start_scene_cuts_job(
+    *,
+    prompt: str,
+    model: str = "MLXBits/ltx-2.3-10eros-v1.3-dmd-mlx-q4",
+    keyframes: list[dict[str, Any]],
+    segments: list[str] | None = None,
+    sync_audio: bool = True,
+    draft_preview: bool = True,
+    width: int = 0,
+    height: int = 0,
+    frames_per_cut: int = 0,
+    seed: int = -1,
+) -> str:
+    """Render pairwise I2V shot cuts and stitch them offline via bundled ffmpeg."""
+    clean_kfs = [kf for kf in keyframes if isinstance(kf, dict) and str(kf.get("path") or "").strip()]
+    if len(clean_kfs) < 2:
+        raise ValueError("Scene cuts require at least 2 keyframe images.")
+    clean_segs = [str(s).strip() for s in (segments or [])]
+    cut_frames = _snap_ltx_frames(frames_per_cut if frames_per_cut > 0 else (49 if draft_preview else 73))
+    base_seed = _resolve_seed(seed)
+    num_cuts = len(clean_kfs) - 1
+    entry = get_model_entry(model)
+    est_ram = int((entry or {}).get("est_ram_gb") or 16)
+    required_gb = float(est_ram + (8 if not draft_preview else 6))
+
+    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    item_id = uuid.uuid4().hex[:10]
+    mode_tag = "draft" if draft_preview else "hq"
+    final_path = OUTPUTS_DIR / f"vid_{mode_tag}_{item_id}_s{base_seed}.mp4"
+    tmp_dir = OUTPUTS_DIR / f".tmp_scene_{item_id}"
+
+    def _run(job_id: str) -> None:
+        render_started = time.monotonic()
+        offload_res: dict[str, Any] = {"offloaded": False}
+        cut_paths: list[Path] = []
+        list_file = tmp_dir / "cuts.txt"
+        try:
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            if load_config().get("auto_offload_omlx", True):
+                offload_res = offload_omlx_if_needed(required_gb=required_gb, force=(not draft_preview))
+                JOB_MANAGER._emit(job_id, "log", {"line": f"[AUTO-RAM] {offload_res['reason']} (free: {offload_res.get('available_gb', '--')} GB)"})
+
+            final_meta: dict[str, Any] = {}
+            for i in range(num_cuts):
+                seg_prompt = (clean_segs[i] if i < len(clean_segs) and clean_segs[i] else "") or prompt or "Smooth cinematic motion"
+                cmd, cut_meta = build_video_job_args(
+                    prompt=seg_prompt,
+                    model=model,
+                    sync_audio=sync_audio,
+                    draft_preview=draft_preview,
+                    width=width,
+                    height=height,
+                    frames=cut_frames,
+                    seed=base_seed + i,
+                    image_path=str(clean_kfs[i]["path"]),
+                    end_image_path=str(clean_kfs[i + 1]["path"]),
+                    strength=float(clean_kfs[i].get("strength", 0.85)),
+                )
+                cut_path = Path(cut_meta["output_path"])
+                cut_paths.append(cut_path)
+                p_start = int(5 + (i / num_cuts) * 85)
+                p_end = int(5 + ((i + 1) / num_cuts) * 85)
+                JOB_MANAGER._emit(job_id, "log", {"line": f"[SCENE CUT {i + 1}/{num_cuts}] {seg_prompt}"})
+                JOB_MANAGER._run_subprocess(
+                    job_id,
+                    cmd,
+                    allow_network=False,
+                    emit_done=False,
+                    progress_range=(p_start, p_end),
+                )
+                if not cut_path.exists():
+                    raise RuntimeError(f"Expected scene cut not created: {cut_path}")
+                if not final_meta:
+                    final_meta = dict(cut_meta)
+
+            ffmpeg_bin = _find_ffmpeg_bin()
+            list_lines = [f"file '{str(p.resolve()).replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'" for p in cut_paths]
+            list_file.write_text("\n".join(list_lines) + "\n", encoding="utf-8")
+            JOB_MANAGER._emit(job_id, "progress", {"progress": 93, "phase": "Stitching scene cuts (ffmpeg)…", "rate": ""})
+            concat_cmd = [ffmpeg_bin, "-y", "-f", "concat", "-safe", "0", "-i", str(list_file), "-c", "copy", str(final_path)]
+            res = subprocess.run(concat_cmd, capture_output=True, text=True, timeout=120)
+            if res.returncode != 0 or not final_path.is_file():
+                reencode_cmd = [
+                    ffmpeg_bin, "-y", "-f", "concat", "-safe", "0", "-i", str(list_file),
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(final_path),
+                ]
+                subprocess.run(reencode_cmd, capture_output=True, text=True, timeout=180, check=True)
+
+            elapsed_sec = round(max(0.0, time.monotonic() - render_started), 2)
+            meta = {
+                "id": item_id,
+                "media_type": "video",
+                "mode": "scene_cuts",
+                "engine": final_meta.get("engine", "ltx-2-mlx"),
+                "prompt": prompt or " | ".join(s for s in clean_segs if s),
+                "model": model,
+                "sync_audio": bool(final_meta.get("sync_audio", sync_audio)),
+                "draft_preview": bool(draft_preview),
+                "width": final_meta.get("width", 512),
+                "height": final_meta.get("height", 288),
+                "frames": cut_frames * num_cuts,
+                "fps": 24,
+                "seed": base_seed,
+                "keyframes": clean_kfs,
+                "segments": [s for s in clean_segs if s],
+                "output_path": str(final_path),
+                "output_url": f"/outputs/{final_path.name}",
+                "render_time_sec": elapsed_sec,
+                "render_time_min": round(elapsed_sec / 60.0, 2),
+                "machine": get_machine_info(),
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+            save_history_item(meta)
+            JOB_MANAGER._emit(job_id, "progress", {"progress": 100, "phase": "Complete · 0 GB idle RAM", "rate": "", "eta_sec": 0})
+            JOB_MANAGER._emit(job_id, "done", {"result": meta})
+        finally:
+            for p in cut_paths:
+                p.unlink(missing_ok=True)
+            list_file.unlink(missing_ok=True)
+            try:
+                tmp_dir.rmdir()
+            except OSError:
+                pass
+            if offload_res.get("offloaded") or offload_res.get("needs_restore"):
+                JOB_MANAGER._emit(job_id, "log", {"line": "[AUTO-RAM] Restoring local oMLX LLM in background…"})
+                schedule_omlx_restore(offload_res.get("method"))
+
+    label = f"Scene Cuts ({num_cuts} shots · {model})"
+    return JOB_MANAGER.start_job("video", label, _run)
 
 
 def start_download_job(repo_id: str) -> str:

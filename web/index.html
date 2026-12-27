@@ -29,6 +29,10 @@
         <svg class="ico" viewBox="0 0 16 16"><rect x="1.5" y="3" width="9.5" height="10"/><path d="M11 6.5l3.5-2v7l-3.5-2"/></svg>
         Video
       </button>
+      <button class="nav-tab" data-tab="scene">
+        <svg class="ico" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="4" height="11"/><rect x="6" y="2.5" width="4" height="11"/><rect x="10.5" y="2.5" width="4" height="11"/></svg>
+        Scene
+      </button>
       <button class="nav-tab" data-tab="enhance">
         <svg class="ico" viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10"/><path d="M8 1v14M1 8h14" stroke-opacity="0.45"/></svg>
         Enhance
@@ -602,6 +606,196 @@
             <button class="btn btn-icon btn-sm" data-scroll-strip="vid-strip" data-dir="-1" aria-label="Scroll left">&lt;</button>
             <div class="filmstrip-track" id="vid-strip"></div>
             <button class="btn btn-icon btn-sm" data-scroll-strip="vid-strip" data-dir="1" aria-label="Scroll right">&gt;</button>
+          </div>
+        </main>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 3.5: SCENE ==================== -->
+    <section class="view-pane" id="pane-scene">
+      <div class="studio-split">
+        <aside class="rail">
+          <div class="rail-head">
+            <span class="rail-title">Scene Director</span>
+            <span class="mono dim" style="font-size:10px;">MULTI-KEYFRAME</span>
+          </div>
+
+          <div class="rail-body">
+            <!-- Step 1: Character & Scene -->
+            <div class="scn-section">
+              <div class="field-label">
+                <span class="scn-step">01 · CHARACTER &amp; SCENE</span>
+                <span class="tag ok hidden" id="scn-anchor-tag">LOCKED</span>
+              </div>
+
+              <div>
+                <div class="field-label">
+                  <span class="k">Scene Brief</span>
+                  <button class="btn btn-sm" id="scn-plan-btn" type="button">Auto-Write Shots</button>
+                </div>
+                <textarea class="textarea" id="scn-brief" placeholder="Describe your character, outfit, lighting, and what happens in the scene..."></textarea>
+              </div>
+
+              <input type="file" id="scn-anchor-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
+              <div class="dropzone" id="scn-anchor-drop" tabindex="0" role="button">
+                <div>Anchor Photo (optional)</div>
+                <div class="dropzone-sub">Leave empty to auto-create from brief · ⌘V</div>
+              </div>
+              <div class="source-card hidden" id="scn-anchor-card">
+                <div class="source-thumb"><img id="scn-anchor-img" alt="Character anchor" /></div>
+                <div class="source-meta">
+                  <div class="source-name" id="scn-anchor-name">anchor.png</div>
+                  <div class="source-sub" id="scn-anchor-meta">Identity locked</div>
+                  <div class="source-actions">
+                    <button class="btn btn-sm" type="button" id="scn-anchor-gen-btn">Regen</button>
+                    <button class="btn btn-sm" type="button" id="scn-anchor-replace-btn">Replace</button>
+                    <button class="btn btn-sm btn-ghost" type="button" id="scn-anchor-clear-btn">Clear</button>
+                  </div>
+                </div>
+              </div>
+
+              <input type="file" id="scn-loc-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
+              <div class="scn-mini-drop" id="scn-loc-drop" tabindex="0" role="button">
+                <span id="scn-loc-label">+ Location / Style Ref (Optional)</span>
+                <span class="tag">MULTI-REF</span>
+              </div>
+              <div class="source-card hidden" id="scn-loc-card">
+                <div class="source-thumb"><img id="scn-loc-img" alt="Location reference" /></div>
+                <div class="source-meta">
+                  <div class="source-name" id="scn-loc-name">location.png</div>
+                  <div class="source-sub">FLUX.2 multi-reference</div>
+                  <div class="source-actions">
+                    <button class="btn btn-sm btn-ghost" type="button" id="scn-loc-clear-btn">Clear</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Step 2: Motion Plan -->
+            <div class="scn-section">
+              <div class="field-label"><span class="scn-step">02 · MOTION PLAN</span></div>
+              <div class="scn-preset-list" id="scn-preset-list">
+                <button class="scn-preset-btn active" data-scn-preset="arc" type="button">
+                  <strong>3-Shot Story Arc</strong>
+                  <span>Wide → Medium Action → Close-Up</span>
+                </button>
+                <button class="scn-preset-btn" data-scn-preset="sheet" type="button">
+                  <strong>4-Angle Turnaround</strong>
+                  <span>Front → 3/4 Turn → Profile → Over-Shoulder</span>
+                </button>
+                <button class="scn-preset-btn" data-scn-preset="orbit" type="button">
+                  <strong>4-Shot Orbit &amp; Reveal</strong>
+                  <span>Low Wide → Dolly-In → Side Track → High Reveal</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Step 3: Video Style -->
+            <div class="scn-section">
+              <div class="field-label"><span class="scn-step">03 · VIDEO STYLE</span></div>
+              <div>
+                <div class="field-label"><span class="k">Transition Style</span></div>
+                <div class="seg seg-full seg-sm" id="scn-mode-seg">
+                  <button class="active" data-scn-mode="continuous" type="button">Smooth Single Shot</button>
+                  <button data-scn-mode="cuts" type="button">Scene Cuts</button>
+                </div>
+              </div>
+              <div class="row-2">
+                <div>
+                  <div class="field-label"><span class="k">Aspect</span></div>
+                  <div class="seg seg-full seg-sm" id="scn-aspect-seg">
+                    <button class="active" data-scn-aspect="16:9" type="button">16:9</button>
+                    <button data-scn-aspect="9:16" type="button">9:16</button>
+                    <button data-scn-aspect="1:1" type="button">1:1</button>
+                  </div>
+                </div>
+                <div>
+                  <div class="field-label"><span class="k">Quality</span></div>
+                  <div class="seg seg-full seg-sm" id="scn-qual-seg">
+                    <button class="active" data-scn-qual="draft" type="button">Draft</button>
+                    <button data-scn-qual="hq" type="button">HQ</button>
+                  </div>
+                </div>
+              </div>
+              <div>
+                <div class="field-label"><span class="k">Length</span></div>
+                <div class="seg seg-full seg-sm" id="scn-dur-seg">
+                  <button class="active" data-scn-frames="97" type="button">4s · 97f</button>
+                  <button data-scn-frames="145" type="button">6s · 145f</button>
+                  <button data-scn-frames="193" type="button">8s · 193f</button>
+                </div>
+              </div>
+              <div class="chk-row" id="scn-audio-row" role="checkbox" aria-checked="true" tabindex="0">
+                <span>Sync 48kHz Ambient Audio</span>
+                <span class="chk-box checked" id="scn-audio-box">
+                  <svg class="ico ico-sm" viewBox="0 0 12 12"><path d="M2 6l3 3 5-6" stroke-width="1.8"/></svg>
+                </span>
+              </div>
+              <div class="scn-auto-line" id="scn-auto-models">Auto: selecting best local uncensored models…</div>
+            </div>
+          </div>
+
+          <div class="rail-footer">
+            <div class="hidden" id="scn-prog-wrap">
+              <div class="prog-meta">
+                <span id="scn-prog-label" class="truncate">Starting...</span>
+                <span id="scn-prog-pct">0%</span>
+              </div>
+              <div class="prog-track" style="margin-top:5px;"><div class="prog-fill" id="scn-prog-fill"></div></div>
+            </div>
+            <button class="btn btn-lg btn-full" id="scn-gen-beats-btn" type="button">1. Generate Shots</button>
+            <div class="flex-row">
+              <button class="btn btn-lg btn-primary" style="flex:1;" id="scn-render-btn" type="button">2. Make Dynamic Video</button>
+              <button class="btn btn-lg btn-danger hidden" id="scn-stop-btn" type="button">Stop</button>
+            </div>
+          </div>
+        </aside>
+
+        <main class="stage-col">
+          <div class="stage-bar">
+            <div class="stage-bar-group">
+              <div class="seg seg-sm" id="scn-view-seg">
+                <button class="active" data-scn-view="storyboard" type="button">Storyboard</button>
+                <button data-scn-view="video" type="button">Video Output</button>
+              </div>
+              <span class="tag strong" id="scn-stage-badge">3 SHOTS · 97F</span>
+            </div>
+            <div class="stage-bar-group">
+              <button class="btn btn-sm btn-primary" id="scn-add-beat-btn" type="button">+ Add Shot</button>
+            </div>
+          </div>
+
+          <div class="scn-stage-scroll" id="scn-storyboard-view">
+            <input type="file" id="scn-beat-file-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
+            <div class="scn-beats-grid" id="scn-beats-grid"></div>
+          </div>
+
+          <div class="stage-canvas hidden" id="scn-video-view">
+            <div class="flex-between" style="width:100%; max-width:960px; margin-bottom:8px;">
+              <span class="mono muted truncate" style="font-size:12px;" id="scn-vid-meta">No scene video rendered yet</span>
+              <div class="flex-row" id="scn-vid-actions"></div>
+            </div>
+            <div class="preview-frame is-empty" id="scn-video-frame">
+              <div class="stage-empty">Generate at least 2 shots, then click 2. Make Dynamic Video.</div>
+            </div>
+          </div>
+
+          <div class="scn-timeline-dock" id="scn-timeline-dock">
+            <div class="scn-tl-head">
+              <span id="scn-tl-summary">TIMELINE · 97f @ 24fps · 4.0s</span>
+              <span id="scn-tl-note">Start strong · Middle soft (anti-stutter) · End anchored</span>
+            </div>
+            <div class="scn-tl-ruler">
+              <div class="scn-tl-segments" id="scn-tl-segments"></div>
+              <div id="scn-tl-pins"></div>
+            </div>
+          </div>
+
+          <div class="filmstrip hidden" id="scn-strip-wrap">
+            <span class="filmstrip-label">Scenes</span>
+            <button class="btn btn-icon btn-sm" data-scroll-strip="scn-strip" data-dir="-1" aria-label="Scroll left">&lt;</button>
+            <div class="filmstrip-track" id="scn-strip"></div>
+            <button class="btn btn-icon btn-sm" data-scroll-strip="scn-strip" data-dir="1" aria-label="Scroll right">&gt;</button>
           </div>
         </main>
       </div>

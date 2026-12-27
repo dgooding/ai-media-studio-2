@@ -14,8 +14,38 @@
     }
   };
 
-  const VALID_TABS = ['easy', 'image', 'video', 'enhance', 'models', 'gallery'];
+  const VALID_TABS = ['easy', 'image', 'video', 'scene', 'enhance', 'models', 'gallery'];
   const VALID_EASY = ['image', 'video', 'i2v'];
+
+  const SCENE_PRESET_DEFAULTS = {
+    arc: [
+      { shot: 'WIDE', binding: 'replace', strength: 0.95, prompt: '', relay: 'Slow push-in establishing subject and environment', imagePath: '', imageUrl: '' },
+      { shot: 'MEDIUM', binding: 'guide', strength: 0.75, prompt: '', relay: 'Smooth dolly arc following subject motion', imagePath: '', imageUrl: '' },
+      { shot: 'CLOSE-UP', binding: 'guide', strength: 0.90, prompt: '', relay: 'Tighten smoothly onto expression and lighting', imagePath: '', imageUrl: '' }
+    ],
+    sheet: [
+      { shot: 'FRONT', binding: 'replace', strength: 0.95, prompt: '', relay: 'Steady front hold turning into quarter-turn', imagePath: '', imageUrl: '' },
+      { shot: '3/4 TURN', binding: 'guide', strength: 0.75, prompt: '', relay: 'Smooth turntable orbit showing 3/4 silhouette', imagePath: '', imageUrl: '' },
+      { shot: 'PROFILE', binding: 'guide', strength: 0.75, prompt: '', relay: 'Continuous camera sweep around profile', imagePath: '', imageUrl: '' },
+      { shot: 'OVER-SHLDR', binding: 'guide', strength: 0.90, prompt: '', relay: 'Settle behind shoulder revealing scene ahead', imagePath: '', imageUrl: '' }
+    ],
+    orbit: [
+      { shot: 'LOW WIDE', binding: 'replace', strength: 0.95, prompt: '', relay: 'Crane rising from low angle to eye level', imagePath: '', imageUrl: '' },
+      { shot: 'DOLLY-IN', binding: 'guide', strength: 0.75, prompt: '', relay: 'Steady dolly forward pivoting slightly right', imagePath: '', imageUrl: '' },
+      { shot: 'SIDE TRACK', binding: 'guide', strength: 0.75, prompt: '', relay: 'Lateral tracking sweep past foreground edges', imagePath: '', imageUrl: '' },
+      { shot: 'HIGH REVEAL', binding: 'guide', strength: 0.90, prompt: '', relay: 'Pull upward into closing high establishing shot', imagePath: '', imageUrl: '' }
+    ]
+  };
+  const SCN_STRENGTH_CYCLE = [0.65, 0.75, 0.90, 0.95];
+
+  function loadSavedScene() {
+    try {
+      const raw = JSON.parse(LS.get('studio_scene_v1', 'null'));
+      if (raw && Array.isArray(raw.beats) && raw.beats.length >= 2) return raw;
+    } catch {}
+    return null;
+  }
+  const _savedScene = loadSavedScene();
 
   const state = {
     theme: LS.get('studio_theme', 'dark') === 'light' ? 'light' : 'dark',
@@ -89,6 +119,29 @@
     galType: 'all',
     galQual: 'all',
     galConfirmDelId: null,
+
+    // Scene Director state
+    scene: _savedScene || {
+      brief: '',
+      preset: 'arc',
+      mode: 'continuous',
+      aspect: '16:9',
+      qual: 'draft',
+      frames: 97,
+      audio: true,
+      anchorPath: '',
+      anchorUrl: '',
+      anchorName: '',
+      locPath: '',
+      locUrl: '',
+      locName: '',
+      view: 'storyboard',
+      selectedBeatIdx: 0,
+      selectedVideoId: null,
+      beats: JSON.parse(JSON.stringify(SCENE_PRESET_DEFAULTS.arc))
+    },
+    scenePendingJobs: {},
+    sceneUploadBeatIdx: null,
 
     // Lightbox & Specs
     lbItems: [],
@@ -249,7 +302,8 @@
     // Prevent idle/hidden <video> elements from keeping fetches alive
     const frames = {
       easy: $('easy-stage-frame'),
-      video: $('vid-stage-frame')
+      video: $('vid-stage-frame'),
+      scene: $('scn-video-frame')
     };
     Object.entries(frames).forEach(([tab, el]) => {
       if (!el) return;
@@ -278,6 +332,7 @@
     if (name === 'easy') renderEasyAll();
     else if (name === 'image') renderImageAll();
     else if (name === 'video') renderVideoAll();
+    else if (name === 'scene') renderSceneAll();
     else if (name === 'enhance') renderEnhanceAll();
     else if (name === 'models') renderModelsView();
     else if (name === 'gallery') renderGalleryView();
@@ -336,6 +391,7 @@
       ['easy-prog-wrap', 'easy-prog-label', 'easy-prog-pct', 'easy-prog-fill', 'easy-go-btn', 'easy-stop-btn'],
       ['img-prog-wrap', 'img-prog-label', 'img-prog-pct', 'img-prog-fill', 'img-gen-btn', 'img-stop-btn'],
       ['vid-prog-wrap', 'vid-prog-label', 'vid-prog-pct', 'vid-prog-fill', 'vid-gen-btn', 'vid-stop-btn'],
+      ['scn-prog-wrap', 'scn-prog-label', 'scn-prog-pct', 'scn-prog-fill', 'scn-render-btn', 'scn-stop-btn'],
       ['enh-prog-wrap', 'enh-prog-label', 'enh-prog-pct', 'enh-prog-fill', 'enh-run-btn', 'enh-stop-btn']
     ];
     sets.forEach(([wrapId, lblId, pctId, fillId, _runId, stopId]) => {
@@ -399,6 +455,7 @@
         setJobUi(false);
         addLog(`JOB DONE [${jobId.slice(0, 8)}]`, 'signal');
         await Promise.all([refreshStatus(), refreshModels(), refreshHistory()]);
+        handleSceneJobComplete(jobId, msg.result);
         if (typeof onDone === 'function') onDone(msg);
         toast('Render complete.', 'ok');
       } else if (msg.type === 'error' || msg.type === 'killed') {
@@ -580,6 +637,7 @@
       renderEasyAutoLine();
       renderEnhanceSeedvr2Row();
       if (state.tab === 'models') renderModelsView();
+      if (state.tab === 'scene') renderSceneRail();
     } catch (err) {
       addLog(`Failed to load models: ${err.message}`, 'error');
     }
@@ -606,6 +664,7 @@
       if (state.tab === 'easy') renderEasyStageAndStrip();
       if (state.tab === 'image') renderImageStageAndStrip();
       if (state.tab === 'video') renderVideoStageAndStrip();
+      if (state.tab === 'scene') renderSceneVideoView();
       if (state.tab === 'enhance') renderEnhanceStrip();
       if (state.tab === 'gallery') renderGalleryView();
     } catch (err) {
@@ -852,12 +911,14 @@
         frame.querySelector('img')?.addEventListener('click', () => openLightbox(items, item.id));
         acts.innerHTML = `
           <button class="btn btn-sm btn-primary" type="button" id="easy-act-animate">Animate This</button>
+          <button class="btn btn-sm" type="button" id="easy-act-scene">Use in Scene</button>
           <button class="btn btn-sm" type="button" id="easy-act-enhance">Enhance</button>
           <a class="btn btn-sm" href="${escapeHtml(item.output_url)}" download>Download</a>
           <button class="btn btn-sm" type="button" id="easy-act-expand">Expand</button>
           <button class="btn btn-sm ${state.easyConfirmDelId === item.id ? 'btn-danger-solid' : 'btn-danger'}" type="button" id="easy-act-del">${state.easyConfirmDelId === item.id ? 'Confirm?' : 'Delete'}</button>
         `;
         $('easy-act-animate')?.addEventListener('click', () => sendItemToEasyI2V(item));
+        $('easy-act-scene')?.addEventListener('click', () => sendItemToSceneAnchor(item));
         $('easy-act-enhance')?.addEventListener('click', () => sendItemToEnhance(item));
       }
 
@@ -1085,6 +1146,7 @@
 
       acts.innerHTML = `
         ${item.draft_preview ? '<button class="btn btn-sm btn-primary" type="button" id="img-act-hq">Render HQ</button>' : ''}
+        <button class="btn btn-sm" type="button" id="img-act-scene">Use in Scene</button>
         <button class="btn btn-sm" type="button" id="img-act-enh">Enhance</button>
         <button class="btn btn-sm" type="button" id="img-act-anim">Animate</button>
         <button class="btn btn-sm" type="button" id="img-act-inspect">Inspect</button>
@@ -1092,6 +1154,7 @@
         <a class="btn btn-sm" href="${escapeHtml(item.output_url)}" download>Download</a>
       `;
       $('img-act-hq')?.addEventListener('click', () => promoteToHQ(item));
+      $('img-act-scene')?.addEventListener('click', () => sendItemToSceneAnchor(item));
       $('img-act-enh')?.addEventListener('click', () => sendItemToEnhance(item));
       $('img-act-anim')?.addEventListener('click', () => sendItemToVideoI2V(item));
       $('img-act-inspect')?.addEventListener('click', () => inspectItem(item, 'imgQa'));
@@ -1389,6 +1452,481 @@
     }
   }
 
+  /* ---------------- VIEW 3.5: SCENE DIRECTOR ---------------- */
+  function saveSceneState() {
+    LS.set('studio_scene_v1', JSON.stringify(state.scene));
+  }
+
+  function pickBestSceneImageModel() {
+    const cached = state.models.filter((m) => m.downloaded && m.role === 'checkpoint' && m.supports_t2i);
+    if (!cached.length) return null;
+    cached.sort((a, b) => {
+      const af = /flux\.?2|klein/i.test((a.family || '') + ' ' + (a.id || '')) ? 0 : 1;
+      const bf = /flux\.?2|klein/i.test((b.family || '') + ' ' + (b.id || '')) ? 0 : 1;
+      if (af !== bf) return af - bf;
+      if (!!a.unfiltered !== !!b.unfiltered) return a.unfiltered ? -1 : 1;
+      return (a.est_ram_gb || 16) - (b.est_ram_gb || 16);
+    });
+    return cached[0];
+  }
+
+  function pickBestSceneVideoModel() {
+    const cached = state.models.filter((m) => m.downloaded && m.role === 'checkpoint' && m.supports_i2v);
+    if (!cached.length) return null;
+    cached.sort((a, b) => {
+      const al = /ltx/i.test((a.family || '') + ' ' + (a.id || '')) ? 0 : 1;
+      const bl = /ltx/i.test((b.family || '') + ' ' + (b.id || '')) ? 0 : 1;
+      if (al !== bl) return al - bl;
+      if (!!a.unfiltered !== !!b.unfiltered) return a.unfiltered ? -1 : 1;
+      return (a.est_ram_gb || 16) - (b.est_ram_gb || 16);
+    });
+    return cached[0];
+  }
+
+  function getSceneDims(isVideo) {
+    const aspect = state.scene.aspect || '16:9';
+    const isDraft = state.scene.qual !== 'hq';
+    if (isVideo) {
+      if (aspect === '9:16') return isDraft ? [288, 512] : [704, 1280];
+      if (aspect === '1:1') return isDraft ? [384, 384] : [768, 768];
+      return isDraft ? [512, 288] : [1280, 704];
+    }
+    if (aspect === '9:16') return isDraft ? [352, 640] : [704, 1280];
+    if (aspect === '1:1') return isDraft ? [512, 512] : [1024, 1024];
+    return isDraft ? [640, 352] : [1280, 704];
+  }
+
+  function scnFrameIndex(idx, count, total) {
+    if (count <= 1) return 0;
+    if (idx === count - 1) return total - 1;
+    return Math.max(0, Math.min(total - 1, Math.round((idx / (count - 1)) * (total - 1))));
+  }
+
+  function scnFrameToken(idx, count, total) {
+    if (idx === 0) return '0';
+    if (idx === count - 1) return 'last';
+    return String(scnFrameIndex(idx, count, total));
+  }
+
+  function sendItemToSceneAnchor(item) {
+    if (!item) return;
+    state.scene.anchorPath = item.output_path || '';
+    state.scene.anchorUrl = item.output_url || '';
+    state.scene.anchorName = (item.output_path || 'anchor.png').split('/').pop();
+    if (!state.scene.brief && item.prompt) state.scene.brief = item.prompt;
+    saveSceneState();
+    switchTab('scene');
+    toast('Loaded image as Scene anchor.', 'ok');
+  }
+
+  function renderSceneRail() {
+    const s = state.scene;
+    $('scn-brief').value = s.brief || '';
+    const hasAnchor = !!s.anchorPath;
+    $('scn-anchor-drop').classList.toggle('hidden', hasAnchor);
+    $('scn-anchor-card').classList.toggle('hidden', !hasAnchor);
+    $('scn-anchor-tag').classList.toggle('hidden', !hasAnchor);
+    if (hasAnchor) {
+      $('scn-anchor-img').src = s.anchorUrl || thumbUrl(s.anchorPath, 200);
+      $('scn-anchor-name').textContent = s.anchorName || 'anchor.png';
+      $('scn-anchor-meta').textContent = 'Identity locked across shots';
+    }
+    const hasLoc = !!s.locPath;
+    $('scn-loc-drop').classList.toggle('hidden', hasLoc);
+    $('scn-loc-card').classList.toggle('hidden', !hasLoc);
+    if (hasLoc) {
+      $('scn-loc-img').src = s.locUrl || thumbUrl(s.locPath, 200);
+      $('scn-loc-name').textContent = s.locName || 'location.png';
+    }
+
+    document.querySelectorAll('#scn-preset-list .scn-preset-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.scnPreset === s.preset);
+    });
+    document.querySelectorAll('#scn-mode-seg button').forEach((b) => b.classList.toggle('active', b.dataset.scnMode === s.mode));
+    document.querySelectorAll('#scn-aspect-seg button').forEach((b) => b.classList.toggle('active', b.dataset.scnAspect === s.aspect));
+    document.querySelectorAll('#scn-qual-seg button').forEach((b) => b.classList.toggle('active', b.dataset.scnQual === s.qual));
+    document.querySelectorAll('#scn-dur-seg button').forEach((b) => b.classList.toggle('active', Number(b.dataset.scnFrames) === Number(s.frames)));
+
+    $('scn-audio-box').classList.toggle('checked', !!s.audio);
+    $('scn-audio-row').setAttribute('aria-checked', String(!!s.audio));
+    $('scn-audio-box').innerHTML = s.audio ? '<svg class="ico ico-sm" viewBox="0 0 12 12"><path d="M2 6l3 3 5-6" stroke-width="1.8"/></svg>' : '';
+
+    const imgM = pickBestSceneImageModel();
+    const vidM = pickBestSceneVideoModel();
+    $('scn-auto-models').textContent = `Shots: ${imgM ? shortModelName(imgM.id) : 'None cached'} · Video: ${vidM ? shortModelName(vidM.id) : 'None cached'}`;
+  }
+
+  function renderSceneBeats() {
+    const s = state.scene;
+    const grid = $('scn-beats-grid');
+    const n = s.beats.length;
+    grid.innerHTML = s.beats.map((b, i) => {
+      const fIdx = scnFrameIndex(i, n, s.frames);
+      const isLast = i === n - 1 && n > 1;
+      const fLabel = i === 0 ? 'F0' : (isLast ? `LAST (${fIdx})` : `F${fIdx}`);
+      const sel = i === s.selectedBeatIdx ? 'selected' : '';
+      const artHtml = b.imageUrl
+        ? `<img src="${escapeHtml(b.imageUrl)}" alt="Shot ${i + 1}" /><span class="scn-beat-chip">${fLabel}</span>`
+        : `<div class="scn-beat-empty"><span>${fLabel} · No image yet</span><button class="btn btn-sm" type="button" data-scn-act="upload" data-idx="${i}">Upload Photo</button></div>`;
+      return `
+        <article class="scn-beat-card ${sel}" data-scn-beat="${i}">
+          <div class="scn-beat-head">
+            <div class="scn-beat-title">
+              <span style="color:var(--signal);">SHOT ${i + 1}</span>
+              <span class="tag strong">${escapeHtml(b.shot || 'SHOT')}</span>
+              <span class="dim">${fLabel}</span>
+            </div>
+            <span class="tag ${b.binding === 'replace' ? 'ok' : 'signal'}">${escapeHtml(String(b.binding || 'guide').toUpperCase())} ${Number(b.strength || 0.75).toFixed(2)}</span>
+          </div>
+          <div class="scn-beat-art">${artHtml}</div>
+          <div class="scn-beat-body">
+            <div>
+              <div class="field-label"><span class="k">What This Shot Shows</span></div>
+              <textarea class="textarea" data-scn-field="prompt" data-idx="${i}" placeholder="Leave blank or click Auto-Write Shots…">${escapeHtml(b.prompt || '')}</textarea>
+            </div>
+            <div>
+              <div class="field-label"><span class="k">How It Moves Into Next Shot</span></div>
+              <textarea class="textarea" style="min-height:34px;" data-scn-field="relay" data-idx="${i}" placeholder="Camera and subject motion bridge…">${escapeHtml(b.relay || '')}</textarea>
+            </div>
+          </div>
+          <div class="scn-beat-foot">
+            <div class="flex-row">
+              <button class="btn btn-sm" type="button" data-scn-act="regen" data-idx="${i}">${b.imageUrl ? 'Regen' : 'Generate'}</button>
+              <button class="btn btn-sm" type="button" data-scn-act="upload" data-idx="${i}">Upload</button>
+              <button class="btn btn-sm" type="button" data-scn-act="strength" data-idx="${i}">Str ${Number(b.strength || 0.75).toFixed(2)}</button>
+            </div>
+            <div class="flex-row">
+              <button class="btn btn-sm" type="button" data-scn-act="left" data-idx="${i}" ${i === 0 ? 'disabled' : ''}>&lt;</button>
+              <button class="btn btn-sm" type="button" data-scn-act="right" data-idx="${i}" ${i === n - 1 ? 'disabled' : ''}>&gt;</button>
+              <button class="btn btn-sm btn-danger" type="button" data-scn-act="remove" data-idx="${i}" ${n <= 2 ? 'disabled' : ''}>Remove</button>
+            </div>
+          </div>
+        </article>
+      `;
+    }).join('');
+
+    grid.querySelectorAll('textarea[data-scn-field]').forEach((ta) => {
+      ta.addEventListener('input', () => {
+        const idx = Number(ta.dataset.idx);
+        state.scene.beats[idx][ta.dataset.scnField] = ta.value;
+        saveSceneState();
+        if (ta.dataset.scnField === 'relay') renderSceneTimeline();
+      });
+    });
+
+    grid.querySelectorAll('button[data-scn-act]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.idx);
+        const act = btn.dataset.scnAct;
+        if (act === 'regen') queueSingleSceneBeat(idx);
+        else if (act === 'upload') { state.sceneUploadBeatIdx = idx; $('scn-beat-file-input').click(); }
+        else if (act === 'strength') {
+          const cur = Number(state.scene.beats[idx].strength || 0.75);
+          const pos = SCN_STRENGTH_CYCLE.indexOf(cur);
+          state.scene.beats[idx].strength = SCN_STRENGTH_CYCLE[(pos + 1) % SCN_STRENGTH_CYCLE.length];
+          saveSceneState();
+          renderSceneBeats();
+        } else if (act === 'left' && idx > 0) {
+          [state.scene.beats[idx - 1], state.scene.beats[idx]] = [state.scene.beats[idx], state.scene.beats[idx - 1]];
+          state.scene.selectedBeatIdx = idx - 1;
+          saveSceneState();
+          renderSceneBeats();
+          renderSceneTimeline();
+        } else if (act === 'right' && idx < state.scene.beats.length - 1) {
+          [state.scene.beats[idx + 1], state.scene.beats[idx]] = [state.scene.beats[idx], state.scene.beats[idx + 1]];
+          state.scene.selectedBeatIdx = idx + 1;
+          saveSceneState();
+          renderSceneBeats();
+          renderSceneTimeline();
+        } else if (act === 'remove' && state.scene.beats.length > 2) {
+          state.scene.beats.splice(idx, 1);
+          state.scene.selectedBeatIdx = Math.max(0, Math.min(state.scene.selectedBeatIdx, state.scene.beats.length - 1));
+          saveSceneState();
+          renderSceneBeats();
+          renderSceneTimeline();
+        }
+      });
+    });
+  }
+
+  function renderSceneTimeline() {
+    const s = state.scene;
+    const n = s.beats.length;
+    const secs = ((s.frames - 1) / 24).toFixed(1);
+    $('scn-stage-badge').textContent = `${n} SHOTS · ${s.frames}F`;
+    $('scn-tl-summary').textContent = `TIMELINE · ${s.frames}f @ 24fps · ${secs}s`;
+    $('scn-tl-note').textContent = s.mode === 'cuts'
+      ? 'Scene Cuts · pairwise I2V auto-stitched with bundled ffmpeg'
+      : 'Smooth Single Shot · start strong, middle soft, end anchored';
+
+    $('scn-tl-segments').innerHTML = s.beats.map((b) => `<div class="scn-tl-seg"><span class="truncate">${escapeHtml(b.relay || b.shot || '')}</span></div>`).join('');
+    $('scn-tl-pins').innerHTML = s.beats.map((b, i) => {
+      const pct = n <= 1 ? 0 : (i / (n - 1)) * 100;
+      const isEnd = i === n - 1;
+      const fIdx = scnFrameIndex(i, n, s.frames);
+      const label = i === 0 ? 'S1 · F0' : (isEnd ? `S${i + 1} · LAST` : `S${i + 1} · F${fIdx}`);
+      return `<div class="scn-tl-pin ${isEnd ? 'is-end' : ''}" data-scn-pin="${i}" style="left:calc(${pct}% ${isEnd ? '- 2px' : ''});"><span class="scn-tl-pin-label">${label}</span></div>`;
+    }).join('');
+    $('scn-tl-pins').querySelectorAll('[data-scn-pin]').forEach((p) => {
+      p.addEventListener('click', () => {
+        state.scene.selectedBeatIdx = Number(p.dataset.scnPin);
+        renderSceneBeats();
+        const el = document.querySelector(`.scn-beat-card[data-scn-beat="${state.scene.selectedBeatIdx}"]`);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
+    });
+  }
+
+  function renderSceneVideoView() {
+    const items = state.history.filter((h) => h.media_type === 'video' && (h.mode === 'scene' || h.mode === 'scene_cuts'));
+    const allVids = items.length ? items : state.history.filter((h) => h.media_type === 'video');
+    if (!allVids.some((x) => x.id === state.scene.selectedVideoId)) {
+      state.scene.selectedVideoId = allVids[0]?.id || null;
+    }
+    const item = allVids.find((x) => x.id === state.scene.selectedVideoId) || null;
+    const frame = $('scn-video-frame');
+    const acts = $('scn-vid-actions');
+    if (!item) {
+      frame.classList.add('is-empty');
+      frame.innerHTML = '<div class="stage-empty">Generate at least 2 shots, then click 2. Make Dynamic Video.</div>';
+      $('scn-vid-meta').textContent = 'No scene video rendered yet';
+      acts.innerHTML = '';
+    } else {
+      frame.classList.remove('is-empty');
+      const dur = item.frames ? `${((item.frames - 1) / (item.fps || 24)).toFixed(1)}s` : '';
+      $('scn-vid-meta').textContent = `${item.mode === 'scene_cuts' ? 'SCENE CUTS' : 'SMOOTH SCENE'} · ${item.width || '--'}×${item.height || '--'}${dur ? ' · ' + dur : ''} · ${fmtTime(item.render_time_sec)}`;
+      frame.innerHTML = `<video src="${escapeHtml(item.output_url)}" controls preload="metadata" playsinline></video>`;
+      acts.innerHTML = `
+        ${item.draft_preview && item.mode === 'scene' ? '<button class="btn btn-sm btn-primary" type="button" id="scn-act-hq">Render HQ</button>' : ''}
+        <button class="btn btn-sm" type="button" id="scn-act-expand">Expand</button>
+        <a class="btn btn-sm" href="${escapeHtml(item.output_url)}" download>Download</a>
+      `;
+      $('scn-act-hq')?.addEventListener('click', () => promoteToHQ(item));
+      $('scn-act-expand')?.addEventListener('click', () => openLightbox(allVids, item.id));
+    }
+
+    const strip = $('scn-strip');
+    strip.innerHTML = renderFilmstripHtml(
+      allVids,
+      state.scene.selectedVideoId,
+      (x) => `${x.mode === 'scene_cuts' ? 'CUTS' : 'SCENE'} · ${x.width || '--'}×${x.height || '--'}`,
+      'scn-pick'
+    );
+    strip.querySelectorAll('[data-scn-pick]').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.scene.selectedVideoId = b.dataset.scnPick;
+        saveSceneState();
+        renderSceneVideoView();
+      });
+    });
+  }
+
+  function applySceneViewToggle() {
+    const isVid = state.scene.view === 'video';
+    document.querySelectorAll('#scn-view-seg button').forEach((b) => b.classList.toggle('active', b.dataset.scnView === state.scene.view));
+    $('scn-storyboard-view').classList.toggle('hidden', isVid);
+    $('scn-timeline-dock').classList.toggle('hidden', isVid);
+    $('scn-video-view').classList.toggle('hidden', !isVid);
+    $('scn-strip-wrap').classList.toggle('hidden', !isVid);
+    if (isVid) renderSceneVideoView();
+  }
+
+  function renderSceneAll() {
+    renderSceneRail();
+    renderSceneBeats();
+    renderSceneTimeline();
+    applySceneViewToggle();
+  }
+
+  async function runSceneAutoPlan(quiet = false) {
+    const brief = $('scn-brief').value.trim();
+    state.scene.brief = brief;
+    const btn = $('scn-plan-btn');
+    btn.disabled = true;
+    try {
+      const res = await api('/api/scene/plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ brief, preset: state.scene.preset, count: state.scene.beats.length })
+      });
+      if (Array.isArray(res.beats) && res.beats.length >= 2) {
+        state.scene.beats = res.beats.map((nb, i) => ({
+          shot: nb.shot || state.scene.beats[i]?.shot || 'SHOT',
+          binding: nb.binding || (i === 0 ? 'replace' : 'guide'),
+          strength: Number(nb.strength || (i === 0 ? 0.95 : i === res.beats.length - 1 ? 0.90 : 0.75)),
+          prompt: nb.prompt || '',
+          relay: nb.relay || '',
+          imagePath: state.scene.beats[i]?.imagePath || '',
+          imageUrl: state.scene.beats[i]?.imageUrl || ''
+        }));
+        saveSceneState();
+        renderSceneBeats();
+        renderSceneTimeline();
+        if (!quiet) toast(res.fallback ? 'Shot prompts created with built-in templates.' : 'Shot prompts written by local LLM.', 'ok');
+      }
+    } catch (err) {
+      if (!quiet) toast(`Auto-write failed: ${err.message}`, 'danger');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  function handleSceneJobComplete(jobId, result) {
+    const meta = state.scenePendingJobs[jobId];
+    if (!meta || !result) return;
+    delete state.scenePendingJobs[jobId];
+    if (meta.kind === 'anchor') {
+      state.scene.anchorPath = result.output_path || '';
+      state.scene.anchorUrl = result.output_url || '';
+      state.scene.anchorName = (result.output_path || 'anchor.png').split('/').pop();
+      saveSceneState();
+      if (state.tab === 'scene') renderSceneRail();
+      if (meta.continueBeats) {
+        queueAllMissingSceneBeats();
+      }
+    } else if (meta.kind === 'beat' && state.scene.beats[meta.beatIdx]) {
+      state.scene.beats[meta.beatIdx].imagePath = result.output_path || '';
+      state.scene.beats[meta.beatIdx].imageUrl = result.output_url || '';
+      saveSceneState();
+      if (state.tab === 'scene') renderSceneBeats();
+    }
+  }
+
+  async function queueSceneAnchor(continueBeats = false) {
+    const model = pickBestSceneImageModel();
+    if (!model) { toast('Download an image model first.', 'danger'); return; }
+    const brief = $('scn-brief').value.trim() || state.scene.beats[0]?.prompt || '';
+    if (!brief) { toast('Write a short scene brief first.', 'danger'); $('scn-brief').focus(); return; }
+    const [w, h] = getSceneDims(false);
+    try {
+      const res = await api('/api/scene/beat-image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: brief,
+          model: model.id,
+          reference_images: state.scene.locPath ? [state.scene.locPath] : [],
+          draft_preview: state.scene.qual !== 'hq',
+          width: w,
+          height: h
+        })
+      });
+      state.scenePendingJobs[res.job_id] = { kind: 'anchor', continueBeats };
+      handleJobSubmission(res, `Creating Scene anchor (${shortModelName(model.id)})…`);
+    } catch (err) {
+      toast(`Anchor failed: ${err.message}`, 'danger');
+    }
+  }
+
+  async function queueSingleSceneBeat(idx) {
+    const model = pickBestSceneImageModel();
+    if (!model) { toast('Download an image model first.', 'danger'); return; }
+    const beat = state.scene.beats[idx];
+    if (!beat) return;
+    const prompt = (beat.prompt || '').trim() || $('scn-brief').value.trim();
+    if (!prompt) { toast(`Add a prompt for Shot ${idx + 1} or Scene Brief.`, 'danger'); return; }
+    const refs = [];
+    if (state.scene.anchorPath) refs.push(state.scene.anchorPath);
+    if (state.scene.locPath) refs.push(state.scene.locPath);
+    const [w, h] = getSceneDims(false);
+    try {
+      const res = await api('/api/scene/beat-image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt,
+          model: model.id,
+          reference_images: refs,
+          draft_preview: state.scene.qual !== 'hq',
+          width: w,
+          height: h
+        })
+      });
+      state.scenePendingJobs[res.job_id] = { kind: 'beat', beatIdx: idx };
+      handleJobSubmission(res, `Shot ${idx + 1} (${beat.shot})…`);
+    } catch (err) {
+      toast(`Shot ${idx + 1} failed: ${err.message}`, 'danger');
+    }
+  }
+
+  async function queueAllMissingSceneBeats() {
+    const missing = state.scene.beats.map((b, i) => (!b.imagePath ? i : -1)).filter((i) => i >= 0);
+    if (!missing.length) {
+      toast('All shots already have images. Click Regen on any card or 2. Make Dynamic Video.', 'ok');
+      return;
+    }
+    for (const idx of missing) {
+      await queueSingleSceneBeat(idx);
+    }
+    toast(`Queued ${missing.length} consistent shot${missing.length === 1 ? '' : 's'}.`, 'ok');
+  }
+
+  async function runSceneGenerateAllShots() {
+    state.scene.brief = $('scn-brief').value.trim();
+    const needsPlan = state.scene.beats.some((b) => !(b.prompt || '').trim());
+    if (needsPlan && state.scene.brief) {
+      await runSceneAutoPlan(true);
+    }
+    if (!state.scene.anchorPath) {
+      await queueSceneAnchor(true);
+      return;
+    }
+    await queueAllMissingSceneBeats();
+  }
+
+  async function runSceneRenderVideo() {
+    const model = pickBestSceneVideoModel();
+    if (!model) { toast('Download a video model first.', 'danger'); return; }
+    const ready = state.scene.beats
+      .map((b, i) => ({ b, i }))
+      .filter(({ b }) => !!b.imagePath);
+    if (ready.length < 2) {
+      toast('Generate or upload at least 2 shot images first.', 'danger');
+      return;
+    }
+    const n = ready.length;
+    const total = Number(state.scene.frames) || 97;
+    const keyframes = ready.map(({ b }, k) => ({
+      path: b.imagePath,
+      frame: scnFrameToken(k, n, total),
+      strength: Number(b.strength || (k === 0 ? 0.95 : k === n - 1 ? 0.90 : 0.75)),
+      binding: k === 0 ? 'replace' : 'guide'
+    }));
+    const segments = ready.map(({ b }) => (b.relay || b.prompt || '').trim()).filter(Boolean);
+    const [w, h] = getSceneDims(true);
+    try {
+      const res = await api('/api/scene/render', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: state.scene.brief || segments.join(' · ') || 'Dynamic cinematic scene connecting the keyframes',
+          model: model.id,
+          mode: state.scene.mode,
+          keyframes,
+          segments,
+          sync_audio: !!state.scene.audio && !!model.supports_audio,
+          draft_preview: state.scene.qual !== 'hq',
+          width: w,
+          height: h,
+          frames: total
+        })
+      });
+      handleJobSubmission(
+        res,
+        state.scene.mode === 'cuts' ? `Rendering ${n - 1} scene cuts…` : `Rendering dynamic scene (${total}f)…`,
+        () => {
+          const newest = state.history.find((h) => h.media_type === 'video');
+          if (newest) state.scene.selectedVideoId = newest.id;
+          state.scene.view = 'video';
+          saveSceneState();
+          applySceneViewToggle();
+        }
+      );
+    } catch (err) {
+      toast(`Scene render failed: ${err.message}`, 'danger');
+    }
+  }
+
   /* ---------------- VIEW 4: ENHANCE ---------------- */
   function renderEnhanceSeedvr2Row() {
     const svr = state.models.find((m) => /seedvr2/i.test(m.id || '') || m.category === 'upscaler');
@@ -1672,6 +2210,7 @@
             if (state.modelConfirmDelRepo === repoId) {
               state.modelConfirmDelRepo = null;
               if (state.tab === 'models') renderModelsView();
+      if (state.tab === 'scene') renderSceneRail();
             }
           }, 3500);
           return;
@@ -1778,6 +2317,7 @@
               <button class="btn btn-sm" type="button" data-gal-specs="${escapeHtml(g.id)}">Specs</button>
               ${!isVid ? `<button class="btn btn-sm" type="button" data-gal-enh="${escapeHtml(g.id)}">Enhance</button>` : ''}
               ${!isVid ? `<button class="btn btn-sm" type="button" data-gal-anim="${escapeHtml(g.id)}">Animate</button>` : ''}
+              ${!isVid ? `<button class="btn btn-sm" type="button" data-gal-scene="${escapeHtml(g.id)}">Scene</button>` : ''}
               <button class="btn btn-sm ${isDel ? 'btn-danger-solid' : 'btn-danger'}" type="button" data-gal-del="${escapeHtml(g.id)}">${isDel ? 'Confirm?' : 'Delete'}</button>
             </div>
           </div>
@@ -1797,6 +2337,10 @@
     grid.querySelectorAll('[data-gal-anim]').forEach((el) => el.addEventListener('click', () => {
       const item = list.find((x) => x.id === el.dataset.galAnim);
       if (item) sendItemToEasyI2V(item);
+    }));
+    grid.querySelectorAll('[data-gal-scene]').forEach((el) => el.addEventListener('click', () => {
+      const item = list.find((x) => x.id === el.dataset.galScene);
+      if (item) sendItemToSceneAnchor(item);
     }));
     grid.querySelectorAll('[data-gal-del]').forEach((el) => el.addEventListener('click', () => {
       const id = el.dataset.galDel;
@@ -2126,6 +2670,96 @@
     $('vid-gen-btn').addEventListener('click', runVideoGenerate);
     $('vid-stop-btn').addEventListener('click', () => killActiveJob(false));
 
+    // Scene view events
+    $('scn-brief').addEventListener('input', (e) => { state.scene.brief = e.target.value; saveSceneState(); });
+    $('scn-plan-btn').addEventListener('click', () => runSceneAutoPlan(false));
+    wireDropzone($('scn-anchor-drop'), $('scn-anchor-input'), (d) => {
+      state.scene.anchorPath = d.path; state.scene.anchorUrl = d.url; state.scene.anchorName = d.filename;
+      saveSceneState(); renderSceneRail();
+    });
+    $('scn-anchor-replace-btn').addEventListener('click', () => $('scn-anchor-input').click());
+    $('scn-anchor-gen-btn').addEventListener('click', () => queueSceneAnchor(false));
+    $('scn-anchor-clear-btn').addEventListener('click', () => {
+      state.scene.anchorPath = ''; state.scene.anchorUrl = ''; state.scene.anchorName = '';
+      saveSceneState(); renderSceneRail();
+    });
+    wireDropzone($('scn-loc-drop'), $('scn-loc-input'), (d) => {
+      state.scene.locPath = d.path; state.scene.locUrl = d.url; state.scene.locName = d.filename;
+      saveSceneState(); renderSceneRail();
+    });
+    $('scn-loc-clear-btn').addEventListener('click', () => {
+      state.scene.locPath = ''; state.scene.locUrl = ''; state.scene.locName = '';
+      saveSceneState(); renderSceneRail();
+    });
+    $('scn-beat-file-input').addEventListener('change', async () => {
+      const f = $('scn-beat-file-input').files?.[0];
+      $('scn-beat-file-input').value = '';
+      const idx = state.sceneUploadBeatIdx;
+      state.sceneUploadBeatIdx = null;
+      if (!f || idx === null || !state.scene.beats[idx]) return;
+      try {
+        const d = await uploadFile(f);
+        if (d) {
+          state.scene.beats[idx].imagePath = d.path;
+          state.scene.beats[idx].imageUrl = d.url;
+          saveSceneState();
+          renderSceneBeats();
+        }
+      } catch (err) { toast(`Upload failed: ${err.message}`, 'danger'); }
+    });
+    document.querySelectorAll('#scn-preset-list .scn-preset-btn').forEach((b) => {
+      b.addEventListener('click', () => {
+        const preset = b.dataset.scnPreset;
+        if (!SCENE_PRESET_DEFAULTS[preset]) return;
+        state.scene.preset = preset;
+        state.scene.beats = JSON.parse(JSON.stringify(SCENE_PRESET_DEFAULTS[preset]));
+        state.scene.selectedBeatIdx = 0;
+        saveSceneState();
+        renderSceneAll();
+        if (state.scene.brief.trim()) runSceneAutoPlan(true);
+      });
+    });
+    document.querySelectorAll('#scn-mode-seg button').forEach((b) => {
+      b.addEventListener('click', () => { state.scene.mode = b.dataset.scnMode; saveSceneState(); renderSceneRail(); renderSceneTimeline(); });
+    });
+    document.querySelectorAll('#scn-aspect-seg button').forEach((b) => {
+      b.addEventListener('click', () => { state.scene.aspect = b.dataset.scnAspect; saveSceneState(); renderSceneRail(); });
+    });
+    document.querySelectorAll('#scn-qual-seg button').forEach((b) => {
+      b.addEventListener('click', () => { state.scene.qual = b.dataset.scnQual; saveSceneState(); renderSceneRail(); });
+    });
+    document.querySelectorAll('#scn-dur-seg button').forEach((b) => {
+      b.addEventListener('click', () => { state.scene.frames = Number(b.dataset.scnFrames) || 97; saveSceneState(); renderSceneRail(); renderSceneBeats(); renderSceneTimeline(); });
+    });
+    const toggleScnAudio = () => {
+      state.scene.audio = !state.scene.audio;
+      saveSceneState();
+      renderSceneRail();
+    };
+    $('scn-audio-row').addEventListener('click', toggleScnAudio);
+    $('scn-audio-row').addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); toggleScnAudio(); } });
+    document.querySelectorAll('#scn-view-seg button').forEach((b) => {
+      b.addEventListener('click', () => { state.scene.view = b.dataset.scnView; saveSceneState(); applySceneViewToggle(); });
+    });
+    $('scn-add-beat-btn').addEventListener('click', () => {
+      if (state.scene.beats.length >= 6) { toast('Max 6 shots per scene.', 'danger'); return; }
+      state.scene.beats.splice(state.scene.beats.length - 1, 0, {
+        shot: 'MEDIUM',
+        binding: 'guide',
+        strength: 0.75,
+        prompt: '',
+        relay: 'Continue smoothly into the next shot',
+        imagePath: '',
+        imageUrl: ''
+      });
+      saveSceneState();
+      renderSceneBeats();
+      renderSceneTimeline();
+    });
+    $('scn-gen-beats-btn').addEventListener('click', runSceneGenerateAllShots);
+    $('scn-render-btn').addEventListener('click', runSceneRenderVideo);
+    $('scn-stop-btn').addEventListener('click', () => killActiveJob(false));
+
     // Enhance view events
     wireDropzone($('enh-dropzone'), $('enh-file-input'), (d) => {
       state.enhSourcePath = d.path;
@@ -2428,11 +3062,14 @@
       if (!imgEntry) return;
       const file = imgEntry.getAsFile();
       if (!file) return;
-      if (!['easy', 'enhance', 'image', 'video'].includes(state.tab)) return;
+      if (!['easy', 'enhance', 'image', 'video', 'scene'].includes(state.tab)) return;
       try {
         const d = await uploadFile(file);
         if (!d) return;
-        if (state.tab === 'easy') {
+        if (state.tab === 'scene') {
+          state.scene.anchorPath = d.path; state.scene.anchorUrl = d.url; state.scene.anchorName = d.filename;
+          saveSceneState(); renderSceneRail();
+        } else if (state.tab === 'easy') {
           state.easyFramePath = d.path; state.easyFrameUrl = d.url; state.easyFrameName = d.filename;
           state.easyFrameMeta = `${d.width}×${d.height} · ${d.file_size_mb} MB`;
           setEasyMode('i2v');
