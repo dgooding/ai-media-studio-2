@@ -112,6 +112,16 @@
           </div>
         </div>
 
+        <div class="sys-row" id="sys-runtimes-box" style="flex-direction:column; align-items:stretch; gap:6px; padding-top:6px; border-top:1px solid var(--border);">
+          <div class="sys-row-title">Local AI Engines</div>
+          <div class="sys-runtimes" id="sys-runtimes-list">
+            <span class="sys-rt-pill" id="sys-rt-mlxgen"><span class="sq-dot"></span>mlx-gen</span>
+            <span class="sys-rt-pill" id="sys-rt-ltx"><span class="sq-dot"></span>ltx-2</span>
+            <span class="sys-rt-pill" id="sys-rt-sharp"><span class="sq-dot"></span>3D</span>
+          </div>
+          <button class="btn btn-sm btn-primary btn-full hidden" id="sys-install-all-btn" type="button">Install All Engines</button>
+        </div>
+
         <div style="display:flex; flex-direction:column; gap:6px; padding-top:6px; border-top:1px solid var(--border);">
           <div class="sys-row-sub" id="sys-app-versions" style="text-align:center;">v1.1.0</div>
           <a class="btn btn-sm btn-signal btn-full hidden" id="sys-release-link" href="#" target="_blank" rel="noopener">Download Update</a>
@@ -1438,11 +1448,31 @@
           <p class="smp-sub">Choose any photo and we will turn it into a 3D picture you can gently move around.</p>
 
           <div class="smp-dl-box hidden" id="smp-3d-dl-box">
-            <div>
-              <strong>One-time 3D helper needed</strong>
-              <span>Download the Apple SHARP 3D engine (~2.8 GB) once so it works offline forever.</span>
+            <div class="smp-dl-head">
+              <div>
+                <strong>One-time 3D helper needed</strong>
+                <span id="smp-3d-dl-text">Download the Apple SHARP 3D engine (~2.8 GB) once so it works offline forever.</span>
+              </div>
+              <button class="btn btn-primary smp-btn-md" id="smp-3d-dl-btn" type="button">Download Helper</button>
             </div>
-            <button class="btn btn-primary smp-btn-md" id="smp-3d-dl-btn" type="button">Download Helper</button>
+            <div class="smp-dl-progress hidden" id="smp-3d-dl-prog">
+              <div class="smp-dl-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <div class="smp-dl-fill" id="smp-3d-dl-fill" style="width:0%"></div>
+              </div>
+              <div class="smp-dl-meta">
+                <span id="smp-3d-dl-phase">Preparing…</span>
+                <span class="smp-dl-stats">
+                  <span id="smp-3d-dl-speed">--</span>
+                  <span id="smp-3d-dl-eta"></span>
+                  <strong id="smp-3d-dl-pct">0%</strong>
+                </span>
+              </div>
+              <div class="smp-dl-err hidden" id="smp-3d-dl-err"></div>
+              <div class="smp-btn-row">
+                <button class="btn btn-danger smp-btn-md hidden" id="smp-3d-dl-cancel" type="button">Cancel</button>
+                <button class="btn btn-primary smp-btn-md hidden" id="smp-3d-dl-retry" type="button">Retry</button>
+              </div>
+            </div>
           </div>
 
           <div class="smp-step">
@@ -1497,11 +1527,31 @@
           <p class="smp-sub">Pick a photo and choose how it should move. It creates a short video clip right on your Mac.</p>
 
           <div class="smp-dl-box hidden" id="smp-anim-dl-box">
-            <div>
-              <strong>One-time video helper needed</strong>
-              <span id="smp-anim-dl-text">Download a local video model once so it works offline forever.</span>
+            <div class="smp-dl-head">
+              <div>
+                <strong>One-time video helper needed</strong>
+                <span id="smp-anim-dl-text">Download a local video model once so it works offline forever.</span>
+              </div>
+              <button class="btn btn-primary smp-btn-md" id="smp-anim-dl-btn" type="button">Download Helper</button>
             </div>
-            <button class="btn btn-primary smp-btn-md" id="smp-anim-dl-btn" type="button">Download Helper</button>
+            <div class="smp-dl-progress hidden" id="smp-anim-dl-prog">
+              <div class="smp-dl-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <div class="smp-dl-fill" id="smp-anim-dl-fill" style="width:0%"></div>
+              </div>
+              <div class="smp-dl-meta">
+                <span id="smp-anim-dl-phase">Preparing…</span>
+                <span class="smp-dl-stats">
+                  <span id="smp-anim-dl-speed">--</span>
+                  <span id="smp-anim-dl-eta"></span>
+                  <strong id="smp-anim-dl-pct">0%</strong>
+                </span>
+              </div>
+              <div class="smp-dl-err hidden" id="smp-anim-dl-err"></div>
+              <div class="smp-btn-row">
+                <button class="btn btn-danger smp-btn-md hidden" id="smp-anim-dl-cancel" type="button">Cancel</button>
+                <button class="btn btn-primary smp-btn-md hidden" id="smp-anim-dl-retry" type="button">Retry</button>
+              </div>
+            </div>
           </div>
 
           <div class="smp-step">
@@ -1566,11 +1616,31 @@
           <p class="smp-sub">Tap a starter idea or write a short description in plain English. All settings are chosen for you.</p>
 
           <div class="smp-dl-box hidden" id="smp-pic-dl-box">
-            <div>
-              <strong>One-time picture helper needed</strong>
-              <span id="smp-pic-dl-text">Download a local picture model once so it works offline forever.</span>
+            <div class="smp-dl-head">
+              <div>
+                <strong>One-time picture helper needed</strong>
+                <span id="smp-pic-dl-text">Download a local picture model once so it works offline forever.</span>
+              </div>
+              <button class="btn btn-primary smp-btn-md" id="smp-pic-dl-btn" type="button">Download Helper</button>
             </div>
-            <button class="btn btn-primary smp-btn-md" id="smp-pic-dl-btn" type="button">Download Helper</button>
+            <div class="smp-dl-progress hidden" id="smp-pic-dl-prog">
+              <div class="smp-dl-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <div class="smp-dl-fill" id="smp-pic-dl-fill" style="width:0%"></div>
+              </div>
+              <div class="smp-dl-meta">
+                <span id="smp-pic-dl-phase">Preparing…</span>
+                <span class="smp-dl-stats">
+                  <span id="smp-pic-dl-speed">--</span>
+                  <span id="smp-pic-dl-eta"></span>
+                  <strong id="smp-pic-dl-pct">0%</strong>
+                </span>
+              </div>
+              <div class="smp-dl-err hidden" id="smp-pic-dl-err"></div>
+              <div class="smp-btn-row">
+                <button class="btn btn-danger smp-btn-md hidden" id="smp-pic-dl-cancel" type="button">Cancel</button>
+                <button class="btn btn-primary smp-btn-md hidden" id="smp-pic-dl-retry" type="button">Retry</button>
+              </div>
+            </div>
           </div>
 
           <div class="smp-step">

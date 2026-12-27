@@ -1608,6 +1608,27 @@ def _infer_model_license(entry: dict[str, Any]) -> tuple[str, bool]:
     return "Community", False
 
 
+def _estimate_disk_gb(entry: dict[str, Any]) -> float:
+    """Estimate download/cache disk size in GB for preflight space checks."""
+    explicit = entry.get("est_disk_gb")
+    if isinstance(explicit, (int, float)) and explicit > 0:
+        return round(float(explicit), 1)
+    repo_id = str(entry.get("repo_id") or entry.get("id") or "")
+    engine = str(entry.get("engine") or "")
+    role = str(entry.get("role") or "checkpoint")
+    family = str(entry.get("family") or "")
+    if repo_id == "apple/Sharp" or engine == "ml-sharp":
+        return 2.8
+    if role == "lora":
+        return 0.5
+    if role == "text_encoder":
+        return 7.5
+    ram = float(entry.get("est_ram_gb") or _estimate_ram_gb(repo_id, role, family))
+    if family == "ltx-2.3":
+        return round(max(2.0, ram * 0.95), 1)
+    return round(max(1.0, ram * 0.85), 1)
+
+
 def scan_hf_cache(omlx_online: bool = True) -> list[dict[str, Any]]:
     """Scan local HF hub cache & studio models dir with ZERO network calls + attach hardware fit."""
     catalog = load_catalog()
@@ -1629,6 +1650,7 @@ def scan_hf_cache(omlx_online: bool = True) -> list[dict[str, Any]]:
         item = dict(entry)
         item.update(cache_info)
         item.update(fit)
+        item["est_disk_gb"] = _estimate_disk_gb(entry)
         item["license"] = lic_label
         item["commercial_ok"] = comm_ok
         item["status_label"] = "Already Downloaded" if cache_info["downloaded"] else "Download Now"
@@ -1640,6 +1662,7 @@ def scan_hf_cache(omlx_online: bool = True) -> list[dict[str, Any]]:
         fit = compute_hardware_fit(disc, total_ram_gb=total_ram_gb, omlx_online=omlx_online)
         lic_label, comm_ok = _infer_model_license(disc)
         disc.update(fit)
+        disc["est_disk_gb"] = _estimate_disk_gb(disc)
         disc["license"] = lic_label
         disc["commercial_ok"] = comm_ok
         disc["status_label"] = "Already Downloaded"
@@ -1653,7 +1676,9 @@ def get_model_entry(model_id_or_repo: str) -> dict[str, Any] | None:
     """Return enriched entry by id or repo_id."""
     for item in scan_hf_cache():
         if item["id"] == model_id_or_repo or item["repo_id"] == model_id_or_repo:
-            return item
+            copy = dict(item)
+            copy["est_disk_gb"] = _estimate_disk_gb(copy)
+            return copy
     return None
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import glob
 import json
 import os
@@ -18,8 +19,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .catalog import get_model_entry, scan_hf_cache
+from .catalog import _estimate_disk_gb, get_model_entry, scan_hf_cache
 from .config import (
+    HF_HUB_CACHE,
     HISTORY_PATH,
     LTX_BIN,
     MFLUX_GENERATE_BIN,
@@ -32,14 +34,32 @@ from .config import (
     STUDIO_PYTHON,
     THUMBS_DIR,
     find_ffmpeg_bin,
+    get_disk_space_info,
     get_machine_info,
     get_memory_telemetry,
+    get_runtimes_status,
     load_config,
 )
 from .omlx import diagnose_photo_local, offload_omlx_if_needed, schedule_omlx_restore
 
 VALID_CATALOG_ENGINES = {"hf", "ltx-2-mlx", "ml-sharp", "mlx-gen"}
 VALID_VIDEO_ENGINES = {"ltx-2-mlx", "mlx-gen"}
+
+_ENGINE_TO_SETUP_KEY = {
+    "mlx-gen": "mlxgen",
+    "ltx-2-mlx": "ltx",
+    "ml-sharp": "sharp",
+}
+_VALID_INSTALL_ENGINES = {"mlxgen", "ltx", "sharp", "all"}
+
+
+class InsufficientDiskSpaceError(Exception):
+    """Raised when free disk space is below the estimated requirement."""
+
+    def __init__(self, message: str, *, required_gb: float = 0.0, free_gb: float = 0.0) -> None:
+        super().__init__(message)
+        self.required_gb = required_gb
+        self.free_gb = free_gb
 
 
 def _snap_div32(val: int, minimum: int = 256) -> int:
@@ -305,9 +325,10 @@ class _ProgressTracker:
         r"(?:\s*\[([^<\]]+)<([^,\]]+)(?:,\s*([^\]]+))?\])?"
     )
     _RE_TQDM_BYTES = re.compile(
-        r"(\d+)%\|[^|]*\|\s*([\d.]+\s*(?:[kMGT]?i?B))\s*/\s*([\d.]+\s*(?:[kMGT]?i?B))"
+        r"(\d+)%\|[^|]*\|\s*([\d.]+\s*(?:[kKMGT]i?B?|[bB]))\s*/\s*([\d.]+\s*(?:[kKMGT]i?B?|[bB]))"
         r"(?:\s*\[([^<\]]+)<([^,\]]+)(?:,\s*([^\]]+))?\])?"
     )
+    _RE_SETUP_STEP = re.compile(r"^\[(\d+)/(\d+)\]\s*(.+)$")
     _RE_TQDM_COUNT = re.compile(
         r"(?:([^:\r\n]{2,40}):\s*)?(\d+)%\|[^|]*\|\s*(\d+)\s*/\s*(\d+)"
         r"(?:\s*\[([^<\]]+)<([^,\]]+)(?:,\s*([^\]]+))?\])?"
@@ -415,24 +436,49 @@ class _ProgressTracker:
                 force=(curr == total),
             )
 
+        # 0. setup.sh / update_app.sh step markers
+        if self.kind in ("setup", "update", "download"):
+            m_setup = self._RE_SETUP_STEP.match(segment)
+            if m_setup:
+                curr_i = int(m_setup.group(1))
+                tot_i = max(1, int(m_setup.group(2)))
+                raw_pct = max(0, min(98, int(((curr_i - 0.5) / tot_i) * 100)))
+                pct = self._scale_pct(raw_pct)
+                return self._dedup(
+                    {
+                        "progress": pct,
+                        "phase": m_setup.group(3).strip(),
+                        "rate": "--",
+                        "eta_sec": None,
+                        "step": curr_i,
+                        "total_steps": tot_i,
+                    },
+                    ts,
+                    force=True,
+                )
+
         # 3a. Hugging Face / mlxgen download byte bar
         m_bytes = self._RE_TQDM_BYTES.search(segment)
         if m_bytes:
             pct_s, curr_sz, tot_sz, _el_s, eta_s, rate_s = m_bytes.groups()
-            pct = max(0, min(100, int(pct_s)))
+            raw_pct = max(0, min(100, int(pct_s)))
+            pct = self._scale_pct(raw_pct)
             eta_sec = _parse_eta_seconds(eta_s)
             rate = (rate_s or "--").strip()
+            transferred = f"{curr_sz.strip()} / {tot_sz.strip()}"
             return self._dedup(
                 {
                     "progress": pct,
-                    "phase": f"Downloading · {curr_sz.strip()} / {tot_sz.strip()}",
+                    "phase": f"Downloading · {transferred}",
                     "rate": rate,
+                    "speed": rate,
+                    "transferred": transferred,
                     "eta_sec": eta_sec,
                     "step": None,
                     "total_steps": None,
                 },
                 ts,
-                force=(pct == 100),
+                force=(raw_pct == 100),
             )
 
         # 3b. Non-byte tqdm item/step counter (e.g. SeedVR2 1/1 [04:42<00:00, 282.23s/it])
@@ -872,6 +918,7 @@ class JobManager:
             env.pop("HF_HUB_OFFLINE", None)
             env.pop("TRANSFORMERS_OFFLINE", None)
             env["HF_XET_HIGH_PERFORMANCE"] = "1"
+            env["HF_HUB_DISABLE_PROGRESS_BARS"] = "0"
         env["PYTHONUNBUFFERED"] = "1"
         env["TQDM_MININTERVAL"] = "0.25"
         return env
@@ -907,8 +954,8 @@ class JobManager:
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
+            text=False,
+            bufsize=0,
             start_new_session=True,
             cwd=str(cwd) if cwd else None,
             env=env,
@@ -925,17 +972,49 @@ class JobManager:
             raise RuntimeError("Job was killed by user.")
 
         assert proc.stdout is not None
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        pending = ""
+
+        def _handle_line(raw_seg: str) -> None:
+            line = raw_seg.strip("\r\n")
+            if not line:
+                return
+            prog_update = tracker.parse_line(line)
+            if prog_update is not None:
+                prog_update["started_at"] = tracker.started_at
+                self._emit(job_id, "progress", prog_update)
+            if not tracker.is_noisy_bar_line(line):
+                self._emit(job_id, "log", {"line": line})
+
         try:
-            for raw_line in proc.stdout:
-                line = raw_line.rstrip("\r\n")
-                if not line:
+            fd = proc.stdout.fileno()
+            while True:
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    break
+                text_chunk = decoder.decode(chunk, final=False)
+                if not text_chunk:
                     continue
-                prog_update = tracker.parse_line(line)
-                if prog_update is not None:
-                    prog_update["started_at"] = tracker.started_at
-                    self._emit(job_id, "progress", prog_update)
-                if not tracker.is_noisy_bar_line(line):
-                    self._emit(job_id, "log", {"line": line})
+                pending += text_chunk
+                while True:
+                    idx_r = pending.find("\r")
+                    idx_n = pending.find("\n")
+                    if idx_r == -1 and idx_n == -1:
+                        break
+                    if idx_r == -1:
+                        split_at = idx_n
+                    elif idx_n == -1:
+                        split_at = idx_r
+                    else:
+                        split_at = min(idx_r, idx_n)
+                    seg = pending[:split_at]
+                    pending = pending[split_at + 1 :]
+                    _handle_line(seg)
+            tail_decoded = decoder.decode(b"", final=True)
+            if tail_decoded:
+                pending += tail_decoded
+            if pending:
+                _handle_line(pending)
         finally:
             proc.stdout.close()
 
@@ -1429,6 +1508,8 @@ def build_video_job_args(
 
 
 def start_image_job(**kwargs: Any) -> str:
+    if not (MLXGEN_BIN.is_file() and os.access(MLXGEN_BIN, os.X_OK)):
+        raise RuntimeError("mlx-gen runtime is not installed yet. Click Install Engine in Easy Mode or System.")
     cmd, meta = build_image_job_args(**kwargs)
     use_seedvr2 = meta.pop("use_seedvr2_hq", False)
     entry = get_model_entry(meta["model"])
@@ -1505,6 +1586,11 @@ def start_image_job(**kwargs: Any) -> str:
 
 def start_video_job(**kwargs: Any) -> str:
     cmd, meta = build_video_job_args(**kwargs)
+    engine = meta.get("engine") or "ltx-2-mlx"
+    if engine == "ltx-2-mlx" and not (LTX_BIN.is_file() and os.access(LTX_BIN, os.X_OK)):
+        raise RuntimeError("ltx-2-mlx runtime is not installed yet. Click Install Engine in Easy Mode or System.")
+    if engine == "mlx-gen" and not (MLXGEN_BIN.is_file() and os.access(MLXGEN_BIN, os.X_OK)):
+        raise RuntimeError("mlx-gen runtime is not installed yet. Click Install Engine in Easy Mode or System.")
     entry = get_model_entry(meta["model"])
     est_ram = int((entry or {}).get("est_ram_gb") or 16)
     hw_fit = (entry or {}).get("hw_fit", "fits")
@@ -1728,8 +1814,90 @@ def start_scene_cuts_job(
     return JOB_MANAGER.start_job("video", label, _run)
 
 
+def _gemma_cached_for_ltx23() -> bool:
+    from .catalog import _hf_cache_dir_for_repo
+
+    gemma_snaps = _hf_cache_dir_for_repo("mlx-community/gemma-3-12b-it-4bit") / "snapshots"
+    return gemma_snaps.is_dir() and any(p.is_dir() for p in gemma_snaps.iterdir())
+
+
+def check_disk_space_for_download(repo_id: str, include_engine: bool = True) -> dict[str, Any]:
+    """Check free disk space before downloading a model (and any missing engine)."""
+    entry = get_model_entry(repo_id)
+    engine = (entry.get("engine") if entry else None) or "hf"
+    role = (entry.get("role") if entry else None) or "checkpoint"
+    family = (entry.get("family") if entry else "") or ""
+
+    model_gb = _estimate_disk_gb(entry) if entry else 4.0
+    required_gb = float(model_gb)
+    if family == "ltx-2.3" and role == "checkpoint" and not _gemma_cached_for_ltx23():
+        required_gb += 7.5
+
+    missing_engine: str | None = None
+    if include_engine:
+        setup_key = _ENGINE_TO_SETUP_KEY.get(engine)
+        if setup_key:
+            runtimes = get_runtimes_status()
+            rt = runtimes.get(setup_key) or {}
+            if not rt.get("installed"):
+                missing_engine = setup_key
+                required_gb += float(rt.get("est_disk_gb") or 1.5)
+
+    required_gb += 1.0  # safety headroom
+    disk = get_disk_space_info(HF_HUB_CACHE)
+    free_gb = float(disk["free_gb"])
+    return {
+        "ok": free_gb >= required_gb,
+        "required_gb": round(required_gb, 1),
+        "free_gb": round(free_gb, 1),
+        "missing_engine": missing_engine,
+        "path": disk["path"],
+    }
+
+
+def start_engine_install_job(engine: str) -> str:
+    """Install one or all optional local MLX engines via setup.sh --only."""
+    eng = (engine or "").strip().lower()
+    if eng not in _VALID_INSTALL_ENGINES:
+        raise ValueError(f"Unknown engine '{engine}'. Valid options: mlxgen, ltx, sharp, all.")
+
+    runtimes = get_runtimes_status()
+    if eng == "all":
+        needed = [k for k in ("mlxgen", "ltx", "sharp") if not (runtimes.get(k) or {}).get("installed")]
+    else:
+        needed = [eng] if not (runtimes.get(eng) or {}).get("installed") else []
+    required_gb = round(sum(float((runtimes.get(k) or {}).get("est_disk_gb") or 1.5) for k in needed) + 0.5, 1)
+    disk = get_disk_space_info(STUDIO_HOME)
+    free_gb = float(disk["free_gb"])
+    if free_gb < required_gb:
+        raise InsufficientDiskSpaceError(
+            f"Not enough free disk space to install {eng}: need ~{required_gb:.1f} GB, only {free_gb:.1f} GB free.",
+            required_gb=required_gb,
+            free_gb=free_gb,
+        )
+
+    setup_script = STUDIO_HOME / "setup.sh"
+    if not setup_script.is_file():
+        raise RuntimeError(f"Missing setup script: {setup_script}")
+    cmd = ["/bin/bash", str(setup_script), "--only", eng]
+
+    def _run(job_id: str) -> None:
+        JOB_MANAGER._run_subprocess(
+            job_id,
+            cmd,
+            allow_network=True,
+            cwd=STUDIO_HOME,
+            post_hook=get_runtimes_status,
+            emit_done=True,
+            progress_range=(5, 99),
+        )
+
+    label = "Install All MLX Engines" if eng == "all" else f"Install Engine ({eng})"
+    return JOB_MANAGER.start_job("setup", label, _run, allow_queue=False)
+
+
 def start_download_job(repo_id: str) -> str:
-    """Explicitly download a Hugging Face model or LoRA into local cache."""
+    """Explicitly download a Hugging Face model or LoRA into local cache (and missing engine)."""
     entry = get_model_entry(repo_id)
     actual_repo = entry["repo_id"] if entry else repo_id
     engine = (entry.get("engine") if entry else None) or "hf"
@@ -1738,44 +1906,72 @@ def start_download_job(repo_id: str) -> str:
     role = entry.get("role") if entry else "checkpoint"
     family = (entry.get("family") if entry else "") or ""
 
-    if actual_repo == "darknight9121/FLUX.2-klein-base-9B-bucket-uncensored":
-        py_code = (
-            "from huggingface_hub import snapshot_download; "
-            f"path = snapshot_download(repo_id={actual_repo!r}, "
-            "ignore_patterns=['flux-2-klein-base-9b.safetensors', '*.jpg']); "
-            "print('Downloaded snapshot to:', path)"
+    disk_check = check_disk_space_for_download(repo_id, include_engine=True)
+    if not disk_check["ok"]:
+        raise InsufficientDiskSpaceError(
+            f"Not enough free disk space for {actual_repo}: need ~{disk_check['required_gb']:.1f} GB "
+            f"(including headroom), only {disk_check['free_gb']:.1f} GB free.",
+            required_gb=disk_check["required_gb"],
+            free_gb=disk_check["free_gb"],
         )
-        cmd = [str(STUDIO_PYTHON), "-c", py_code]
-    elif family == "ltx-2.3" and role == "checkpoint":
-        from .catalog import _hf_cache_dir_for_repo
 
-        gemma_snaps = _hf_cache_dir_for_repo("mlx-community/gemma-3-12b-it-4bit") / "snapshots"
-        need_gemma = not (gemma_snaps.is_dir() and any(p.is_dir() for p in gemma_snaps.iterdir()))
-        gemma_snippet = (
-            "; print('Also downloading Gemma 3 12B text encoder for offline LTX-2.3...'); "
-            "gpath = snapshot_download(repo_id='mlx-community/gemma-3-12b-it-4bit'); "
-            "print('Downloaded Gemma snapshot to:', gpath)"
-            if need_gemma
-            else ""
-        )
+    missing_engine = disk_check["missing_engine"]
+
+    def _build_download_cmd() -> list[str]:
+        if actual_repo == "darknight9121/FLUX.2-klein-base-9B-bucket-uncensored":
+            py_code = (
+                "from huggingface_hub import snapshot_download; "
+                f"path = snapshot_download(repo_id={actual_repo!r}, "
+                "ignore_patterns=['flux-2-klein-base-9b.safetensors', '*.jpg']); "
+                "print('Downloaded snapshot to:', path)"
+            )
+            return [str(STUDIO_PYTHON), "-c", py_code]
+        if family == "ltx-2.3" and role == "checkpoint":
+            need_gemma = not _gemma_cached_for_ltx23()
+            gemma_snippet = (
+                "; print('Also downloading Gemma 3 12B text encoder for offline LTX-2.3...'); "
+                "gpath = snapshot_download(repo_id='mlx-community/gemma-3-12b-it-4bit'); "
+                "print('Downloaded Gemma snapshot to:', gpath)"
+                if need_gemma
+                else ""
+            )
+            py_code = (
+                "from huggingface_hub import snapshot_download; "
+                f"path = snapshot_download(repo_id={actual_repo!r}); "
+                "print('Downloaded snapshot to:', path)"
+                + gemma_snippet
+            )
+            return [str(STUDIO_PYTHON), "-c", py_code]
+        if engine == "mlx-gen" and role in ("checkpoint", "upscaler"):
+            return [str(MLXGEN_BIN), "download", "--model", actual_repo]
         py_code = (
             "from huggingface_hub import snapshot_download; "
             f"path = snapshot_download(repo_id={actual_repo!r}); "
             "print('Downloaded snapshot to:', path)"
-            + gemma_snippet
         )
-        cmd = [str(STUDIO_PYTHON), "-c", py_code]
-    elif engine == "mlx-gen" and role in ("checkpoint", "upscaler"):
-        cmd = [str(MLXGEN_BIN), "download", "--model", actual_repo]
-    else:
-        py_code = (
-            "from huggingface_hub import snapshot_download; "
-            f"path = snapshot_download(repo_id={actual_repo!r}); "
-            "print('Downloaded snapshot to:', path)"
-        )
-        cmd = [str(STUDIO_PYTHON), "-c", py_code]
+        return [str(STUDIO_PYTHON), "-c", py_code]
 
     def _run(job_id: str) -> None:
+        dl_range = (2, 99)
+        if missing_engine:
+            setup_script = STUDIO_HOME / "setup.sh"
+            JOB_MANAGER._emit(
+                job_id,
+                "progress",
+                {"progress": 2, "phase": f"Installing {missing_engine} engine…", "rate": "--", "eta_sec": None},
+            )
+            JOB_MANAGER._run_subprocess(
+                job_id,
+                ["/bin/bash", str(setup_script), "--only", missing_engine],
+                allow_network=True,
+                cwd=STUDIO_HOME,
+                emit_done=False,
+                progress_range=(2, 30),
+            )
+            dl_range = (30, 99)
+
+        cmd = _build_download_cmd()
+
         def _after() -> dict[str, Any]:
             refreshed = scan_hf_cache()
             match = next((m for m in refreshed if m["repo_id"] == actual_repo), None)
@@ -1786,7 +1982,13 @@ def start_download_job(repo_id: str) -> str:
                 "local_path": match["local_path"] if match else None,
             }
 
-        JOB_MANAGER._run_subprocess(job_id, cmd, allow_network=True, post_hook=_after)
+        JOB_MANAGER._run_subprocess(
+            job_id,
+            cmd,
+            allow_network=True,
+            post_hook=_after,
+            progress_range=dl_range,
+        )
 
     return JOB_MANAGER.start_job("download", f"Download {actual_repo}", _run)
 
@@ -1893,6 +2095,11 @@ def start_enhance_job(
         neural_engine = "zimage"
     else:
         neural_engine = "none"
+
+    if neural_engine in {"seedvr2", "zimage"} and not (MLXGEN_BIN.is_file() and os.access(MLXGEN_BIN, os.X_OK)):
+        raise RuntimeError(
+            "mlx-gen runtime is not installed yet. Install the engine in Easy Mode or System, or choose Quick Crisp Fix (optical)."
+        )
 
     def _run(job_id: str) -> None:
         render_started = time.monotonic()

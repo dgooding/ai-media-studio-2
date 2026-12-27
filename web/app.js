@@ -183,6 +183,9 @@
     smpPicLook: 'natural realistic photograph, crisp clear detail, authentic lighting',
     smpPicResult: null,
     smpOnboardDismissed: false,
+    runtimes: null,
+    disk: null,
+    activeDownload: null,
 
     // Lightbox & Specs
     lbItems: [],
@@ -540,11 +543,23 @@
         const text = extras.length ? `${base} · ${extras.join(' · ')}` : base;
         state.activeJobLabel = text;
         setJobUi(true, text, pct);
+        if (state.activeDownload && state.activeDownload.status === 'running') {
+          state.activeDownload.pct = Math.max(0, Math.min(100, Math.round(pct)));
+          state.activeDownload.phase = base;
+          state.activeDownload.speed = msg.speed || msg.rate || '--';
+          state.activeDownload.transferred = msg.transferred || '';
+          state.activeDownload.etaSec = typeof msg.eta_sec === 'number' ? msg.eta_sec : null;
+          renderSimpleDownloadProgress();
+        }
       } else if (msg.type === 'log') {
         if (msg.line || msg.message) addLog(msg.line || msg.message);
       } else if (msg.type === 'done') {
         detachStream();
         state.activeJobId = null;
+        if (state.activeDownload && state.activeDownload.status === 'running') {
+          state.activeDownload = null;
+          renderSimpleDownloadProgress();
+        }
         setJobUi(false);
         addLog(`JOB DONE [${jobId.slice(0, 8)}]`, 'signal');
         await Promise.all([refreshStatus(), refreshModels(), refreshHistory()]);
@@ -556,6 +571,11 @@
         state.activeJobId = null;
         setJobUi(false);
         const errText = msg.error || msg.message || (msg.type === 'killed' ? 'Render stopped.' : 'Job failed.');
+        if (state.activeDownload && state.activeDownload.status === 'running') {
+          state.activeDownload.status = msg.type === 'killed' ? 'cancelled' : 'error';
+          state.activeDownload.error = msg.type === 'killed' ? 'Download cancelled. Click Retry to resume.' : errText;
+          renderSimpleDownloadProgress();
+        }
         addLog(`JOB ${msg.type.toUpperCase()}: ${errText}`, 'error');
         toast(errText, 'danger', 5000);
         refreshStatus();
@@ -712,7 +732,10 @@
       const d = await api('/api/status');
       state.config = d.config || {};
       state.machine = d.machine || {};
+      state.runtimes = d.runtimes || null;
+      state.disk = d.disk || null;
       state.omlxOnline = !!d.omlx?.online;
+      renderSystemRuntimes();
 
       const llmMem = d.omlx?.model_memory_gb;
       $('topbar-llm-dot').className = state.omlxOnline ? 'sq-dot ok' : 'sq-dot';
@@ -753,6 +776,7 @@
         $('smp-privacy-text').textContent = netLocked ? 'Private · On-Device' : 'Online Allowed';
       }
       renderSimpleOnboardingAndBadges();
+      renderSimpleDownloadBoxes();
 
       $('hf-status-text').textContent = netLocked
         ? 'Offline Lock active — clicking Scan will ask to allow once'
@@ -788,6 +812,7 @@
       if (state.tab === 'world') renderWorldEngineRow();
       renderSimpleDownloadBoxes();
       renderSimpleOnboardingAndBadges();
+      renderSimpleDownloadBoxes();
     } catch (err) {
       addLog(`Failed to load models: ${err.message}`, 'error');
     }
@@ -903,13 +928,101 @@
     }
   }
 
-  async function triggerDownloadModel(repoId) {
+  function formatEta(sec) {
+    if (typeof sec !== 'number' || !Number.isFinite(sec) || sec <= 0) return '';
+    const s = Math.round(sec);
+    if (s < 60) return `ETA ${s}s`;
+    if (s < 3600) {
+      const m = Math.floor(s / 60);
+      return `ETA ${m}m ${String(s % 60).padStart(2, '0')}s`;
+    }
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    return `ETA ${h}h ${String(m).padStart(2, '0')}m`;
+  }
+
+  function renderSystemRuntimes() {
+    const rt = state.runtimes;
+    if (!rt) return;
+    const map = [
+      ['mlxgen', 'sys-rt-mlxgen'],
+      ['ltx', 'sys-rt-ltx'],
+      ['sharp', 'sys-rt-sharp']
+    ];
+    map.forEach(([key, id]) => {
+      const el = $(id);
+      if (!el) return;
+      const ok = !!(rt[key] && rt[key].installed);
+      el.classList.toggle('is-ok', ok);
+      const dot = el.querySelector('.sq-dot');
+      if (dot) dot.className = ok ? 'sq-dot ok' : 'sq-dot signal';
+    });
+    const installBtn = $('sys-install-all-btn');
+    if (installBtn) {
+      installBtn.classList.toggle('hidden', !!rt.all_ready);
+      installBtn.textContent = rt.all_ready ? 'Verify / Install Engines' : 'Install All Engines';
+    }
+  }
+
+  async function triggerInstallEngine(engine, boxKey = null) {
+    if (!engine) return;
+    const allowed = await confirmOnlineAction({
+      action: engine === 'all' ? 'Install all local AI engines' : `Install local ${engine} engine`,
+      target: 'github.com / pypi.org'
+    });
+    if (!allowed) return;
+    state.activeDownload = {
+      key: boxKey,
+      repoId: null,
+      engine,
+      status: 'running',
+      pct: 2,
+      phase: `Installing ${engine} engine…`,
+      speed: '--',
+      transferred: '',
+      etaSec: null,
+      error: ''
+    };
+    renderSimpleDownloadProgress();
+    try {
+      const res = await api('/api/engines/install', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ engine, allow_online_once: true })
+      });
+      handleJobSubmission(res, `Installing ${engine} engine…`, () => {
+        toast(`Engine ${engine} ready`, 'ok');
+      });
+    } catch (err) {
+      if (state.activeDownload) {
+        state.activeDownload.status = 'error';
+        state.activeDownload.error = err.message;
+        renderSimpleDownloadProgress();
+      }
+      toast(`Engine install failed: ${err.message}`, 'danger');
+    }
+  }
+
+  async function triggerDownloadModel(repoId, boxKey = null) {
     if (!repoId) return;
     const allowed = await confirmOnlineAction({
       action: `Download model ${repoId}`,
       target: 'huggingface.co'
     });
     if (!allowed) return;
+    state.activeDownload = {
+      key: boxKey,
+      repoId,
+      engine: null,
+      status: 'running',
+      pct: 2,
+      phase: 'Starting download…',
+      speed: '--',
+      transferred: '',
+      etaSec: null,
+      error: ''
+    };
+    renderSimpleDownloadProgress();
     try {
       const res = await api('/api/download', {
         method: 'POST',
@@ -920,6 +1033,11 @@
         toast(`Downloaded ${repoId}`, 'ok');
       });
     } catch (err) {
+      if (state.activeDownload) {
+        state.activeDownload.status = 'error';
+        state.activeDownload.error = err.message;
+        renderSimpleDownloadProgress();
+      }
       toast(`Download failed: ${err.message}`, 'danger');
     }
   }
@@ -2896,6 +3014,7 @@
       renderSimpleView();
       renderSimpleDownloadBoxes();
       renderSimpleOnboardingAndBadges();
+      renderSimpleDownloadBoxes();
       renderSimpleRecentAndCreations();
     } else {
       destroySimple3dViewer();
@@ -2955,33 +3074,120 @@
     }
   }
 
-  function renderSimpleDownloadBoxes() {
-    const sharp = state.models.find((m) => m.id === 'apple/Sharp' || m.engine === 'ml-sharp');
-    const sharpOk = !!(sharp && sharp.downloaded);
-    const box3d = $('smp-3d-dl-box');
-    if (box3d) box3d.classList.toggle('hidden', sharpOk || !state.models.length);
+  function renderSimpleDownloadProgress() {
+    const dl = state.activeDownload;
+    ['3d', 'anim', 'pic'].forEach((key) => {
+      const prog = $(`smp-${key}-dl-prog`);
+      if (!prog) return;
+      const match = dl && dl.key === key;
+      prog.classList.toggle('hidden', !match);
+      if (!match) return;
+      const fill = $(`smp-${key}-dl-fill`);
+      const track = prog.querySelector('.smp-dl-track');
+      const pct = Math.max(0, Math.min(100, Math.round(dl.pct || 0)));
+      if (fill) fill.style.width = `${pct}%`;
+      if (track) track.setAttribute('aria-valuenow', String(pct));
+      const phaseEl = $(`smp-${key}-dl-phase`);
+      if (phaseEl) phaseEl.textContent = dl.phase || 'Downloading…';
+      const speedEl = $(`smp-${key}-dl-speed`);
+      if (speedEl) speedEl.textContent = dl.speed && dl.speed !== '--' ? dl.speed : '';
+      const etaEl = $(`smp-${key}-dl-eta`);
+      if (etaEl) etaEl.textContent = dl.status === 'running' ? formatEta(dl.etaSec) : '';
+      const pctEl = $(`smp-${key}-dl-pct`);
+      if (pctEl) pctEl.textContent = `${pct}%`;
+      const errEl = $(`smp-${key}-dl-err`);
+      const hasErr = !!dl.error && dl.status !== 'running';
+      if (errEl) {
+        errEl.classList.toggle('hidden', !hasErr);
+        errEl.textContent = hasErr ? dl.error : '';
+      }
+      const cancelBtn = $(`smp-${key}-dl-cancel`);
+      const retryBtn = $(`smp-${key}-dl-retry`);
+      const dlBtn = $(`smp-${key}-dl-btn`);
+      if (cancelBtn) cancelBtn.classList.toggle('hidden', dl.status !== 'running');
+      if (retryBtn) retryBtn.classList.toggle('hidden', dl.status === 'running');
+      if (dlBtn) dlBtn.disabled = dl.status === 'running';
+    });
+  }
 
+  function renderSimpleDownloadBoxes() {
+    const rt = state.runtimes;
+    const rtOk = (k) => !rt || !!(rt[k] && rt[k].installed);
+    const activeKey = state.activeDownload && state.activeDownload.status !== 'done' ? state.activeDownload.key : null;
+    const diskSuffix = (m) => (m && typeof m.est_disk_gb === 'number' ? ` (~${m.est_disk_gb.toFixed(1)} GB)` : '');
+
+    // 3D Photo
+    const sharp = state.models.find((m) => m.id === 'apple/Sharp' || m.engine === 'ml-sharp');
+    const sharpModelOk = !!(sharp && sharp.downloaded);
+    const sharpEngineOk = rtOk('sharp');
+    const box3d = $('smp-3d-dl-box');
+    const btn3d = $('smp-3d-dl-btn');
+    const txt3d = $('smp-3d-dl-text');
+    if (box3d && btn3d && txt3d) {
+      const need3d = (!sharpModelOk || !sharpEngineOk) && state.models.length > 0;
+      box3d.classList.toggle('hidden', !need3d && activeKey !== '3d');
+      if (sharpModelOk && !sharpEngineOk) {
+        txt3d.textContent = 'Install the local ml-sharp 3D runtime once to run your cached model offline.';
+        btn3d.textContent = 'Install Engine';
+        btn3d.dataset.engine = 'sharp';
+        btn3d.dataset.repo = '';
+      } else {
+        txt3d.textContent = `Download the Apple SHARP 3D engine${diskSuffix(sharp) || ' (~2.8 GB)'} once so it works offline forever.`;
+        btn3d.textContent = 'Download Helper';
+        btn3d.dataset.engine = '';
+        btn3d.dataset.repo = 'apple/Sharp';
+      }
+    }
+
+    // Bring a Photo to Life
     const bestVid = pickBestModel('i2v', { commercialFirst: true });
     const uncachedVid = !bestVid ? pickRecommendedUncached('i2v', { commercialFirst: true }) : null;
+    const ltxEngineOk = rtOk('ltx');
     const boxAnim = $('smp-anim-dl-box');
-    if (boxAnim) {
-      boxAnim.classList.toggle('hidden', !!bestVid || !uncachedVid);
-      if (uncachedVid) {
-        $('smp-anim-dl-text').textContent = `Download ${shortModelName(uncachedVid.id)} once so video creation works offline.`;
-        $('smp-anim-dl-btn').dataset.repo = uncachedVid.repo_id || uncachedVid.id;
+    const btnAnim = $('smp-anim-dl-btn');
+    const txtAnim = $('smp-anim-dl-text');
+    if (boxAnim && btnAnim && txtAnim) {
+      const needEngineOnly = !!bestVid && !ltxEngineOk;
+      const needModel = !bestVid && !!uncachedVid;
+      boxAnim.classList.toggle('hidden', !needEngineOnly && !needModel && activeKey !== 'anim');
+      if (needEngineOnly) {
+        txtAnim.textContent = 'Install the local ltx-2-mlx video runtime once to run your cached model offline.';
+        btnAnim.textContent = 'Install Engine';
+        btnAnim.dataset.engine = 'ltx';
+        btnAnim.dataset.repo = '';
+      } else if (uncachedVid) {
+        txtAnim.textContent = `Download ${shortModelName(uncachedVid.id)}${diskSuffix(uncachedVid)} once so video creation works offline.`;
+        btnAnim.textContent = 'Download Helper';
+        btnAnim.dataset.engine = '';
+        btnAnim.dataset.repo = uncachedVid.repo_id || uncachedVid.id;
       }
     }
 
+    // Make a Picture
     const bestImg = pickBestModel('image', { commercialFirst: true });
     const uncachedImg = !bestImg ? pickRecommendedUncached('image', { commercialFirst: true }) : null;
+    const mlxgenEngineOk = rtOk('mlxgen');
     const boxPic = $('smp-pic-dl-box');
-    if (boxPic) {
-      boxPic.classList.toggle('hidden', !!bestImg || !uncachedImg);
-      if (uncachedImg) {
-        $('smp-pic-dl-text').textContent = `Download ${shortModelName(uncachedImg.id)} once so picture creation works offline.`;
-        $('smp-pic-dl-btn').dataset.repo = uncachedImg.repo_id || uncachedImg.id;
+    const btnPic = $('smp-pic-dl-btn');
+    const txtPic = $('smp-pic-dl-text');
+    if (boxPic && btnPic && txtPic) {
+      const needEngineOnly = !!bestImg && !mlxgenEngineOk;
+      const needModel = !bestImg && !!uncachedImg;
+      boxPic.classList.toggle('hidden', !needEngineOnly && !needModel && activeKey !== 'pic');
+      if (needEngineOnly) {
+        txtPic.textContent = 'Install the local mlx-gen picture runtime once to run your cached model offline.';
+        btnPic.textContent = 'Install Engine';
+        btnPic.dataset.engine = 'mlxgen';
+        btnPic.dataset.repo = '';
+      } else if (uncachedImg) {
+        txtPic.textContent = `Download ${shortModelName(uncachedImg.id)}${diskSuffix(uncachedImg)} once so picture creation works offline.`;
+        btnPic.textContent = 'Download Helper';
+        btnPic.dataset.engine = '';
+        btnPic.dataset.repo = uncachedImg.repo_id || uncachedImg.id;
       }
     }
+
+    renderSimpleDownloadProgress();
   }
 
   function renderSimpleOnboardingAndBadges() {
@@ -2998,19 +3204,22 @@
       return;
     }
 
+    const rt = state.runtimes;
+    const rtOk = (k) => !rt || !!(rt[k] && rt[k].installed);
     const sharp = state.models.find((m) => m.id === 'apple/Sharp' || m.engine === 'ml-sharp');
     const bestVid = pickBestModel('i2v', { commercialFirst: true });
     const bestImg = pickBestModel('image', { commercialFirst: true });
 
     setBadge('smp-badge-fix', true, 'Ready Now', 'Ready Now');
-    setBadge('smp-badge-3d', !!(sharp && sharp.downloaded), 'Ready', '1-click setup');
-    setBadge('smp-badge-animate', !!bestVid, 'Ready', '1-click setup');
-    setBadge('smp-badge-picture', !!bestImg, 'Ready', '1-click setup');
+    setBadge('smp-badge-3d', !!(sharp && sharp.downloaded) && rtOk('sharp'), 'Ready', '1-click setup');
+    setBadge('smp-badge-animate', !!bestVid && rtOk('ltx'), 'Ready', '1-click setup');
+    setBadge('smp-badge-picture', !!bestImg && rtOk('mlxgen'), 'Ready', '1-click setup');
 
     const card = $('smp-onboarding-card');
     if (!card) return;
     const starterImg = !bestImg ? pickRecommendedUncached('image', { commercialFirst: true }) : null;
-    const shouldShow = !state.smpOnboardDismissed && !bestImg && !!starterImg;
+    const needEngineOnly = !!bestImg && !rtOk('mlxgen');
+    const shouldShow = !state.smpOnboardDismissed && ((!bestImg && !!starterImg) || needEngineOnly);
     card.classList.toggle('hidden', !shouldShow);
     if (shouldShow) {
       const hw = state.machine && state.machine.summary
@@ -3020,8 +3229,15 @@
       if (hwEl) hwEl.textContent = hw;
       const dlBtn = $('smp-onboard-dl-btn');
       if (dlBtn) {
-        dlBtn.dataset.repo = starterImg.repo_id || starterImg.id;
-        dlBtn.textContent = `Download Starter (${shortModelName(starterImg.id)})`;
+        if (needEngineOnly) {
+          dlBtn.dataset.repo = '';
+          dlBtn.dataset.engine = 'mlxgen';
+          dlBtn.textContent = 'Install Picture Engine (mlx-gen)';
+        } else {
+          dlBtn.dataset.engine = '';
+          dlBtn.dataset.repo = starterImg.repo_id || starterImg.id;
+          dlBtn.textContent = `Download Starter (${shortModelName(starterImg.id)})`;
+        }
       }
     }
   }
@@ -3348,8 +3564,9 @@
       toast('Studio Mode — press ⌘⇧E or click ← Easy Mode anytime to return', 'ok', 3000);
     });
     $('smp-onboard-dl-btn')?.addEventListener('click', () => {
-      const repo = $('smp-onboard-dl-btn')?.dataset.repo;
-      if (repo) triggerDownloadModel(repo);
+      const btn = $('smp-onboard-dl-btn');
+      if (btn?.dataset.engine) triggerInstallEngine(btn.dataset.engine, 'pic');
+      else if (btn?.dataset.repo) triggerDownloadModel(btn.dataset.repo, 'pic');
     });
     $('smp-onboard-models-btn')?.addEventListener('click', () => {
       applyUiMode('studio');
@@ -3420,8 +3637,25 @@
       openSimpleView('task', '3d');
     });
 
+    // Helper download / install / cancel / retry wiring
+    const wireDlBox = (key, fallbackRepo) => {
+      const btn = $(`smp-${key}-dl-btn`);
+      btn?.addEventListener('click', () => {
+        if (btn.dataset.engine) triggerInstallEngine(btn.dataset.engine, key);
+        else triggerDownloadModel(btn.dataset.repo || fallbackRepo, key);
+      });
+      $(`smp-${key}-dl-cancel`)?.addEventListener('click', () => killActiveJob(false));
+      $(`smp-${key}-dl-retry`)?.addEventListener('click', () => {
+        const dl = state.activeDownload;
+        if (dl && dl.key === key && dl.engine) triggerInstallEngine(dl.engine, key);
+        else if (dl && dl.key === key && dl.repoId) triggerDownloadModel(dl.repoId, key);
+        else if (btn?.dataset.engine) triggerInstallEngine(btn.dataset.engine, key);
+        else triggerDownloadModel(btn?.dataset.repo || fallbackRepo, key);
+      });
+    };
+
     // Make a 3D Photo
-    $('smp-3d-dl-btn').addEventListener('click', () => triggerDownloadModel('apple/Sharp'));
+    wireDlBox('3d', 'apple/Sharp');
     wireDropzone($('smp-3d-drop'), $('smp-3d-input'), (d) => {
       state.smp3dPath = d.path; state.smp3dUrl = d.url; state.smp3dName = d.filename;
       state.smp3dMeta = `${d.width}×${d.height}`;
@@ -3445,7 +3679,7 @@
     $('smp-3d-export').addEventListener('click', exportSimple3dVideo);
 
     // Bring a Photo to Life
-    $('smp-anim-dl-btn').addEventListener('click', () => triggerDownloadModel($('smp-anim-dl-btn').dataset.repo || ''));
+    wireDlBox('anim', '');
     wireDropzone($('smp-anim-drop'), $('smp-anim-input'), (d) => {
       state.smpAnimPath = d.path; state.smpAnimUrl = d.url; state.smpAnimName = d.filename;
       state.smpAnimMeta = `${d.width}×${d.height}`;
@@ -3479,7 +3713,7 @@
     });
 
     // Make a Picture
-    $('smp-pic-dl-btn').addEventListener('click', () => triggerDownloadModel($('smp-pic-dl-btn').dataset.repo || ''));
+    wireDlBox('pic', '');
     document.querySelectorAll('#smp-pic-ideas button').forEach((b) => {
       b.addEventListener('click', () => {
         document.querySelectorAll('#smp-pic-ideas button').forEach((x) => x.classList.remove('active'));
@@ -3578,6 +3812,10 @@
       $('sys-popover').classList.add('hidden');
       $('logs-drawer').classList.remove('hidden');
       renderLogs();
+    });
+    $('sys-install-all-btn')?.addEventListener('click', () => {
+      $('sys-popover').classList.add('hidden');
+      triggerInstallEngine('all', null);
     });
     $('sys-check-release-btn')?.addEventListener('click', () => {
       $('sys-popover').classList.add('hidden');

@@ -47,9 +47,13 @@ from studio_core.config import (
     UPLOADS_DIR,
     WEB_DIR,
     check_hf_token,
+    find_available_port,
     find_ffmpeg_bin,
+    get_active_port,
+    get_disk_space_info,
     get_machine_info,
     get_memory_telemetry,
+    get_runtimes_status,
     load_config,
     save_config,
 )
@@ -68,12 +72,14 @@ from studio_core.omlx import (
 from studio_core.presets import get_presets_grouped
 from studio_core.runner import (
     JOB_MANAGER,
+    InsufficientDiskSpaceError,
     delete_history_item,
     export_world_flythrough_mp4,
     get_app_versions,
     load_history,
     start_app_update_job,
     start_download_job,
+    start_engine_install_job,
     start_enhance_job,
     start_image_job,
     start_promote_hq_job,
@@ -326,6 +332,11 @@ class SceneRenderReq(BaseModel):
     seed: int = -1
 
 
+class EngineInstallReq(BaseModel):
+    engine: str
+    allow_online_once: bool = False
+
+
 class WorldGenReq(BaseModel):
     input_image: str
     device: str = "mps"
@@ -557,6 +568,9 @@ def api_status() -> dict[str, Any]:
         },
         "memory": get_memory_telemetry(),
         "machine": get_machine_info(),
+        "runtimes": get_runtimes_status(),
+        "disk": get_disk_space_info(),
+        "active_port": get_active_port(cfg),
         "omlx": get_omlx_status(timeout=1.5),
         "active_job": JOB_MANAGER.get_active_job(),
         "queue": JOB_MANAGER.get_queue(),
@@ -671,6 +685,20 @@ def api_import_model(entry: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/engines/install")
+def api_engines_install(req: EngineInstallReq) -> dict[str, Any]:
+    _require_online_permission(req.allow_online_once, f"install local engine ({req.engine})")
+    try:
+        job_id = start_engine_install_job(req.engine)
+        return _job_start_response(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except InsufficientDiskSpaceError as exc:
+        raise HTTPException(status_code=507, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @app.post("/api/download")
 def api_download(req: DownloadReq) -> dict[str, Any]:
     _require_online_permission(req.allow_online_once, "download model weights from Hugging Face")
@@ -679,6 +707,8 @@ def api_download(req: DownloadReq) -> dict[str, Any]:
         return _job_start_response(job_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except InsufficientDiskSpaceError as exc:
+        raise HTTPException(status_code=507, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -978,6 +1008,21 @@ def api_promote_hq(req: PromoteHQReq) -> dict[str, Any]:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+@app.get("/api/jobs/active-summary")
+def api_jobs_active_summary() -> dict[str, Any]:
+    active = JOB_MANAGER.get_active_job()
+    queue = JOB_MANAGER.get_queue()
+    return {
+        "busy": bool(active or queue),
+        "active_job": (
+            {"id": active["id"], "kind": active.get("kind"), "label": active.get("label")}
+            if active
+            else None
+        ),
+        "queue_count": len(queue),
+    }
+
+
 @app.post("/api/jobs/kill")
 def api_kill_active_job(clear_queue: bool = Query(default=False)) -> dict[str, Any]:
     return JOB_MANAGER.kill_active_job(clear_queue=clear_queue)
@@ -1035,3 +1080,14 @@ def api_delete_history_item(history_id: str) -> dict[str, Any]:
         return delete_history_item(history_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    _cfg = load_config()
+    _host = str(_cfg.get("host") or "127.0.0.1")
+    _preferred = int(_cfg.get("port") or 7860)
+    _port = find_available_port(host=_host, preferred=_preferred)
+    os.environ["AI_MEDIA_STUDIO_PORT"] = str(_port)
+    uvicorn.run("backend:app", host=_host, port=_port)

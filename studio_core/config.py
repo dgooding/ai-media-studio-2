@@ -7,6 +7,7 @@ import json
 import os
 import platform
 import shutil
+import socket
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -176,3 +177,75 @@ def find_ffmpeg_bin() -> str:
     import imageio_ffmpeg
 
     return imageio_ffmpeg.get_ffmpeg_exe()
+
+
+def find_available_port(host: str = "127.0.0.1", preferred: int = 7860, max_tries: int = 20) -> int:
+    """Return preferred port if bindable (no SO_REUSEADDR), else next free port."""
+    start = max(1024, min(65534, int(preferred)))
+    end = min(65535, start + max(1, int(max_tries)))
+    for port in range(start, end):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            try:
+                sock.bind((host, port))
+                return port
+            except OSError:
+                continue
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind((host, 0))
+        return int(sock.getsockname()[1])
+
+
+def get_active_port(cfg: dict[str, Any] | None = None) -> int:
+    """Return the active loopback port from env override or config."""
+    raw = os.environ.get("AI_MEDIA_STUDIO_PORT", "").strip()
+    if raw:
+        try:
+            port = int(raw)
+            if 1 <= port <= 65535:
+                return port
+        except ValueError:
+            pass
+    try:
+        return int((cfg or load_config()).get("port", 7860))
+    except (TypeError, ValueError):
+        return 7860
+
+
+def get_disk_space_info(path: Path | None = None) -> dict[str, Any]:
+    """Return disk capacity and free space for the volume holding path (or HF cache)."""
+    target = (path or HF_HUB_CACHE).expanduser()
+    while not target.exists() and target != target.parent:
+        target = target.parent
+    if not target.exists():
+        target = STUDIO_HOME if STUDIO_HOME.exists() else Path("/")
+    usage = shutil.disk_usage(target)
+    total = int(usage.total)
+    free = int(usage.free)
+    used_pct = round(((total - free) / total) * 100.0, 1) if total else 0.0
+    return {
+        "path": str(target),
+        "free_bytes": free,
+        "total_bytes": total,
+        "free_gb": round(free / (1024**3), 2),
+        "total_gb": round(total / (1024**3), 2),
+        "used_percent": used_pct,
+    }
+
+
+def _is_exec_file(path: Path) -> bool:
+    return path.is_file() and os.access(path, os.X_OK)
+
+
+def get_runtimes_status() -> dict[str, Any]:
+    """Check local executability of the core and optional MLX engine runtimes."""
+    core_ok = _is_exec_file(STUDIO_PYTHON)
+    mlxgen_ok = _is_exec_file(MLXGEN_BIN)
+    ltx_ok = _is_exec_file(LTX_BIN)
+    sharp_ok = _is_exec_file(SHARP_PYTHON)
+    return {
+        "core": {"installed": core_ok, "label": "Studio Core", "est_disk_gb": 0.6},
+        "mlxgen": {"installed": mlxgen_ok, "label": "Image & Upscale (mlx-gen)", "est_disk_gb": 1.2},
+        "ltx": {"installed": ltx_ok, "label": "Video + Audio (ltx-2-mlx)", "est_disk_gb": 1.5},
+        "sharp": {"installed": sharp_ok, "label": "3D Photos (ml-sharp)", "est_disk_gb": 1.8},
+        "all_ready": bool(core_ok and mlxgen_ok and ltx_ok and sharp_ok),
+    }

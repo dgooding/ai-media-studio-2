@@ -6,25 +6,238 @@ cd "$STUDIO_DIR"
 
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
+# Pinned upstream engine commits (override via LTX_REF / SHARP_REF if desired)
+LTX_PIN_COMMIT="${LTX_REF:-09df30a36c42d67145067b93da53b24e5faf270c}"
+SHARP_PIN_COMMIT="${SHARP_REF:-aed6527499ef91cba3b54c18d49a870f25947190}"
+
+CORE_PKGS="fastapi uvicorn python-multipart huggingface_hub hf-xet mcp httpx psutil pillow imageio-ffmpeg"
+MLXGEN_PKGS="mlx-gen opencv-python-headless numpy pillow"
+SHARP_PKGS="click imageio imageio-ffmpeg matplotlib numpy pillow pillow-heif plyfile scipy timm torch torchvision huggingface-hub"
+
+SETUP_FORCE="${SETUP_FORCE:-0}"
+REQUESTED=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --core)
+      REQUESTED="core"
+      shift
+      ;;
+    --all)
+      REQUESTED="core,mlxgen,ltx,sharp"
+      shift
+      ;;
+    --only)
+      if [ $# -lt 2 ] || [ -z "${2:-}" ]; then
+        echo "Error: --only requires a comma-separated list (core,mlxgen,ltx,sharp,all)." >&2
+        exit 2
+      fi
+      REQUESTED="$2"
+      shift 2
+      ;;
+    --force)
+      SETUP_FORCE=1
+      shift
+      ;;
+    -h|--help)
+      echo "Usage: $0 [--core | --all | --only core,mlxgen,ltx,sharp] [--force]"
+      exit 0
+      ;;
+    *)
+      echo "Error: Unknown argument '$1'." >&2
+      echo "Usage: $0 [--core | --all | --only core,mlxgen,ltx,sharp] [--force]" >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [ -z "$REQUESTED" ]; then
+  REQUESTED="core,mlxgen,ltx,sharp"
+fi
+
+SELECTED=()
+add_component() {
+  local name="$1"
+  local existing
+  for existing in "${SELECTED[@]+"${SELECTED[@]}"}"; do
+    [ "$existing" = "$name" ] && return 0
+  done
+  SELECTED+=("$name")
+}
+
+IFS=',' read -r -a RAW_ITEMS <<< "$REQUESTED"
+for raw in "${RAW_ITEMS[@]}"; do
+  item="$(printf '%s' "$raw" | tr -d '[:space:]')"
+  case "$item" in
+    core|mlxgen|ltx|sharp)
+      add_component "$item"
+      ;;
+    all)
+      add_component "core"
+      add_component "mlxgen"
+      add_component "ltx"
+      add_component "sharp"
+      ;;
+    "")
+      ;;
+    *)
+      echo "Error: Unknown component '$item'. Valid: core, mlxgen, ltx, sharp, all." >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [ "${#SELECTED[@]}" -eq 0 ]; then
+  echo "Error: No components selected." >&2
+  exit 2
+fi
+
 echo "=== AI Media Studio · Apple Silicon MLX Setup ==="
 
-if ! command -v uv >/dev/null 2>&1; then
-  echo "Installing uv package manager to ~/.local/bin..."
-  curl -LsSf https://astral.sh/uv/install.sh | sh
-  export PATH="$HOME/.local/bin:$PATH"
-fi
+# Exclusive lock (stale-PID safe)
+LOCK_DIR="$STUDIO_DIR/.setup.lock"
+LOCK_ACQUIRED=0
+cleanup_lock() {
+  if [ "$LOCK_ACQUIRED" -eq 1 ] && [ -d "$LOCK_DIR" ]; then
+    rm -rf "$LOCK_DIR"
+  fi
+}
+trap cleanup_lock EXIT INT TERM
 
-mkdir -p models outputs engines
+acquire_lock() {
+  if mkdir "$LOCK_DIR" 2>/dev/null; then
+    echo "$$" > "$LOCK_DIR/pid"
+    LOCK_ACQUIRED=1
+    return 0
+  fi
+  local old_pid=""
+  if [ -f "$LOCK_DIR/pid" ]; then
+    old_pid="$(tr -d '[:space:]' < "$LOCK_DIR/pid" 2>/dev/null || true)"
+  fi
+  if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
+    echo "Another setup is already running (PID $old_pid)." >&2
+    exit 1
+  fi
+  echo "Removing stale setup lock..."
+  rm -rf "$LOCK_DIR"
+  if mkdir "$LOCK_DIR" 2>/dev/null; then
+    echo "$$" > "$LOCK_DIR/pid"
+    LOCK_ACQUIRED=1
+    return 0
+  fi
+  echo "Could not acquire setup lock at $LOCK_DIR." >&2
+  exit 1
+}
 
-if [ ! -x "$STUDIO_DIR/.venv/bin/python" ]; then
-  echo "[1/4] Creating studio venv (.venv, Python 3.12)..."
-  uv venv --python 3.12 "$STUDIO_DIR/.venv"
-else
-  echo "[1/4] Studio venv already present; ensuring packages..."
-fi
-uv pip install --python "$STUDIO_DIR/.venv/bin/python" \
-  fastapi uvicorn python-multipart huggingface_hub hf-xet mcp httpx psutil pillow imageio-ffmpeg
-"$STUDIO_DIR/.venv/bin/python" - <<'PY'
+acquire_lock
+
+retry_cmd() {
+  local max_attempts="$1"
+  shift
+  local attempt=1
+  local delay=2
+  while true; do
+    if "$@"; then
+      return 0
+    fi
+    if [ "$attempt" -ge "$max_attempts" ]; then
+      echo "Command failed after $attempt attempts: $*" >&2
+      return 1
+    fi
+    echo "Attempt $attempt/$max_attempts failed; retrying in ${delay}s..."
+    sleep "$delay"
+    attempt=$((attempt + 1))
+    case "$attempt" in
+      2) delay=5 ;;
+      *) delay=10 ;;
+    esac
+  done
+}
+
+STATE_DIR="$STUDIO_DIR/.setup-state"
+mkdir -p models outputs engines "$STATE_DIR"
+
+compute_stamp() {
+  printf '%s' "$1" | shasum -a 256 | awk '{print $1}'
+}
+
+is_stamped() {
+  local comp="$1"
+  local expected="$2"
+  local req_exec="$3"
+  [ "$SETUP_FORCE" = "1" ] && return 1
+  [ -x "$req_exec" ] || return 1
+  local stamp_file="$STATE_DIR/${comp}.stamp"
+  [ -f "$stamp_file" ] || return 1
+  local current
+  current="$(tr -d '[:space:]' < "$stamp_file" 2>/dev/null || true)"
+  [ "$current" = "$expected" ]
+}
+
+write_stamp() {
+  local comp="$1"
+  local hash="$2"
+  local stamp_file="$STATE_DIR/${comp}.stamp"
+  local tmp_file="${stamp_file}.tmp.$$"
+  printf '%s\n' "$hash" > "$tmp_file"
+  mv "$tmp_file" "$stamp_file"
+}
+
+fetch_pinned_repo() {
+  local dest="$1"
+  local repo_url="$2"
+  local archive_base="$3"
+  local pin_sha="$4"
+
+  mkdir -p "$dest"
+  if command -v git >/dev/null 2>&1; then
+    if [ ! -d "$dest/.git" ]; then
+      git -C "$dest" init -q
+      git -C "$dest" remote add origin "$repo_url"
+    else
+      git -C "$dest" remote set-url origin "$repo_url" 2>/dev/null || git -C "$dest" remote add origin "$repo_url"
+    fi
+    if retry_cmd 3 git -C "$dest" fetch --depth 1 origin "$pin_sha"; then
+      git -C "$dest" checkout -q --detach FETCH_HEAD
+      return 0
+    fi
+    echo "Shallow commit fetch unavailable; falling back to full clone/fetch..."
+    if retry_cmd 3 git -C "$dest" fetch origin && git -C "$dest" checkout -q --detach "$pin_sha"; then
+      return 0
+    fi
+  fi
+  retry_cmd 3 bash -c "curl -LsSf '${archive_base}/${pin_sha}.tar.gz' | tar -xz --strip-components=1 -C '$dest'"
+}
+
+ensure_uv() {
+  if ! command -v uv >/dev/null 2>&1; then
+    echo "Installing uv package manager to ~/.local/bin..."
+    retry_cmd 3 bash -c 'curl -LsSf https://astral.sh/uv/install.sh | sh'
+    export PATH="$HOME/.local/bin:$PATH"
+  fi
+}
+
+TOTAL="${#SELECTED[@]}"
+STEP=0
+
+install_core() {
+  local spec="py=3.12|$CORE_PKGS"
+  local hash
+  hash="$(compute_stamp "$spec")"
+  if is_stamped "core" "$hash" "$STUDIO_DIR/.venv/bin/python"; then
+    echo "[$STEP/$TOTAL] Studio core venv up to date (stamp verified)."
+    return 0
+  fi
+  ensure_uv
+  if [ ! -x "$STUDIO_DIR/.venv/bin/python" ]; then
+    echo "[$STEP/$TOTAL] Creating studio venv (.venv, Python 3.12)..."
+    retry_cmd 3 uv venv --python 3.12 "$STUDIO_DIR/.venv"
+  else
+    echo "[$STEP/$TOTAL] Updating studio venv packages..."
+  fi
+  # shellcheck disable=SC2086
+  retry_cmd 3 uv pip install --python "$STUDIO_DIR/.venv/bin/python" $CORE_PKGS
+  "$STUDIO_DIR/.venv/bin/python" - <<'PY'
 import os, pathlib, imageio_ffmpeg
 src = pathlib.Path(imageio_ffmpeg.get_ffmpeg_exe())
 dst = pathlib.Path(".venv/bin/ffmpeg")
@@ -32,55 +245,97 @@ if dst.exists() or dst.is_symlink():
     dst.unlink()
 os.symlink(src, dst)
 PY
+  write_stamp "core" "$hash"
+}
 
-if [ ! -x "$STUDIO_DIR/.venv-mlxgen/bin/mlxgen" ]; then
-  echo "[2/4] Creating isolated mlx-gen venv (.venv-mlxgen, Python 3.12)..."
-  uv venv --python 3.12 "$STUDIO_DIR/.venv-mlxgen"
-  if ! uv pip install --python "$STUDIO_DIR/.venv-mlxgen/bin/python" mlx-gen opencv-python-headless numpy pillow; then
-    uv pip install --python "$STUDIO_DIR/.venv-mlxgen/bin/python" "git+https://github.com/lpalbou/mlx-gen.git" opencv-python-headless numpy pillow
+install_mlxgen() {
+  local spec="py=3.12|$MLXGEN_PKGS"
+  local hash
+  hash="$(compute_stamp "$spec")"
+  if is_stamped "mlxgen" "$hash" "$STUDIO_DIR/.venv-mlxgen/bin/mlxgen"; then
+    echo "[$STEP/$TOTAL] mlx-gen venv up to date (stamp verified)."
+    return 0
   fi
-else
-  echo "[2/4] mlx-gen venv already present; ensuring image deps..."
-  uv pip install --python "$STUDIO_DIR/.venv-mlxgen/bin/python" opencv-python-headless numpy pillow >/dev/null
-fi
-
-if [ ! -f "$STUDIO_DIR/engines/ltx-2-mlx/pyproject.toml" ]; then
-  echo "[3/4] Fetching dgrauet/ltx-2-mlx into engines/ltx-2-mlx..."
-  mkdir -p "$STUDIO_DIR/engines/ltx-2-mlx"
-  if command -v git >/dev/null 2>&1; then
-    git clone --depth 1 https://github.com/dgrauet/ltx-2-mlx.git "$STUDIO_DIR/engines/ltx-2-mlx"
+  ensure_uv
+  if [ ! -x "$STUDIO_DIR/.venv-mlxgen/bin/mlxgen" ]; then
+    echo "[$STEP/$TOTAL] Creating isolated mlx-gen venv (.venv-mlxgen, Python 3.12)..."
+    retry_cmd 3 uv venv --python 3.12 "$STUDIO_DIR/.venv-mlxgen"
+    # shellcheck disable=SC2086
+    if ! retry_cmd 3 uv pip install --python "$STUDIO_DIR/.venv-mlxgen/bin/python" $MLXGEN_PKGS; then
+      retry_cmd 3 uv pip install --python "$STUDIO_DIR/.venv-mlxgen/bin/python" "git+https://github.com/lpalbou/mlx-gen.git" opencv-python-headless numpy pillow
+    fi
   else
-    curl -LsSf https://github.com/dgrauet/ltx-2-mlx/archive/refs/heads/main.tar.gz \
-      | tar -xz --strip-components=1 -C "$STUDIO_DIR/engines/ltx-2-mlx"
+    echo "[$STEP/$TOTAL] Ensuring mlx-gen image deps..."
+    retry_cmd 3 uv pip install --python "$STUDIO_DIR/.venv-mlxgen/bin/python" opencv-python-headless numpy pillow >/dev/null
   fi
-else
-  echo "[3/4] ltx-2-mlx repo already present; syncing..."
-fi
-if [ ! -x "$STUDIO_DIR/engines/ltx-2-mlx/.venv/bin/ltx-2-mlx" ]; then
-  (cd "$STUDIO_DIR/engines/ltx-2-mlx" && uv sync --python 3.12)
-else
-  echo "[3/4] ltx-2-mlx runtime already ready."
-fi
+  write_stamp "mlxgen" "$hash"
+}
 
-if [ ! -f "$STUDIO_DIR/engines/ml-sharp/pyproject.toml" ]; then
-  echo "[4/4] Fetching apple/ml-sharp (Single-Photo 3D Gaussian Splatting)..."
-  mkdir -p "$STUDIO_DIR/engines/ml-sharp"
-  if command -v git >/dev/null 2>&1; then
-    git clone --depth 1 https://github.com/apple/ml-sharp.git "$STUDIO_DIR/engines/ml-sharp"
-  else
-    curl -LsSf https://github.com/apple/ml-sharp/archive/refs/heads/main.tar.gz \
-      | tar -xz --strip-components=1 -C "$STUDIO_DIR/engines/ml-sharp"
+install_ltx() {
+  local spec="py=3.12|ltx=$LTX_PIN_COMMIT"
+  local hash
+  hash="$(compute_stamp "$spec")"
+  if is_stamped "ltx" "$hash" "$STUDIO_DIR/engines/ltx-2-mlx/.venv/bin/ltx-2-mlx"; then
+    echo "[$STEP/$TOTAL] ltx-2-mlx runtime up to date (stamp verified)."
+    return 0
   fi
-fi
-if [ ! -x "$STUDIO_DIR/engines/ml-sharp/.venv/bin/python" ]; then
-  echo "[4/4] Creating isolated ml-sharp venv (.venv, Python 3.12, zero CUDA)..."
-  uv venv --python 3.12 "$STUDIO_DIR/engines/ml-sharp/.venv"
-  uv pip install --python "$STUDIO_DIR/engines/ml-sharp/.venv/bin/python" \
-    click imageio imageio-ffmpeg matplotlib numpy pillow pillow-heif plyfile scipy timm torch torchvision huggingface-hub
-  uv pip install --python "$STUDIO_DIR/engines/ml-sharp/.venv/bin/python" -e "$STUDIO_DIR/engines/ml-sharp" --no-deps
-else
-  echo "[4/4] ml-sharp runtime already ready."
-fi
+  ensure_uv
+  if [ ! -f "$STUDIO_DIR/engines/ltx-2-mlx/pyproject.toml" ]; then
+    echo "[$STEP/$TOTAL] Fetching dgrauet/ltx-2-mlx (${LTX_PIN_COMMIT:0:12})..."
+    fetch_pinned_repo \
+      "$STUDIO_DIR/engines/ltx-2-mlx" \
+      "https://github.com/dgrauet/ltx-2-mlx.git" \
+      "https://github.com/dgrauet/ltx-2-mlx/archive" \
+      "$LTX_PIN_COMMIT"
+  else
+    echo "[$STEP/$TOTAL] ltx-2-mlx repo already present; syncing..."
+  fi
+  if [ ! -x "$STUDIO_DIR/engines/ltx-2-mlx/.venv/bin/ltx-2-mlx" ] || [ "$SETUP_FORCE" = "1" ]; then
+    (cd "$STUDIO_DIR/engines/ltx-2-mlx" && retry_cmd 3 uv sync --python 3.12)
+  else
+    echo "[$STEP/$TOTAL] ltx-2-mlx runtime already ready."
+  fi
+  write_stamp "ltx" "$hash"
+}
+
+install_sharp() {
+  local spec="py=3.12|sharp=$SHARP_PIN_COMMIT|$SHARP_PKGS"
+  local hash
+  hash="$(compute_stamp "$spec")"
+  if is_stamped "sharp" "$hash" "$STUDIO_DIR/engines/ml-sharp/.venv/bin/python"; then
+    echo "[$STEP/$TOTAL] ml-sharp runtime up to date (stamp verified)."
+    return 0
+  fi
+  ensure_uv
+  if [ ! -f "$STUDIO_DIR/engines/ml-sharp/pyproject.toml" ]; then
+    echo "[$STEP/$TOTAL] Fetching apple/ml-sharp (${SHARP_PIN_COMMIT:0:12})..."
+    fetch_pinned_repo \
+      "$STUDIO_DIR/engines/ml-sharp" \
+      "https://github.com/apple/ml-sharp.git" \
+      "https://github.com/apple/ml-sharp/archive" \
+      "$SHARP_PIN_COMMIT"
+  fi
+  if [ ! -x "$STUDIO_DIR/engines/ml-sharp/.venv/bin/python" ] || [ "$SETUP_FORCE" = "1" ]; then
+    echo "[$STEP/$TOTAL] Creating isolated ml-sharp venv (.venv, Python 3.12, zero CUDA)..."
+    retry_cmd 3 uv venv --python 3.12 "$STUDIO_DIR/engines/ml-sharp/.venv"
+    # shellcheck disable=SC2086
+    retry_cmd 3 uv pip install --python "$STUDIO_DIR/engines/ml-sharp/.venv/bin/python" $SHARP_PKGS
+    retry_cmd 3 uv pip install --python "$STUDIO_DIR/engines/ml-sharp/.venv/bin/python" -e "$STUDIO_DIR/engines/ml-sharp" --no-deps
+  else
+    echo "[$STEP/$TOTAL] ml-sharp runtime already ready."
+  fi
+  write_stamp "sharp" "$hash"
+}
+
+for comp in "${SELECTED[@]}"; do
+  STEP=$((STEP + 1))
+  case "$comp" in
+    core) install_core ;;
+    mlxgen) install_mlxgen ;;
+    ltx) install_ltx ;;
+    sharp) install_sharp ;;
+  esac
+done
 
 echo ""
 echo "Setup complete! Download any model inside the app's Easy or Models tab."

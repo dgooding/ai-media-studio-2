@@ -12,6 +12,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var activePort: UInt16 = 7860
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
     private var isShuttingDown = false
+    private var isDuplicateInstance = false
+    private var forceQuitConfirmed = false
     private var hasLoadedApp = false
     private var setupCancelled = false
     private var unexpectedRestartCount = 0
@@ -47,6 +49,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.local.aimediastudio"
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            .filter { $0.processIdentifier != myPID }
+        if let existing = others.first {
+            isDuplicateInstance = true
+            existing.activate(options: [.activateIgnoringOtherApps, .activateAllWindows])
+            NSApp.terminate(nil)
+            return
+        }
         NSApp.appearance = NSAppearance(named: .darkAqua)
         installSignalHandlers()
         buildMenuBar()
@@ -59,7 +71,106 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         true
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if isDuplicateInstance || forceQuitConfirmed {
+            return .terminateNow
+        }
+
+        let setupRunning: Bool
+        let backendRunning: Bool
+        let port: UInt16
+        stateLock.lock()
+        setupRunning = (setupProcess?.isRunning == true)
+        backendRunning = (backendProcess?.isRunning == true)
+        port = activePort
+        stateLock.unlock()
+
+        if setupRunning {
+            let alert = NSAlert()
+            alert.messageText = "Setup Is Still Running"
+            alert.informativeText = "Quitting now will stop first-time setup. You can resume on next launch."
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "Keep Running")
+            alert.addButton(withTitle: "Quit Anyway")
+            if alert.runModal() == .alertSecondButtonReturn {
+                forceQuitConfirmed = true
+                return .terminateNow
+            }
+            return .terminateCancel
+        }
+
+        if !backendRunning {
+            return .terminateNow
+        }
+
+        guard let summaryURL = URL(string: "http://127.0.0.1:\(port)/api/jobs/active-summary") else {
+            return .terminateNow
+        }
+        var req = URLRequest(url: summaryURL)
+        req.timeoutInterval = 1.0
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+
+        URLSession.shared.dataTask(with: req) { [weak self] data, response, _ in
+            DispatchQueue.main.async {
+                guard let self = self else {
+                    NSApp.reply(toApplicationShouldTerminate: true)
+                    return
+                }
+                guard let http = response as? HTTPURLResponse,
+                      http.statusCode == 200,
+                      let data = data,
+                      let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                      (json["busy"] as? Bool) == true else {
+                    NSApp.reply(toApplicationShouldTerminate: true)
+                    return
+                }
+
+                let activeDict = json["active_job"] as? [String: Any]
+                let jobLabel = (activeDict?["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let queueCount = json["queue_count"] as? Int ?? 0
+
+                var details = "A local job is currently running."
+                if let jobLabel = jobLabel, !jobLabel.isEmpty {
+                    details = "\"\(jobLabel)\" is currently running."
+                }
+                if queueCount > 0 {
+                    details += " (\(queueCount) queued \(queueCount == 1 ? "job" : "jobs") will also be cancelled.)"
+                }
+
+                let alert = NSAlert()
+                alert.messageText = "A Job Is Still Running"
+                alert.informativeText = "\(details) Stop it and quit AI Media Studio?"
+                alert.alertStyle = .warning
+                alert.addButton(withTitle: "Keep Running")
+                alert.addButton(withTitle: "Stop & Quit")
+
+                if alert.runModal() != .alertSecondButtonReturn {
+                    NSApp.reply(toApplicationShouldTerminate: false)
+                    return
+                }
+
+                self.forceQuitConfirmed = true
+                guard let killURL = URL(string: "http://127.0.0.1:\(port)/api/jobs/kill?clear_queue=true") else {
+                    NSApp.reply(toApplicationShouldTerminate: true)
+                    return
+                }
+                var killReq = URLRequest(url: killURL)
+                killReq.httpMethod = "POST"
+                killReq.timeoutInterval = 0.5
+                killReq.setValue("http://127.0.0.1:\(port)", forHTTPHeaderField: "Origin")
+                URLSession.shared.dataTask(with: killReq) { _, _, _ in
+                    DispatchQueue.main.async {
+                        NSApp.reply(toApplicationShouldTerminate: true)
+                    }
+                }.resume()
+            }
+        }.resume()
+
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        if isDuplicateInstance { return }
         stopProcesses()
     }
 
@@ -427,10 +538,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 DispatchQueue.main.async {
                     self.showSplash(
                         title: "First-Time Setup",
-                        subtitle: "Checking disk space and installing local MLX runtimes (one-time, no models downloaded yet)…",
+                        subtitle: "Installing core local engine (one-time, ~30 seconds; AI engines install on demand)…",
                         showOpenLog: true,
                         showCancel: true,
-                        progressPercent: 5
+                        progressPercent: 10
                     )
                 }
                 let ok = self.runFirstTimeSetup()
@@ -551,13 +662,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private func enginesNeedSetup() -> Bool {
         let fm = FileManager.default
         let studioPy = studioHome.appendingPathComponent(".venv/bin/python").path
-        let mlxgen = studioHome.appendingPathComponent(".venv-mlxgen/bin/mlxgen").path
-        let ltxBin = studioHome.appendingPathComponent("engines/ltx-2-mlx/.venv/bin/ltx-2-mlx").path
-        let sharpPy = studioHome.appendingPathComponent("engines/ml-sharp/.venv/bin/python").path
-        return !(fm.isExecutableFile(atPath: studioPy)
-            && fm.isExecutableFile(atPath: mlxgen)
-            && fm.isExecutableFile(atPath: ltxBin)
-            && fm.isExecutableFile(atPath: sharpPy))
+        return !fm.isExecutableFile(atPath: studioPy)
     }
 
     private func availableDiskBytes() -> Int64? {
@@ -574,6 +679,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     private func parseSetupProgress(from line: String) -> Int? {
+        if line.contains("[1/1]") { return 55 }
         if line.contains("[1/4]") { return 25 }
         if line.contains("[2/4]") { return 50 }
         if line.contains("[3/4]") { return 75 }
@@ -603,12 +709,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         activeLogURL = logURL
         stateLock.unlock()
 
-        if let avail = availableDiskBytes(), avail < 4_000_000_000 {
+        if let avail = availableDiskBytes(), avail < 1_500_000_000 {
             let gb = String(format: "%.1f", Double(avail) / 1_000_000_000.0)
             DispatchQueue.main.async {
                 self.showSplash(
                     title: "Not Enough Disk Space",
-                    subtitle: "First-time setup needs at least 4.0 GB free to install Python and MLX runtimes (\(gb) GB available).",
+                    subtitle: "First-time setup needs at least 1.5 GB free to install core Python runtime (\(gb) GB available).",
                     showRetry: true,
                     showOpenLog: true
                 )
@@ -658,7 +764,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/bin/bash")
-        proc.arguments = [setupURL.path]
+        proc.arguments = [setupURL.path, "--core"]
         proc.currentDirectoryURL = studioHome
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = mergedPathEnvironment()
@@ -727,18 +833,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     // MARK: - Backend Process Lifecycle
 
+    private func preferredPortFromConfig() -> UInt16 {
+        let cfgURL = studioHome.appendingPathComponent("config.json")
+        guard let data = try? Data(contentsOf: cfgURL),
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let num = json["port"] as? Int,
+              num >= 1024 && num <= 65535 else {
+            return 7860
+        }
+        return UInt16(num)
+    }
+
     private func selectPort() -> UInt16 {
-        if canBindLocalPort(7860) { return 7860 }
-        return findFreeLocalPort() ?? 7860
+        let preferred = preferredPortFromConfig()
+        let upper = min(65535, Int(preferred) + 20)
+        for p in Int(preferred)..<upper {
+            let candidate = UInt16(p)
+            if canBindLocalPort(candidate) { return candidate }
+        }
+        return findFreeLocalPort() ?? preferred
     }
 
     private func canBindLocalPort(_ port: UInt16) -> Bool {
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         if fd < 0 { return false }
         defer { Darwin.close(fd) }
-
-        var yes: Int32 = 1
-        Darwin.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
 
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
@@ -794,7 +913,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
 
         let port = selectPort()
+        stateLock.lock()
         activePort = port
+        stateLock.unlock()
 
         let outputsDir = studioHome.appendingPathComponent("outputs", isDirectory: true)
         try? FileManager.default.createDirectory(at: outputsDir, withIntermediateDirectories: true)
@@ -816,6 +937,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = mergedPathEnvironment()
+        env["AI_MEDIA_STUDIO_PORT"] = String(port)
         env["PYTHONUNBUFFERED"] = "1"
         env["HF_HUB_OFFLINE"] = "1"
         env["TRANSFORMERS_OFFLINE"] = "1"
@@ -1006,6 +1128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
         let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
         term.setEventHandler { [weak self] in
+            self?.forceQuitConfirmed = true
             self?.stopProcesses()
             NSApp.terminate(nil)
         }
@@ -1014,6 +1137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
         let intr = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
         intr.setEventHandler { [weak self] in
+            self?.forceQuitConfirmed = true
             self?.stopProcesses()
             NSApp.terminate(nil)
         }
@@ -1053,7 +1177,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
               host == "127.0.0.1" || host == "localhost" else {
             return false
         }
-        return url.port == Int(activePort)
+        stateLock.lock()
+        let currentPort = activePort
+        stateLock.unlock()
+        return url.port == Int(currentPort)
     }
 
     func webView(
