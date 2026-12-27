@@ -484,6 +484,11 @@ def serve_splat_viewer_js() -> FileResponse:
     return FileResponse(WEB_DIR / "splat_viewer.js", media_type="application/javascript", headers=_NO_CACHE_HEADERS)
 
 
+@app.get("/tooltips.js")
+def serve_tooltips_js() -> FileResponse:
+    return FileResponse(WEB_DIR / "tooltips.js", media_type="application/javascript", headers=_NO_CACHE_HEADERS)
+
+
 @app.get("/api/thumb/{rel_path:path}")
 def serve_thumbnail(rel_path: str, w: int = Query(default=360, ge=64, le=1600)) -> FileResponse:
     """Generate and disk-cache fast JPEG thumbnails/posters for large PNGs and videos."""

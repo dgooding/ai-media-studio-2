@@ -25,6 +25,12 @@ class TestApiRoutes(unittest.TestCase):
         for key in ("active_job", "config", "hf_token_present", "machine", "memory", "omlx", "queue", "security"):
             self.assertIn(key, data)
 
+    def test_tooltips_script_served(self) -> None:
+        resp = self.client.get("/tooltips.js")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("javascript", resp.headers.get("content-type", ""))
+        self.assertIn("app-hover-tip", resp.text)
+
     def test_offline_gate_blocks_download_without_opt_in(self) -> None:
         with patch.object(backend, "load_config", return_value={"offline_lock": True}):
             resp = self.client.post("/api/download", json={"repo_id": "owner/repo"})
