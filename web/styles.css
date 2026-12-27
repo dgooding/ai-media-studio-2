@@ -3150,6 +3150,11 @@ html[data-ui-mode="studio"] #simple-shell {
   border-radius: 0;
   background: var(--surface);
   overflow: hidden;
+  transition: border-color 160ms var(--ease-apple), box-shadow 160ms var(--ease-apple);
+}
+.smp-creation-card.is-selected {
+  border-color: var(--signal);
+  box-shadow: 0 0 0 1px var(--signal), var(--shadow-card);
 }
 .smp-creation-art {
   position: relative;
@@ -3184,8 +3189,13 @@ html[data-ui-mode="studio"] #simple-shell {
 }
 .smp-creation-actions {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.smp-creation-actions .btn {
+  padding: 0 8px;
+  font-size: 13px;
+  justify-content: center;
 }
 .smp-empty {
   grid-column: 1 / -1;

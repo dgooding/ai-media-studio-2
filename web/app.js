@@ -3754,7 +3754,7 @@
       const isFav = !!item.favorite;
       const isSel = state.smpSelectedIds.has(item.id);
       return `
-        <div class="smp-creation-card">
+        <div class="smp-creation-card${isSel ? ' is-selected' : ''}">
           <div class="smp-creation-art">
             <div class="smp-card-top-controls">
               <input type="checkbox" class="smp-card-sel" data-smp-sel="${escapeHtml(item.id)}"${isSel ? ' checked' : ''} aria-label="Select creation" />
@@ -3800,7 +3800,14 @@
         const id = cb.dataset.smpSel;
         if (cb.checked) state.smpSelectedIds.add(id);
         else state.smpSelectedIds.delete(id);
-        renderSimpleRecentAndCreations();
+        cb.closest('.smp-creation-card')?.classList.toggle('is-selected', cb.checked);
+        const batchBarEl = $('smp-batch-bar');
+        const count = state.smpSelectedIds.size;
+        if (batchBarEl) {
+          batchBarEl.classList.toggle('hidden', count === 0);
+          $('smp-batch-count').textContent = `${count} selected`;
+          $('smp-batch-compare-btn')?.classList.toggle('hidden', count !== 2);
+        }
       });
     });
   }
@@ -4380,20 +4387,33 @@
       renderSimplePickedCard('3d', '', '', '', '');
     });
     $('smp-3d-go').addEventListener('click', runSimple3dPhoto);
+    const clearSmp3dActive = () => {
+      document.querySelectorAll('[data-smp-3d-mode]').forEach((x) => x.classList.remove('active'));
+      $('smp-3d-walk-btn')?.classList.remove('active');
+      $('smp-3d-dollhouse-btn')?.classList.remove('active');
+    };
     document.querySelectorAll('[data-smp-3d-mode]').forEach((b) => {
       b.addEventListener('click', () => {
-        document.querySelectorAll('[data-smp-3d-mode]').forEach((x) => x.classList.remove('active'));
+        clearSmp3dActive();
         b.classList.add('active');
         state.smp3dMotion = b.dataset.smp3dMode;
-        if (state.smp3dViewer) state.smp3dViewer.setMotionMode(state.smp3dMotion);
+        if (state.smp3dViewer) {
+          if (state.smp3dViewer.cameraMode !== 'orbit') state.smp3dViewer.setCameraMode('orbit');
+          state.smp3dViewer.setMotionMode(state.smp3dMotion);
+        }
+        $('smp-3d-hint').textContent = 'Drag to tilt · Scroll to zoom';
       });
     });
     $('smp-3d-reset').addEventListener('click', () => state.smp3dViewer?.resetCamera());
     $('smp-3d-walk-btn')?.addEventListener('click', () => {
+      clearSmp3dActive();
+      $('smp-3d-walk-btn')?.classList.add('active');
       state.smp3dViewer?.setCameraMode('walk');
       $('smp-3d-hint').textContent = 'Walk Inside: Drag to look 360° · WASD to walk · Click floor to teleport';
     });
     $('smp-3d-dollhouse-btn')?.addEventListener('click', () => {
+      clearSmp3dActive();
+      $('smp-3d-dollhouse-btn')?.classList.add('active');
       state.smp3dViewer?.setCameraMode('dollhouse');
       $('smp-3d-hint').textContent = 'Dollhouse: Drag to orbit whole scene · Scroll to zoom';
     });
