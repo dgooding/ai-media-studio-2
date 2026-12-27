@@ -3,6 +3,7 @@ import Darwin
 import WebKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
+    private let stateLock = NSLock()
     private var window: NSWindow!
     private var webView: WKWebView!
     private var backendProcess: Process?
@@ -11,30 +12,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var activePort: UInt16 = 7860
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
     private var isShuttingDown = false
+    private var hasLoadedApp = false
+    private var setupCancelled = false
+    private var unexpectedRestartCount = 0
+    private var activeLogURL: URL?
     private var sigTermSource: DispatchSourceSignal?
     private var sigIntSource: DispatchSourceSignal?
 
-    private let studioHome: URL = AppDelegate.resolveStudioHome()
-    private let usingExistingDevCheckout: Bool = {
-        if let env = ProcessInfo.processInfo.environment["AI_MEDIA_STUDIO_HOME"], !env.isEmpty {
-            return false
-        }
-        let devPython = "/Users/aiserver/ai-media-studio/.venv/bin/python"
-        return FileManager.default.isExecutableFile(atPath: devPython)
-    }()
+    private let studioHome: URL
+    private let usingExistingDevCheckout: Bool
 
-    private static func resolveStudioHome() -> URL {
+    override init() {
+        let resolved = AppDelegate.resolveStudioEnvironment()
+        self.studioHome = resolved.home
+        self.usingExistingDevCheckout = resolved.isDevCheckout
+        super.init()
+    }
+
+    private static func resolveStudioEnvironment() -> (home: URL, isDevCheckout: Bool) {
         let fm = FileManager.default
         if let env = ProcessInfo.processInfo.environment["AI_MEDIA_STUDIO_HOME"], !env.isEmpty {
-            return URL(fileURLWithPath: env, isDirectory: true)
+            return (URL(fileURLWithPath: env, isDirectory: true), true)
         }
-        let devDir = URL(fileURLWithPath: "/Users/aiserver/ai-media-studio", isDirectory: true)
-        if fm.isExecutableFile(atPath: devDir.appendingPathComponent(".venv/bin/python").path) {
-            return devDir
+        if let devPath = Bundle.main.object(forInfoDictionaryKey: "StudioDevCheckoutPath") as? String,
+           !devPath.isEmpty {
+            let devDir = URL(fileURLWithPath: devPath, isDirectory: true)
+            if fm.isExecutableFile(atPath: devDir.appendingPathComponent(".venv/bin/python").path) {
+                return (devDir, true)
+            }
         }
         let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
-        return appSupport.appendingPathComponent("AI Media Studio", isDirectory: true)
+        return (appSupport.appendingPathComponent("AI Media Studio", isDirectory: true), false)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -104,6 +113,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         appItem.submenu = appMenu
         mainMenu.addItem(appItem)
 
+        // File menu
+        let fileItem = NSMenuItem()
+        let fileMenu = NSMenu(title: "File")
+        let openOutputsItem = fileMenu.addItem(withTitle: "Open Outputs Folder", action: #selector(openOutputsFolder), keyEquivalent: "o")
+        openOutputsItem.keyEquivalentModifierMask = [.command, .shift]
+        fileMenu.addItem(withTitle: "View Engine Log", action: #selector(viewEngineLog), keyEquivalent: "")
+        fileMenu.addItem(.separator())
+        fileMenu.addItem(withTitle: "Restart Local Engine", action: #selector(restartLocalEngine), keyEquivalent: "")
+        fileItem.submenu = fileMenu
+        mainMenu.addItem(fileItem)
+
         // Edit menu (enables Cmd+C, Cmd+V paste images, Cmd+X, Cmd+A, Undo/Redo)
         let editItem = NSMenuItem()
         let editMenu = NSMenu(title: "Edit")
@@ -166,14 +186,106 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         webView.pageZoom = max(0.6, webView.pageZoom - 0.1)
     }
 
+    @objc private func openOutputsFolder() {
+        let outputsDir = studioHome.appendingPathComponent("outputs", isDirectory: true)
+        try? FileManager.default.createDirectory(at: outputsDir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(outputsDir)
+    }
+
+    @objc private func viewEngineLog() {
+        openActiveLog()
+    }
+
+    @objc private func restartLocalEngine() {
+        stateLock.lock()
+        unexpectedRestartCount = 0
+        stateLock.unlock()
+        showSplash(title: "AI Media Studio", subtitle: "Restarting local MLX engine…")
+        bootstrapAndLaunch()
+    }
+
+    private func openActiveLog() {
+        let fm = FileManager.default
+        let outputsDir = studioHome.appendingPathComponent("outputs", isDirectory: true)
+        let preferred: URL? = {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            return activeLogURL
+        }()
+        let engineLog = outputsDir.appendingPathComponent("studio_app.log")
+        let setupLog = outputsDir.appendingPathComponent("setup.log")
+        for candidate in [preferred, engineLog, setupLog].compactMap({ $0 }) {
+            if fm.fileExists(atPath: candidate.path) {
+                NSWorkspace.shared.open(candidate)
+                return
+            }
+        }
+        try? fm.createDirectory(at: outputsDir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(outputsDir)
+    }
+
+    private func mergedPathEnvironment() -> String {
+        let baseDirs = [
+            "\(NSHomeDirectory())/.local/bin",
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/usr/bin",
+            "/bin",
+            "/usr/sbin",
+            "/sbin",
+        ]
+        let existing = (ProcessInfo.processInfo.environment["PATH"] ?? "")
+            .split(separator: ":")
+            .map(String.init)
+            .filter { !$0.isEmpty }
+        var seen = Set<String>()
+        var combined: [String] = []
+        for dir in baseDirs + existing {
+            if seen.insert(dir).inserted {
+                combined.append(dir)
+            }
+        }
+        return combined.joined(separator: ":")
+    }
+
     // MARK: - Splash / Error Views
 
-    private func showSplash(title: String, subtitle: String, showRetry: Bool = false) {
+    private func showSplash(
+        title: String,
+        subtitle: String,
+        showRetry: Bool = false,
+        retryLabel: String = "Retry",
+        retryAction: String = "retry",
+        showOpenLog: Bool = false,
+        showCancel: Bool = false,
+        progressPercent: Int? = nil
+    ) {
         let escapedTitle = escapeHTML(title)
         let escapedSub = escapeHTML(subtitle)
-        let retryHTML = showRetry
-            ? "<button class=\"btn\" onclick=\"window.webkit.messageHandlers.studioHost.postMessage('retry')\">Retry</button>"
-            : "<div class=\"bar\"><div class=\"fill\"></div></div>"
+        let escapedRetryLabel = escapeHTML(retryLabel)
+        let escapedRetryAction = escapeHTML(retryAction)
+
+        let barHTML: String
+        if showRetry {
+            barHTML = ""
+        } else if let pct = progressPercent {
+            let clamped = max(0, min(100, pct))
+            barHTML = "<div class=\"bar\"><div id=\"prog-fill\" class=\"fill-det\" style=\"width:\(clamped)%\"></div></div>"
+        } else {
+            barHTML = "<div class=\"bar\"><div id=\"prog-fill\" class=\"fill\"></div></div>"
+        }
+
+        var buttons: [String] = []
+        if showRetry {
+            buttons.append("<button class=\"btn\" onclick=\"window.webkit.messageHandlers.studioHost.postMessage('\(escapedRetryAction)')\">\(escapedRetryLabel)</button>")
+        }
+        if showCancel {
+            buttons.append("<button class=\"btn btn-sec\" onclick=\"window.webkit.messageHandlers.studioHost.postMessage('cancelSetup')\">Cancel</button>")
+        }
+        if showOpenLog {
+            buttons.append("<button class=\"btn btn-sec\" onclick=\"window.webkit.messageHandlers.studioHost.postMessage('openLog')\">Open Log</button>")
+        }
+        let actionsHTML = buttons.isEmpty ? "" : "<div class=\"actions\">\(buttons.joined(separator: ""))</div>"
 
         let html = """
         <!doctype html>
@@ -188,7 +300,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             -webkit-user-select: none;
           }
           .box {
-            width: 420px; max-width: 90vw; padding: 28px; border: 1px solid #27272D; background: #141417;
+            width: 440px; max-width: 90vw; padding: 28px; border: 1px solid #27272D; background: #141417;
             display: flex; flex-direction: column; gap: 14px;
           }
           .mark {
@@ -201,12 +313,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
           }
           h1 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
           p { margin: 0; font-size: 12px; color: #A0A0AB; font-family: ui-monospace, Menlo, monospace; line-height: 1.5; word-break: break-word; }
-          .bar { width: 100%; height: 2px; background: #27272D; overflow: hidden; }
+          .bar { width: 100%; height: 3px; background: #27272D; overflow: hidden; }
           .fill { width: 38%; height: 100%; background: #E05A2B; animation: slide 1.1s linear infinite; }
+          .fill-det { height: 100%; background: #E05A2B; transition: width 0.25s ease; }
           @keyframes slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(320%); } }
+          .actions { display: flex; gap: 8px; flex-wrap: wrap; }
           .btn {
-            align-self: flex-start; height: 32px; padding: 0 14px; border: 1px solid #F3F3F5;
+            height: 32px; padding: 0 14px; border: 1px solid #F3F3F5;
             border-radius: 2px; background: #F3F3F5; color: #0D0D0F; font-size: 12px; font-weight: 600; cursor: pointer;
+          }
+          .btn-sec {
+            border-color: #3A3A44; background: transparent; color: #D4D4DC;
           }
         </style>
         </head>
@@ -215,7 +332,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             <div class="mark">MLX</div>
             <h1>\(escapedTitle)</h1>
             <p id="sub">\(escapedSub)</p>
-            \(retryHTML)
+            \(barHTML)
+            \(actionsHTML)
           </div>
         </body>
         </html>
@@ -223,14 +341,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         webView.loadHTMLString(html, baseURL: nil)
     }
 
-    private func updateSplashSubtitle(_ text: String) {
+    private func updateSplashSubtitle(_ text: String, progressPercent: Int? = nil) {
         let escaped = text
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "'", with: "\\'")
             .replacingOccurrences(of: "\n", with: " ")
             .replacingOccurrences(of: "\r", with: "")
         DispatchQueue.main.async {
-            self.webView.evaluateJavaScript("var el=document.getElementById('sub'); if(el) el.textContent='\(escaped)';", completionHandler: nil)
+            var js = "var el=document.getElementById('sub'); if(el) el.textContent='\(escaped)';"
+            if let pct = progressPercent {
+                let clamped = max(0, min(100, pct))
+                js += " var pf=document.getElementById('prog-fill'); if(pf){ pf.className='fill-det'; pf.style.width='\(clamped)%'; }"
+            }
+            self.webView.evaluateJavaScript(js, completionHandler: nil)
         }
     }
 
@@ -243,9 +366,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        if message.name == "studioHost", (message.body as? String) == "retry" {
+        guard message.name == "studioHost", let action = message.body as? String else { return }
+        switch action {
+        case "retry":
             showSplash(title: "AI Media Studio", subtitle: "Retrying local setup…")
             bootstrapAndLaunch()
+        case "restartEngine":
+            restartLocalEngine()
+        case "openLog":
+            openActiveLog()
+        case "cancelSetup":
+            cancelFirstTimeSetup()
+        default:
+            break
+        }
+    }
+
+    private func cancelFirstTimeSetup() {
+        let proc: Process?
+        stateLock.lock()
+        setupCancelled = true
+        proc = setupProcess
+        stateLock.unlock()
+        DispatchQueue.global(qos: .userInitiated).async {
+            self.terminateProcess(proc)
         }
     }
 
@@ -253,9 +397,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     private func bootstrapAndLaunch() {
         stopProcesses()
+        stateLock.lock()
+        hasLoadedApp = false
+        setupCancelled = false
+        stateLock.unlock()
+
         DispatchQueue.global(qos: .userInitiated).async {
             if !self.usingExistingDevCheckout {
-                self.syncBundledStudioSource()
+                let synced = self.syncBundledStudioSource()
+                if !synced {
+                    return
+                }
             }
 
             let needsSetup = self.enginesNeedSetup()
@@ -263,7 +415,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 DispatchQueue.main.async {
                     self.showSplash(
                         title: "First-Time Setup",
-                        subtitle: "Installing local MLX engines (one-time, no models downloaded yet)…"
+                        subtitle: "Checking disk space and installing local MLX runtimes (one-time, no models downloaded yet)…",
+                        showOpenLog: true,
+                        showCancel: true,
+                        progressPercent: 5
                     )
                 }
                 let ok = self.runFirstTimeSetup()
@@ -277,33 +432,108 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
     }
 
-    private func syncBundledStudioSource() {
+    private func syncBundledStudioSource() -> Bool {
         let fm = FileManager.default
         guard let bundled = Bundle.main.resourceURL?.appendingPathComponent("studio", isDirectory: true),
               fm.fileExists(atPath: bundled.path) else {
-            return
+            DispatchQueue.main.async {
+                self.showSplash(
+                    title: "App Bundle Incomplete",
+                    subtitle: "Bundled studio resources are missing inside AI Media Studio.app. Please re-download or reinstall the DMG.",
+                    showRetry: true
+                )
+            }
+            return false
         }
 
-        try? fm.createDirectory(at: studioHome, withIntermediateDirectories: true)
+        do {
+            try fm.createDirectory(at: studioHome, withIntermediateDirectories: true)
+        } catch {
+            DispatchQueue.main.async {
+                self.showSplash(
+                    title: "Workspace Error",
+                    subtitle: "Could not create \(self.studioHome.path): \(error.localizedDescription)",
+                    showRetry: true
+                )
+            }
+            return false
+        }
 
         let replaceItems = ["backend.py", "mcp_server.py", "setup.sh", "web", "studio_core", "macos_app"]
         for name in replaceItems {
             let src = bundled.appendingPathComponent(name)
             let dst = studioHome.appendingPathComponent(name)
+            let tmp = studioHome.appendingPathComponent(".sync_tmp_\(name)")
             guard fm.fileExists(atPath: src.path) else { continue }
-            try? fm.removeItem(at: dst)
-            try? fm.copyItem(at: src, to: dst)
+            do {
+                if fm.fileExists(atPath: tmp.path) {
+                    try fm.removeItem(at: tmp)
+                }
+                try fm.copyItem(at: src, to: tmp)
+                if fm.fileExists(atPath: dst.path) {
+                    _ = try fm.replaceItemAt(dst, withItemAt: tmp)
+                } else {
+                    try fm.moveItem(at: tmp, to: dst)
+                }
+            } catch {
+                try? fm.removeItem(at: tmp)
+                DispatchQueue.main.async {
+                    self.showSplash(
+                        title: "Source Sync Failed",
+                        subtitle: "Failed updating '\(name)' in \(self.studioHome.path): \(error.localizedDescription)",
+                        showRetry: true
+                    )
+                }
+                return false
+            }
         }
 
-        // Preserve user's custom models in models.json if it already exists
+        // Preserve user's custom models while merging newly bundled catalog entries
         let modelsSrc = bundled.appendingPathComponent("models.json")
         let modelsDst = studioHome.appendingPathComponent("models.json")
-        if fm.fileExists(atPath: modelsSrc.path) && !fm.fileExists(atPath: modelsDst.path) {
-            try? fm.copyItem(at: modelsSrc, to: modelsDst)
+        if fm.fileExists(atPath: modelsSrc.path) {
+            if !fm.fileExists(atPath: modelsDst.path) {
+                do {
+                    try fm.copyItem(at: modelsSrc, to: modelsDst)
+                } catch {
+                    DispatchQueue.main.async {
+                        self.showSplash(
+                            title: "Catalog Sync Failed",
+                            subtitle: "Could not copy models.json: \(error.localizedDescription)",
+                            showRetry: true
+                        )
+                    }
+                    return false
+                }
+            } else {
+                mergeModelsCatalog(from: modelsSrc, into: modelsDst)
+            }
         }
 
         let setupScript = studioHome.appendingPathComponent("setup.sh").path
         try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: setupScript)
+        return true
+    }
+
+    private func mergeModelsCatalog(from srcURL: URL, into dstURL: URL) {
+        guard let srcData = try? Data(contentsOf: srcURL),
+              let dstData = try? Data(contentsOf: dstURL),
+              let srcArray = (try? JSONSerialization.jsonObject(with: srcData)) as? [[String: Any]],
+              var dstArray = (try? JSONSerialization.jsonObject(with: dstData)) as? [[String: Any]] else {
+            return
+        }
+        var existingIDs = Set(dstArray.compactMap { $0["id"] as? String })
+        var changed = false
+        for entry in srcArray {
+            guard let id = entry["id"] as? String, !existingIDs.contains(id) else { continue }
+            dstArray.append(entry)
+            existingIDs.insert(id)
+            changed = true
+        }
+        if changed,
+           let merged = try? JSONSerialization.data(withJSONObject: dstArray, options: [.prettyPrinted, .sortedKeys]) {
+            try? merged.write(to: dstURL, options: .atomic)
+        }
     }
 
     private func enginesNeedSetup() -> Bool {
@@ -311,9 +541,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let studioPy = studioHome.appendingPathComponent(".venv/bin/python").path
         let mlxgen = studioHome.appendingPathComponent(".venv-mlxgen/bin/mlxgen").path
         let ltxBin = studioHome.appendingPathComponent("engines/ltx-2-mlx/.venv/bin/ltx-2-mlx").path
+        let sharpPy = studioHome.appendingPathComponent("engines/ml-sharp/.venv/bin/python").path
         return !(fm.isExecutableFile(atPath: studioPy)
             && fm.isExecutableFile(atPath: mlxgen)
-            && fm.isExecutableFile(atPath: ltxBin))
+            && fm.isExecutableFile(atPath: ltxBin)
+            && fm.isExecutableFile(atPath: sharpPy))
+    }
+
+    private func availableDiskBytes() -> Int64? {
+        var target = studioHome
+        let fm = FileManager.default
+        while !fm.fileExists(atPath: target.path) && target.path != "/" {
+            target = target.deletingLastPathComponent()
+        }
+        guard let values = try? target.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
+              let avail = values.volumeAvailableCapacityForImportantUsage else {
+            return nil
+        }
+        return avail
+    }
+
+    private func parseSetupProgress(from line: String) -> Int? {
+        if line.contains("[1/4]") { return 25 }
+        if line.contains("[2/4]") { return 50 }
+        if line.contains("[3/4]") { return 75 }
+        if line.contains("[4/4]") { return 92 }
+        if line.lowercased().contains("setup complete") { return 100 }
+        return nil
     }
 
     private func runFirstTimeSetup() -> Bool {
@@ -333,19 +587,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let outputsDir = studioHome.appendingPathComponent("outputs", isDirectory: true)
         try? fm.createDirectory(at: outputsDir, withIntermediateDirectories: true)
         let logURL = outputsDir.appendingPathComponent("setup.log")
-        fm.createFile(atPath: logURL.path, contents: nil)
-        let logFile = try? FileHandle(forWritingTo: logURL)
+        stateLock.lock()
+        activeLogURL = logURL
+        stateLock.unlock()
 
+        if let avail = availableDiskBytes(), avail < 4_000_000_000 {
+            let gb = String(format: "%.1f", Double(avail) / 1_000_000_000.0)
+            DispatchQueue.main.async {
+                self.showSplash(
+                    title: "Not Enough Disk Space",
+                    subtitle: "First-time setup needs at least 4.0 GB free to install Python and MLX runtimes (\(gb) GB available).",
+                    showRetry: true,
+                    showOpenLog: true
+                )
+            }
+            return false
+        }
+
+        if !fm.fileExists(atPath: logURL.path) {
+            fm.createFile(atPath: logURL.path, contents: nil)
+        }
+        let logFile = try? FileHandle(forWritingTo: logURL)
+        logFile?.seekToEndOfFile()
+        let banner = "\n=== Setup started \(ISO8601DateFormatter().string(from: Date())) ===\n"
+        if let bannerData = banner.data(using: .utf8) {
+            logFile?.write(bannerData)
+        }
+
+        let bufferLock = NSLock()
+        var pendingLine = ""
         let pipe = Pipe()
         pipe.fileHandleForReading.readabilityHandler = { [weak self] fh in
             let data = fh.availableData
             guard !data.isEmpty else { return }
             logFile?.write(data)
-            if let str = String(data: data, encoding: .utf8) {
-                let lastLine = str.split(whereSeparator: { $0.isNewline }).last.map(String.init)?.trimmingCharacters(in: .whitespaces)
-                if let line = lastLine, !line.isEmpty {
-                    self?.updateSplashSubtitle(line)
+            guard let str = String(data: data, encoding: .utf8) else { return }
+            bufferLock.lock()
+            let combined = pendingLine + str
+            var lines = combined.components(separatedBy: CharacterSet.newlines)
+            pendingLine = lines.popLast() ?? ""
+            bufferLock.unlock()
+
+            var lastNonEmpty: String?
+            var progress: Int?
+            for raw in lines {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    lastNonEmpty = trimmed
+                    if let pct = self?.parseSetupProgress(from: trimmed) {
+                        progress = pct
+                    }
                 }
+            }
+            if let line = lastNonEmpty {
+                self?.updateSplashSubtitle(line, progressPercent: progress)
             }
         }
 
@@ -354,14 +649,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         proc.arguments = [setupURL.path]
         proc.currentDirectoryURL = studioHome
         var env = ProcessInfo.processInfo.environment
-        env["PATH"] = "\(NSHomeDirectory())/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        env["PATH"] = mergedPathEnvironment()
         proc.environment = env
         proc.standardOutput = pipe
         proc.standardError = pipe
 
         do {
             try proc.run()
+            stateLock.lock()
             setupProcess = proc
+            stateLock.unlock()
             proc.waitUntilExit()
         } catch {
             pipe.fileHandleForReading.readabilityHandler = nil
@@ -370,15 +667,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 self.showSplash(
                     title: "First-Time Setup Failed",
                     subtitle: error.localizedDescription,
-                    showRetry: true
+                    showRetry: true,
+                    showOpenLog: true
                 )
             }
             return false
         }
 
         pipe.fileHandleForReading.readabilityHandler = nil
-        setupProcess = nil
+        let wasCancelled: Bool = {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            if setupProcess === proc { setupProcess = nil }
+            return setupCancelled
+        }()
         try? logFile?.close()
+
+        if wasCancelled {
+            DispatchQueue.main.async {
+                self.showSplash(
+                    title: "Setup Cancelled",
+                    subtitle: "First-time setup was stopped. Click Retry to resume anytime.",
+                    showRetry: true,
+                    showOpenLog: true
+                )
+            }
+            return false
+        }
 
         if proc.terminationStatus != 0 {
             let tail = (try? String(contentsOf: logURL, encoding: .utf8))?
@@ -389,7 +704,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 self.showSplash(
                     title: "First-Time Setup Failed",
                     subtitle: "\(tail) (log: \(logURL.path))",
-                    showRetry: true
+                    showRetry: true,
+                    showOpenLog: true
                 )
             }
             return false
@@ -476,7 +792,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
         let handle = try? FileHandle(forWritingTo: logURL)
         handle?.seekToEndOfFile()
+        stateLock.lock()
+        activeLogURL = logURL
         logHandle = handle
+        stateLock.unlock()
 
         let proc = Process()
         proc.executableURL = pythonURL
@@ -484,7 +803,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         proc.currentDirectoryURL = studioHome
 
         var env = ProcessInfo.processInfo.environment
-        env["PATH"] = "\(NSHomeDirectory())/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        env["PATH"] = mergedPathEnvironment()
         env["PYTHONUNBUFFERED"] = "1"
         env["HF_HUB_OFFLINE"] = "1"
         env["TRANSFORMERS_OFFLINE"] = "1"
@@ -501,45 +820,104 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             proc.standardError = handle
         }
 
+        proc.terminationHandler = { [weak self] exitedProc in
+            guard let self = self else { return }
+            let action: String
+            self.stateLock.lock()
+            let wasCurrent = (self.backendProcess === exitedProc)
+            if wasCurrent {
+                self.backendProcess = nil
+            }
+            if !wasCurrent || self.isShuttingDown || !self.hasLoadedApp {
+                action = "none"
+            } else if self.unexpectedRestartCount < 1 {
+                self.unexpectedRestartCount += 1
+                self.hasLoadedApp = false
+                action = "autorestart"
+            } else {
+                self.hasLoadedApp = false
+                action = "failed"
+            }
+            self.stateLock.unlock()
+
+            if action == "autorestart" {
+                DispatchQueue.main.async {
+                    self.showSplash(title: "AI Media Studio", subtitle: "Local engine restarted — reconnecting…")
+                    self.startBackendAndLoad()
+                }
+            } else if action == "failed" {
+                DispatchQueue.main.async {
+                    self.showSplash(
+                        title: "Local Engine Stopped Unexpectedly",
+                        subtitle: "The local Python backend exited unexpectedly. Restart the engine or inspect studio_app.log.",
+                        showRetry: true,
+                        retryLabel: "Restart Engine",
+                        retryAction: "restartEngine",
+                        showOpenLog: true
+                    )
+                }
+            }
+        }
+
         do {
             try proc.run()
+            stateLock.lock()
             backendProcess = proc
+            stateLock.unlock()
         } catch {
+            try? handle?.close()
+            stateLock.lock()
+            if logHandle === handle { logHandle = nil }
+            stateLock.unlock()
             showSplash(
                 title: "Failed to Start Engine",
                 subtitle: error.localizedDescription,
-                showRetry: true
+                showRetry: true,
+                showOpenLog: true
             )
             return
         }
 
-        pollUntilReady(port: port, attemptsLeft: 100)
+        pollUntilReady(port: port, deadline: Date().addingTimeInterval(20.0))
     }
 
-    private func pollUntilReady(port: UInt16, attemptsLeft: Int) {
-        if isShuttingDown { return }
+    private func pollUntilReady(port: UInt16, deadline: Date) {
+        let shuttingDown: Bool
+        let currentProc: Process?
+        stateLock.lock()
+        shuttingDown = isShuttingDown
+        currentProc = backendProcess
+        stateLock.unlock()
+        if shuttingDown { return }
+
         guard let statusURL = URL(string: "http://127.0.0.1:\(port)/api/status"),
               let appURL = URL(string: "http://127.0.0.1:\(port)/") else {
             return
         }
 
-        if let proc = backendProcess, !proc.isRunning {
+        if let proc = currentProc, !proc.isRunning {
             DispatchQueue.main.async {
                 self.showSplash(
                     title: "Engine Exited Early",
                     subtitle: "Check \(self.studioHome.appendingPathComponent("outputs/studio_app.log").path) for details.",
-                    showRetry: true
+                    showRetry: true,
+                    retryLabel: "Restart Engine",
+                    retryAction: "restartEngine",
+                    showOpenLog: true
                 )
             }
             return
         }
 
-        if attemptsLeft <= 0 {
+        if Date() >= deadline {
             DispatchQueue.main.async {
                 self.showSplash(
                     title: "Startup Timed Out",
-                    subtitle: "Local backend did not respond on 127.0.0.1:\(port) within 15 seconds.",
-                    showRetry: true
+                    subtitle: "Local backend did not respond on 127.0.0.1:\(port) within 20 seconds.",
+                    showRetry: true,
+                    retryLabel: "Restart Engine",
+                    retryAction: "restartEngine",
+                    showOpenLog: true
                 )
             }
             return
@@ -550,14 +928,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         req.cachePolicy = .reloadIgnoringLocalCacheData
 
         URLSession.shared.dataTask(with: req) { [weak self] _, response, _ in
-            guard let self = self, !self.isShuttingDown else { return }
+            guard let self = self else { return }
+            self.stateLock.lock()
+            let stopped = self.isShuttingDown
+            self.stateLock.unlock()
+            if stopped { return }
+
             if let http = response as? HTTPURLResponse, http.statusCode == 200 {
+                self.stateLock.lock()
+                self.hasLoadedApp = true
+                self.unexpectedRestartCount = 0
+                self.stateLock.unlock()
                 DispatchQueue.main.async {
                     self.webView.load(URLRequest(url: appURL))
                 }
             } else {
                 DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.15) {
-                    self.pollUntilReady(port: port, attemptsLeft: attemptsLeft - 1)
+                    self.pollUntilReady(port: port, deadline: deadline)
                 }
             }
         }.resume()
@@ -566,10 +953,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private func terminateProcess(_ proc: Process?) {
         guard let proc = proc, proc.isRunning else { return }
         let pid = proc.processIdentifier
-        Darwin.kill(pid, SIGTERM)
-        let deadline = Date().addingTimeInterval(2.0)
+        proc.terminate()
+        let deadline = Date().addingTimeInterval(1.0)
         while proc.isRunning && Date() < deadline {
-            usleep(50_000)
+            usleep(25_000)
         }
         if proc.isRunning {
             Darwin.kill(pid, SIGKILL)
@@ -578,16 +965,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     private func stopProcesses() {
+        let setupProc: Process?
+        let backProc: Process?
+        let handle: FileHandle?
+        stateLock.lock()
         isShuttingDown = true
-        defer {
-            try? logHandle?.close()
-            logHandle = nil
-            isShuttingDown = false
-        }
-        terminateProcess(setupProcess)
+        setupProc = setupProcess
         setupProcess = nil
-        terminateProcess(backendProcess)
+        backProc = backendProcess
         backendProcess = nil
+        handle = logHandle
+        logHandle = nil
+        stateLock.unlock()
+
+        defer {
+            try? handle?.close()
+            stateLock.lock()
+            isShuttingDown = false
+            stateLock.unlock()
+        }
+        terminateProcess(setupProc)
+        terminateProcess(backProc)
     }
 
     private func installSignalHandlers() {
@@ -637,6 +1035,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private func isAllowedLocalURL(_ url: URL?) -> Bool {
         guard let url = url else { return true }
         if url.absoluteString == "about:blank" { return true }
+        if url.scheme == "blob" { return true }
         guard url.scheme == "http",
               let host = url.host?.lowercased(),
               host == "127.0.0.1" || host == "localhost" else {
@@ -705,22 +1104,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Downloads", isDirectory: true)
         try? FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
 
-        let cleanName = suggestedFilename.isEmpty ? "studio-output" : suggestedFilename
+        let rawName = URL(fileURLWithPath: suggestedFilename).lastPathComponent
+        let cleanName = (rawName.isEmpty || rawName == "." || rawName == "..") ? "studio-output" : rawName
         let baseURL = downloadsDir.appendingPathComponent(cleanName)
         let destURL = uniqueDestinationURL(for: baseURL)
+        stateLock.lock()
         downloadDestinations[ObjectIdentifier(download)] = destURL
+        stateLock.unlock()
         completionHandler(destURL)
     }
 
     func downloadDidFinish(_ download: WKDownload) {
         let key = ObjectIdentifier(download)
-        if let dest = downloadDestinations.removeValue(forKey: key) {
-            NSWorkspace.shared.activateFileViewerSelecting([dest])
+        stateLock.lock()
+        let dest = downloadDestinations.removeValue(forKey: key)
+        stateLock.unlock()
+        if let dest = dest {
+            DispatchQueue.main.async {
+                NSWorkspace.shared.activateFileViewerSelecting([dest])
+            }
         }
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-        downloadDestinations.removeValue(forKey: ObjectIdentifier(download))
+        let key = ObjectIdentifier(download)
+        stateLock.lock()
+        downloadDestinations.removeValue(forKey: key)
+        stateLock.unlock()
     }
 
     private func uniqueDestinationURL(for url: URL) -> URL {

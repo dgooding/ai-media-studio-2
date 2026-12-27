@@ -3,7 +3,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 STUDIO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-VERSION="1.0.0"
+VERSION="${APP_VERSION:-1.0.0}"
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+NOTARY_PROFILE="${NOTARY_PROFILE:-}"
 APP_PATH="/Applications/AI Media Studio.app"
 DIST_DIR="$STUDIO_DIR/dist"
 DMG_PATH="$DIST_DIR/AI-Media-Studio-${VERSION}-arm64.dmg"
@@ -12,11 +14,25 @@ trap 'rm -rf "$STAGE_DIR"' EXIT
 
 # 1. Build fresh portable .app
 chmod +x "$SCRIPT_DIR/build_app.sh"
-"$SCRIPT_DIR/build_app.sh"
+APP_VERSION="$VERSION" SIGN_IDENTITY="$SIGN_IDENTITY" "$SCRIPT_DIR/build_app.sh"
 
-# 2. Stage DMG contents
+# 2. Stage DMG contents (strip dev checkout key and verify zero personal paths)
 mkdir -p "$DIST_DIR"
-ditto "$APP_PATH" "$STAGE_DIR/AI Media Studio.app"
+STAGED_APP="$STAGE_DIR/AI Media Studio.app"
+ditto "$APP_PATH" "$STAGED_APP"
+/usr/libexec/PlistBuddy -c "Delete :StudioDevCheckoutPath" "$STAGED_APP/Contents/Info.plist" 2>/dev/null || true
+if [ "$SIGN_IDENTITY" = "-" ]; then
+  codesign --force --deep --sign - "$STAGED_APP"
+else
+  codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$STAGED_APP"
+fi
+codesign --verify --deep --strict "$STAGED_APP"
+
+if grep -R -q "/Users/aiserver" "$STAGED_APP"; then
+  echo "ERROR: Personal developer path leaked into staged DMG app:"
+  grep -R -n "/Users/aiserver" "$STAGED_APP" | head -n 10
+  exit 1
+fi
 ln -s /Applications "$STAGE_DIR/Applications"
 
 cat > "$STAGE_DIR/README.txt" <<'TXT'
@@ -56,6 +72,12 @@ hdiutil create \
   -ov \
   -format UDZO \
   "$DMG_PATH"
+
+if [ -n "$NOTARY_PROFILE" ]; then
+  echo "=== Notarizing and stapling DMG with profile: $NOTARY_PROFILE ==="
+  xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
+  xcrun stapler staple "$DMG_PATH"
+fi
 
 echo "=== DMG Created ==="
 ls -lh "$DMG_PATH"

@@ -17,10 +17,10 @@ fi
 mkdir -p models outputs engines
 
 if [ ! -x "$STUDIO_DIR/.venv/bin/python" ]; then
-  echo "[1/3] Creating studio venv (.venv, Python 3.12)..."
+  echo "[1/4] Creating studio venv (.venv, Python 3.12)..."
   uv venv --python 3.12 "$STUDIO_DIR/.venv"
 else
-  echo "[1/3] Studio venv already present; ensuring packages..."
+  echo "[1/4] Studio venv already present; ensuring packages..."
 fi
 uv pip install --python "$STUDIO_DIR/.venv/bin/python" \
   fastapi uvicorn python-multipart huggingface_hub hf-xet mcp httpx psutil pillow imageio-ffmpeg
@@ -34,18 +34,18 @@ os.symlink(src, dst)
 PY
 
 if [ ! -x "$STUDIO_DIR/.venv-mlxgen/bin/mlxgen" ]; then
-  echo "[2/3] Creating isolated mlx-gen venv (.venv-mlxgen, Python 3.12)..."
+  echo "[2/4] Creating isolated mlx-gen venv (.venv-mlxgen, Python 3.12)..."
   uv venv --python 3.12 "$STUDIO_DIR/.venv-mlxgen"
   if ! uv pip install --python "$STUDIO_DIR/.venv-mlxgen/bin/python" mlx-gen opencv-python-headless numpy pillow; then
     uv pip install --python "$STUDIO_DIR/.venv-mlxgen/bin/python" "git+https://github.com/lpalbou/mlx-gen.git" opencv-python-headless numpy pillow
   fi
 else
-  echo "[2/3] mlx-gen venv already present; ensuring image deps..."
+  echo "[2/4] mlx-gen venv already present; ensuring image deps..."
   uv pip install --python "$STUDIO_DIR/.venv-mlxgen/bin/python" opencv-python-headless numpy pillow >/dev/null
 fi
 
 if [ ! -f "$STUDIO_DIR/engines/ltx-2-mlx/pyproject.toml" ]; then
-  echo "[3/3] Fetching dgrauet/ltx-2-mlx into engines/ltx-2-mlx..."
+  echo "[3/4] Fetching dgrauet/ltx-2-mlx into engines/ltx-2-mlx..."
   mkdir -p "$STUDIO_DIR/engines/ltx-2-mlx"
   if command -v git >/dev/null 2>&1; then
     git clone --depth 1 https://github.com/dgrauet/ltx-2-mlx.git "$STUDIO_DIR/engines/ltx-2-mlx"
@@ -54,12 +54,12 @@ if [ ! -f "$STUDIO_DIR/engines/ltx-2-mlx/pyproject.toml" ]; then
       | tar -xz --strip-components=1 -C "$STUDIO_DIR/engines/ltx-2-mlx"
   fi
 else
-  echo "[3/3] ltx-2-mlx repo already present; syncing..."
+  echo "[3/4] ltx-2-mlx repo already present; syncing..."
 fi
 if [ ! -x "$STUDIO_DIR/engines/ltx-2-mlx/.venv/bin/ltx-2-mlx" ]; then
   (cd "$STUDIO_DIR/engines/ltx-2-mlx" && uv sync --python 3.12)
 else
-  echo "[3/3] ltx-2-mlx runtime already ready."
+  echo "[3/4] ltx-2-mlx runtime already ready."
 fi
 
 if [ ! -f "$STUDIO_DIR/engines/ml-sharp/pyproject.toml" ]; then

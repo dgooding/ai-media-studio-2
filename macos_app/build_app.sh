@@ -3,6 +3,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 STUDIO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+VERSION="${APP_VERSION:-1.0.0}"
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+RELEASE_BUILD="${RELEASE_BUILD:-0}"
 APP_PATH="/Applications/AI Media Studio.app"
 CONTENTS_DIR="$APP_PATH/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
@@ -106,7 +109,13 @@ swiftc -O \
   "$SCRIPT_DIR/main.swift"
 
 # 5. Write Info.plist
-cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
+DEV_CHECKOUT_PLIST=""
+if [ "$RELEASE_BUILD" != "1" ]; then
+  DEV_CHECKOUT_PLIST="  <key>StudioDevCheckoutPath</key>
+  <string>${STUDIO_DIR}</string>"
+fi
+
+cat > "$CONTENTS_DIR/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -124,7 +133,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.0.0</string>
+  <string>${VERSION}</string>
   <key>CFBundleVersion</key>
   <string>1</string>
   <key>NSHighResolutionCapable</key>
@@ -136,12 +145,17 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
     <key>NSAllowsLocalNetworking</key>
     <true/>
   </dict>
+${DEV_CHECKOUT_PLIST}
 </dict>
 </plist>
 PLIST
 
-# 6. Ad-hoc sign the app bundle
-codesign --force --deep --sign - "$APP_PATH"
+# 6. Sign the app bundle (ad-hoc by default, Developer ID + hardened runtime when supplied)
+if [ "$SIGN_IDENTITY" = "-" ]; then
+  codesign --force --deep --sign - "$APP_PATH"
+else
+  codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_PATH"
+fi
 codesign --verify --deep --strict "$APP_PATH"
 
 echo "=== Installed and signed: $APP_PATH ==="
