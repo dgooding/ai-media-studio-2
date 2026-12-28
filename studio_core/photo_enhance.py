@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -308,13 +310,31 @@ def enhance_photo(args: argparse.Namespace) -> dict[str, Any]:
     emit_progress(96, "Saving mastered PNG & computing quality metrics…")
     out_path = Path(args.output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    Image.fromarray(work, mode="RGB").save(out_path, format="PNG", compress_level=6)
+
+    # Atomic PNG write: unique sibling temp file + os.replace; temp removed on failure.
+    fd, png_tmp_str = tempfile.mkstemp(dir=str(out_path.parent), prefix=f".{out_path.name}.", suffix=".tmp")
+    os.close(fd)
+    png_tmp = Path(png_tmp_str)
+    try:
+        Image.fromarray(work, mode="RGB").save(png_tmp, format="PNG", compress_level=6)
+        os.replace(png_tmp, out_path)
+    except BaseException:
+        try:
+            png_tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
     sharpness_after = _measure_sharpness(work)
-    sharpness_gain_pct = round(
-        ((sharpness_after - sharpness_before) / max(1e-3, sharpness_before)) * 100.0,
-        1,
-    )
+    # Blank/flat sources have a near-zero baseline; report 0.0% instead of an
+    # explosive spike, and clamp normal gains to a sane [-100, 500] band.
+    if sharpness_before < 1.0 and sharpness_after < 1.0:
+        sharpness_gain_pct = 0.0
+    else:
+        sharpness_gain_pct = round(
+            max(-100.0, min(500.0, ((sharpness_after - sharpness_before) / max(1.0, sharpness_before)) * 100.0)),
+            1,
+        )
     metrics: dict[str, Any] = {
         "src_w": src_w,
         "src_h": src_h,
@@ -325,7 +345,22 @@ def enhance_photo(args: argparse.Namespace) -> dict[str, Any]:
         "sharpness_gain_pct": sharpness_gain_pct,
     }
     if args.metrics_json:
-        Path(args.metrics_json).write_text(json.dumps(metrics), encoding="utf-8")
+        metrics_path = Path(args.metrics_json)
+        metrics_path.parent.mkdir(parents=True, exist_ok=True)
+        fd, json_tmp_str = tempfile.mkstemp(dir=str(metrics_path.parent), prefix=f".{metrics_path.name}.", suffix=".tmp")
+        json_tmp = Path(json_tmp_str)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(metrics))
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(json_tmp, metrics_path)
+        except BaseException:
+            try:
+                json_tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
 
     print(json.dumps({"type": "enhance_metrics", **metrics}), flush=True)
     emit_progress(100, "Enhancement complete")
