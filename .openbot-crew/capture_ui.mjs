@@ -145,13 +145,31 @@ async function main() {
       }
 
       const metrics = await cdp.send("Runtime.evaluate", {
-        expression: `(() => ({
-          scrollWidth: document.documentElement.scrollWidth,
-          innerWidth: window.innerWidth,
-          scrollHeight: document.documentElement.scrollHeight,
-          title: document.title,
-          headerHeight: document.querySelector('header, .topbar')?.getBoundingClientRect().height || 0
-        }))()`,
+        expression: `(() => {
+          const actions = document.querySelector('.smp-top-actions');
+          const topbar = document.querySelector('.smp-topbar, header, .topbar');
+          const overlaps = [];
+          if (actions) {
+            const a = actions.getBoundingClientRect();
+            if (a.width > 0 && a.height > 0) {
+              for (const el of document.querySelectorAll('.smp-brand > *')) {
+                const b = el.getBoundingClientRect();
+                if (b.width <= 0 || b.height <= 0) continue;
+                const hit = !(b.right <= a.left + 0.5 || a.right <= b.left + 0.5 ||
+                              b.bottom <= a.top + 0.5 || a.bottom <= b.top + 0.5);
+                if (hit) overlaps.push(el.id || el.className || el.tagName);
+              }
+            }
+          }
+          return {
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+            scrollHeight: document.documentElement.scrollHeight,
+            title: document.title,
+            headerHeight: topbar?.getBoundingClientRect().height || 0,
+            topbarOverlaps: overlaps
+          };
+        })()`,
         returnByValue: true,
       });
       const info = metrics.result?.value || {};
@@ -171,12 +189,14 @@ async function main() {
         overflow: info.scrollWidth > info.innerWidth + 1,
         title: info.title,
         headerHeight: info.headerHeight,
+        topbarOverlaps: info.topbarOverlaps || [],
       };
     }
 
     const desktop = await captureViewport(1440, 900, desktopOut, true);
     const narrow = await captureViewport(880, 900, narrowOut, false);
 
+    const hasOverlaps = desktop.topbarOverlaps.length > 0 || narrow.topbarOverlaps.length > 0;
     const summary = {
       url,
       httpStatus: mainStatus,
@@ -184,7 +204,13 @@ async function main() {
       pageErrors,
       desktop,
       narrow,
-      ok: mainStatus === 200 && consoleErrors.length === 0 && pageErrors.length === 0,
+      ok:
+        mainStatus === 200 &&
+        consoleErrors.length === 0 &&
+        pageErrors.length === 0 &&
+        !desktop.overflow &&
+        !narrow.overflow &&
+        !hasOverlaps,
     };
     console.log(JSON.stringify(summary, null, 2));
     if (!summary.ok) process.exitCode = 1;
