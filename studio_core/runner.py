@@ -2966,7 +2966,8 @@ def start_enhance_job(
                 "--metrics-json",
                 str(tmp_metrics),
             ]
-            if tmp_neural.exists():
+            neural_applied = tmp_neural.exists()
+            if neural_applied:
                 neural_blend = 0.88 if neural_engine == "seedvr2" else round(0.45 + 0.55 * min(1.0, float(ai_strength) / 0.45), 3)
                 opt_cmd.extend([
                     "--neural-image",
@@ -2976,6 +2977,12 @@ def start_enhance_job(
                     "--neural-blend",
                     str(neural_blend),
                 ])
+            elif neural_engine != "none":
+                JOB_MANAGER._emit(
+                    job_id,
+                    "log",
+                    {"line": "[NEURAL] Stage 2 produced no output file; continuing with optical-only mastering (no neural blend applied)."},
+                )
             def _finalize_enhance() -> dict[str, Any]:
                 if not out_path.exists():
                     raise RuntimeError(f"Expected enhanced photo not created: {out_path}")
@@ -2998,9 +3005,9 @@ def start_enhance_job(
                             "out_h": oim.height,
                         }
 
-                if neural_engine == "seedvr2":
+                if neural_applied and neural_engine == "seedvr2":
                     model_label = "10,000× Ultra (SeedVR2 3B + Optical Master)" if mode_clean == "ultra" else "SeedVR2 3B Super-Res + Optical"
-                elif neural_engine == "zimage":
+                elif neural_applied and neural_engine == "zimage":
                     model_label = "10,000× Ultra (Z-Image Turbo MLX + Optical Master)" if mode_clean == "ultra" else "Neural Re-Detail (Z-Image Turbo MLX)"
                 else:
                     model_label = "Optical Pro Master (OpenCV LAB)"
@@ -3013,7 +3020,7 @@ def start_enhance_job(
                     "enhance_mode": mode_clean,
                     "enhance_preset": preset,
                     "enhance_scale": scale_int,
-                    "neural_engine": neural_engine,
+                    "neural_engine": neural_engine if neural_applied else "none",
                     "prompt": vision_prompt or f"Photo Enhance ({mode_clean}, {scale_int}×, {preset})",
                     "diagnosis": diagnosis_text or None,
                     "model": model_label,
