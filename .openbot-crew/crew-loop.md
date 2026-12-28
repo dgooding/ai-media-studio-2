@@ -9,7 +9,7 @@
 7. **Repeat** — Push to remote **only** after tests + screenshots are verified and Daniel explicitly authorizes pushing.
 
 ## Constraints
-- Provider/model: existing OpenCode (`opencode-cli` v2.5.1) + local oMLX `omlx/Qwen4-35B-A3B-oQ6e-mtp` (`http://127.0.0.1:8000/v1`).
+- Provider/model: existing OpenCode (`opencode-cli` v2.5.1) + local oMLX **`omlx/Qwen4-35B-A3B-oQ6e-mtp`** (`http://127.0.0.1:8000/v1`) pinned as `model`, `small_model`, `default_agent: "builder"`, and on `builder` / `tester` / `reviewer` (explicitly **NOT** `NemoChonk-Nano-95B-A7B-Uncensored-oQ3e-mtp`).
 - No paid signups or paid cloud APIs.
 - No `muse-mcp`.
 - Preserve uncommitted-snapshot backup tags (`backup/studio-ui-20261227`, `backup/wip-identity-lock-20261227`) and all `*.bak-20261227-*` files.

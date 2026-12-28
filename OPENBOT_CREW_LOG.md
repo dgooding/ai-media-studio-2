@@ -11,7 +11,7 @@
 - **OpenBot version:** `v0.96.9` (`OpenBot-0.96.9-arm64.dmg` from `github.com/openbot-hub/openbot`, redirected from `nightly-labs/openbot`)
 - **DMG SHA256 (verified):** `c7a96cb09ddbd4b80795ea212a58b2cc6129a889298b8132b45b9df8f4fd7c19`
 - **Installed path:** `/Applications/OpenBot.app` (signed & notarized: `Developer ID Application: Akudama GmbH (ZTRDTUL87R)`)
-- **Crew runtime:** OpenCode (`opencode-cli` v2.5.1, symlinked at `~/.local/bin/opencode`, `OPENBOT_OPENCODE_PATH` set via `launchctl`) + local oMLX `omlx/Qwen4-35B-A3B-oQ6e-mtp` (`http://127.0.0.1:8000/v1`)
+- **Crew runtime:** OpenCode (`opencode-cli` v2.5.1, symlinked at `~/.local/bin/opencode`, `OPENBOT_OPENCODE_PATH` set via `launchctl`) + local oMLX **`omlx/Qwen4-35B-A3B-oQ6e-mtp`** (`http://127.0.0.1:8000/v1`) — explicitly **NOT** `NemoChonk-Nano-95B-A7B-Uncensored-oQ3e-mtp`. Pinned top-level `model` and `small_model` to `omlx/Qwen4-35B-A3B-oQ6e-mtp` in both `~/.config/opencode/opencode.jsonc` and repo `opencode.json` (plus `default_agent: "builder"` in repo `opencode.json`), matching `oh-my-opencode-slim.json` preset `local-offline` and `local-llm` MCP (`OMLX_MODEL` default).
 - **Constraints:** No paid signup, no `muse-mcp`, do not touch or resume identity-lock work, preserve 0px `border-radius` invariant, local commits only (push only when tests + screenshots verified and authorized).
 - **OpenBot first-launch status:** Awaiting Daniel's tap on OpenBot's first-launch onboarding ("Choose your language" → English → Continue →) and enabling **Local scripts** per agent if using OpenBot's CLI/automation loop. OpenBot already detected `opencode-cli` v2.5.1 as `available` (40 models listed).
 
