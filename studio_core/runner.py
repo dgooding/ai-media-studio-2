@@ -3976,6 +3976,7 @@ def export_world_flythrough_mp4(
         raise ValueError("Need at least 6 frames to export a fly-through video.")
     if len(frames_data_urls) > 180:
         raise ValueError("Frame count exceeds 180-frame limit.")
+    fps_used = max(12, min(60, int(fps)))
 
     OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
     item_id = uuid.uuid4().hex[:10]
@@ -4007,7 +4008,7 @@ def export_world_flythrough_mp4(
         ffmpeg_bin = _find_ffmpeg_bin()
         encoder = _encode_mp4_with_videotoolbox_fallback(
             ffmpeg_bin,
-            ["-framerate", str(max(12, min(60, int(fps)))), "-i", str(tmp_dir / "frame_%04d.jpg")],
+            ["-framerate", str(fps_used), "-i", str(tmp_dir / "frame_%04d.jpg")],
             out_mp4,
             vf="scale=trunc(iw/2)*2:trunc(ih/2)*2",
             extra_args=["-movflags", "+faststart"],
@@ -4026,7 +4027,7 @@ def export_world_flythrough_mp4(
             "width": width,
             "height": height,
             "frames": len(frames_data_urls),
-            "fps": int(fps),
+            "fps": fps_used,
             "seed": 0,
             "parent_id": source_world_id,
             "output_path": str(out_mp4),
