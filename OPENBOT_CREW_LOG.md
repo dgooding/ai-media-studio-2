@@ -247,3 +247,13 @@
 - **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
 - **Reviewer:** `APPROVED` (0 blocking, 0 major; 3 non-blocking low nits: `snaps: list[Path]` annotation at `:1377`, `isinstance(eid, str) and eid.strip()` guard at `:1081`, and two test-setup nits in `test_catalog_safety.py:246-252,:288`)
 - **Free pool status:** Holding all OpenCode free lanes through `23:03 MST` latest reset estimate before probing one queued lane.
+
+### Cycle 008 — Backend #2 (db.py) — 2026-12-27 23:02 MST
+- **Transport / Model:** Local Qwen4 Builder (`Qwen4-35B-A3B-oQ6e-mtp`) while OpenCode free pool cools down; Reviewer Gemini Neon High (`APPROVED`); Orchestrator local commit on `openbot-crew-20261227`.
+- **Finding / Goal:** Batch `sync_history_to_db` into a single `_connect` / single-commit transaction with rollback-on-exception and 0-connection empty/invalid short-circuit (sharing `_upsert_asset_on_conn` with `upsert_asset`), and guard `find_duplicate_asset` against `None`, bool, negative, and non-numeric seeds.
+- **Files changed:** `studio_core/db.py`, `tests/test_db_safety.py` (identity-lock untouched)
+- **Commit:** `bd94a20` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `py_compile` OK / `18/18` DB tests (9 new) + `226/226` full unittest OK / `ZERO_OUTPUT_LEAKS_OK`
+- **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
+- **Reviewer:** `APPROVED` (0 blocking, 0 major; 2 non-blocking micro-nits: pre-`_connect` empty-id fast-return at `:160` + `.strip()` at `:184`, and `OverflowError` for non-finite float seeds at `:246`)
+- **Free pool status:** Approaching `23:03 MST` latest reset estimate; ready to send 1 probe to Security lane next and verify 1 real reply before staggering a second free writer.
