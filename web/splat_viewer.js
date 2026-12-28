@@ -129,17 +129,25 @@
     const magic = dv.getUint32(0, true);
     if (magic !== SPZ_MAGIC) throw new Error('Invalid SPZ magic header');
     const version = dv.getUint32(4, true);
+    if (version !== 2) throw new Error(`Unsupported SPZ version: ${version}`);
     const count = dv.getUint32(8, true);
+    if (count <= 0) throw new Error('SPZ contains zero Gaussians');
     const shDegree = dv.getUint8(12);
     const fracBits = dv.getUint8(13);
-    if (version !== 2 && version !== 3) throw new Error(`Unsupported SPZ version: ${version}`);
-    if (count <= 0) throw new Error('SPZ contains zero Gaussians');
+    if (shDegree > 3) throw new Error(`Invalid SPZ shDegree: ${shDegree} (must be 0-3)`);
+    if (fracBits > 24) throw new Error(`Invalid SPZ fracBits: ${fracBits} (must be 0-24)`);
+    const restN = shDegree === 1 ? 9 : shDegree === 2 ? 24 : shDegree === 3 ? 45 : 0;
+    const expected = 16 + count * 19 + count * restN;
+    if (rawBuffer.byteLength !== expected) throw new Error(
+      `Invalid SPZ payload size: got ${rawBuffer.byteLength}, expected ${expected}`
+    );
     return {
       format: 'spz',
       version,
       count,
       shDegree,
       fracBits,
+      restN,
       u8: new Uint8Array(rawBuffer)
     };
   }
@@ -214,8 +222,7 @@
     const sampleStep = Math.max(1, (n / 4096) | 0);
 
     if (parsed.format === 'spz') {
-      const { u8, shDegree, fracBits } = parsed;
-      const restN = shDegree === 1 ? 9 : shDegree === 2 ? 24 : shDegree >= 3 ? 45 : 0;
+      const { u8, fracBits, restN } = parsed;
       hasSH1 = restN >= 9;
       if (hasSH1) {
         sh1H = Math.max(1, Math.ceil((n * 3) / TEX_W));
@@ -824,18 +831,27 @@
     }
 
     async loadUrl(url, maxPoints = null, meta = null) {
-      if (maxPoints !== null) this.maxPoints = maxPoints;
-      this.roomMeta = meta || null;
+      if (this.disposed) return null;
+      this._loadSeq = (this._loadSeq || 0) + 1;
+      const seq = this._loadSeq;
       const resp = await fetch(url);
+      if (this.disposed || seq !== this._loadSeq) return null;
       if (!resp.ok) throw new Error(`Failed to fetch splat: HTTP ${resp.status}`);
       const buf = await resp.arrayBuffer();
+      if (this.disposed || seq !== this._loadSeq) return null;
       const head = new Uint8Array(buf, 0, Math.min(2, buf.byteLength));
+      let parsed;
       if (head.length >= 2 && head[0] === 0x1f && head[1] === 0x8b) {
         const raw = await gunzipBuffer(buf);
-        this.parsed = parseSpzPayload(raw);
+        if (this.disposed || seq !== this._loadSeq) return null;
+        parsed = parseSpzPayload(raw);
       } else {
-        this.parsed = parsePly(buf);
+        parsed = parsePly(buf);
       }
+      if (this.disposed || seq !== this._loadSeq) return null;
+      if (maxPoints !== null) this.maxPoints = maxPoints;
+      this.roomMeta = meta || null;
+      this.parsed = parsed;
       this._rebuildScene();
       if (this.roomMeta && this.roomMeta.room_mode === 'walk') {
         this.setCameraMode('walk');
