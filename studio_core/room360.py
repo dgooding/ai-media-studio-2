@@ -19,6 +19,8 @@ from typing import Any, Callable
 
 from PIL import Image, ImageFilter, ImageOps, ImageStat
 
+from .config import find_ffmpeg_bin
+
 # Radius of the synthetic camera cube. Absolute scale is arbitrary; all faces share
 # one origin so the reconstruction is globally aligned by construction.
 _PANORAMA_RADIUS = 5.0
@@ -57,7 +59,10 @@ def load_image_rgb_any(path: Path) -> Image.Image:
                 if r.returncode == 0 and tmp_png.is_file():
                     with Image.open(tmp_png) as im2:
                         return ImageOps.exif_transpose(im2).convert("RGB")
-            ffmpeg = shutil.which("ffmpeg")
+            try:
+                ffmpeg = find_ffmpeg_bin()
+            except Exception:
+                ffmpeg = shutil.which("ffmpeg")
             if ffmpeg:
                 r2 = subprocess.run(
                     [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(p), "-frames:v", "1", str(tmp_png)],
@@ -416,7 +421,9 @@ def check_room360_runtime(studio_home: Path) -> dict[str, Any]:
     brush_bin = _find_brush_binary(studio_home)
     sfm_py = _find_sfm_python(studio_home)
     colmap_bin = shutil.which("colmap")
-    sfm_ready = bool(sfm_py or colmap_bin)
+    # The python SfM pipeline (build_panorama_colmap / pycolmap) requires sfm_python;
+    # a colmap CLI alone cannot satisfy cmd[0] for that pipeline.
+    sfm_ready = bool(sfm_py)
     installed = bool(brush_bin and sfm_ready)
     missing: list[str] = []
     if not brush_bin:
@@ -450,38 +457,17 @@ def extract_sharp_keyframes(
     out_images_dir: Path,
     *,
     target_frames: int = 60,
-    ffmpeg_bin: str = "ffmpeg",
+    ffmpeg_bin: str | None = None,
     log_cb: Callable[[str], None] | None = None,
 ) -> list[Path]:
     """Extract candidate frames from a walkthrough video and keep the sharpest evenly-spaced keyframes."""
+    if not ffmpeg_bin:
+        ffmpeg_bin = find_ffmpeg_bin()
     out_images_dir.mkdir(parents=True, exist_ok=True)
-    raw_dir = out_images_dir.parent / "_raw_frames"
-    raw_dir.mkdir(parents=True, exist_ok=True)
-
-    cmd = [
-        ffmpeg_bin,
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-y",
-        "-i",
-        str(video_path),
-        "-vf",
-        "fps=2.5,scale='min(1600,iw)':-2",
-        "-q:v",
-        "2",
-        str(raw_dir / "frame_%05d.jpg"),
-    ]
-    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if res.returncode != 0:
-        raise RuntimeError(f"ffmpeg keyframe extraction failed: {(res.stderr or '').strip()[:240]}")
-
-    candidates = sorted(raw_dir.glob("frame_*.jpg"))
-    if len(candidates) < 6:
-        # Short clips (<2.4s at 2.5 fps) can still have plenty of native frames.
-        for f in candidates:
-            f.unlink(missing_ok=True)
-        fallback_cmd = [
+    # Unique per-call scratch directory so stale frames from prior runs never leak in.
+    raw_dir = Path(tempfile.mkdtemp(prefix="room360_frames_"))
+    try:
+        cmd = [
             ffmpeg_bin,
             "-hide_banner",
             "-loglevel",
@@ -490,37 +476,61 @@ def extract_sharp_keyframes(
             "-i",
             str(video_path),
             "-vf",
-            "scale='min(1600,iw)':-2",
-            "-frames:v",
-            "120",
+            "fps=2.5,scale='min(1600,iw)':-2",
             "-q:v",
             "2",
             str(raw_dir / "frame_%05d.jpg"),
         ]
-        res_fb = subprocess.run(fallback_cmd, capture_output=True, text=True, check=False)
-        if res_fb.returncode != 0:
-            raise RuntimeError(f"ffmpeg fallback extraction failed: {(res_fb.stderr or '').strip()[:240]}")
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if res.returncode != 0:
+            raise RuntimeError(f"ffmpeg keyframe extraction failed: {(res.stderr or '').strip()[:240]}")
+
         candidates = sorted(raw_dir.glob("frame_*.jpg"))
-    if len(candidates) < 6:
-        raise ValueError(f"Video yielded only {len(candidates)} frames; need at least 6 frames for 360° reconstruction.")
+        if len(candidates) < 6:
+            # Short clips (<2.4s at 2.5 fps) can still have plenty of native frames.
+            for f in candidates:
+                f.unlink(missing_ok=True)
+            fallback_cmd = [
+                ffmpeg_bin,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-i",
+                str(video_path),
+                "-vf",
+                "scale='min(1600,iw)':-2",
+                "-frames:v",
+                "120",
+                "-q:v",
+                "2",
+                str(raw_dir / "frame_%05d.jpg"),
+            ]
+            res_fb = subprocess.run(fallback_cmd, capture_output=True, text=True, check=False)
+            if res_fb.returncode != 0:
+                raise RuntimeError(f"ffmpeg fallback extraction failed: {(res_fb.stderr or '').strip()[:240]}")
+            candidates = sorted(raw_dir.glob("frame_*.jpg"))
+        if len(candidates) < 6:
+            raise ValueError(f"Video yielded only {len(candidates)} frames; need at least 6 frames for 360° reconstruction.")
 
-    target = max(6, min(int(target_frames), len(candidates)))
-    # Partition timeline into `target` buckets and pick the sharpest frame in each bucket
-    selected: list[Path] = []
-    bucket_size = len(candidates) / float(target)
-    for b in range(target):
-        lo = int(b * bucket_size)
-        hi = max(lo + 1, int((b + 1) * bucket_size))
-        group = candidates[lo:hi]
-        best = max(group, key=score_image_sharpness)
-        dst = out_images_dir / f"view_{b:04d}.jpg"
-        shutil.copy2(best, dst)
-        selected.append(dst)
+        target = max(6, min(int(target_frames), len(candidates)))
+        # Partition timeline into `target` buckets and pick the sharpest frame in each bucket
+        selected: list[Path] = []
+        bucket_size = len(candidates) / float(target)
+        for b in range(target):
+            lo = int(b * bucket_size)
+            hi = max(lo + 1, int((b + 1) * bucket_size))
+            group = candidates[lo:hi]
+            best = max(group, key=score_image_sharpness)
+            dst = out_images_dir / f"view_{b:04d}.jpg"
+            shutil.copy2(best, dst)
+            selected.append(dst)
 
-    shutil.rmtree(raw_dir, ignore_errors=True)
-    if log_cb:
-        log_cb(f"Selected {len(selected)} sharpest keyframes from {len(candidates)} video frames.")
-    return selected
+        if log_cb:
+            log_cb(f"Selected {len(selected)} sharpest keyframes from {len(candidates)} video frames.")
+        return selected
+    finally:
+        shutil.rmtree(raw_dir, ignore_errors=True)
 
 
 def prepare_photo_set(photo_paths: list[Path], out_images_dir: Path) -> list[Path]:
