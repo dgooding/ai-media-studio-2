@@ -257,3 +257,17 @@
 - **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
 - **Reviewer:** `APPROVED` (0 blocking, 0 major; 2 non-blocking micro-nits: pre-`_connect` empty-id fast-return at `:160` + `.strip()` at `:184`, and `OverflowError` for non-finite float seeds at `:246`)
 - **Free pool status:** Approaching `23:03 MST` latest reset estimate; ready to send 1 probe to Security lane next and verify 1 real reply before staggering a second free writer.
+
+### Cycle 008 — UI/Worker #3 (splat_sort_worker.js) — 2026-12-27 23:12 MST
+- **Transport / Model:** Local Qwen4 Builder (`Qwen4-35B-A3B-oQ6e-mtp`) draft + Orchestrator unaligned `ArrayBuffer`/view edge-case fixes; Reviewer Gemini Neon High (`APPROVED`); Orchestrator local commit on `openbot-crew-20261227`.
+- **Finding / Goal:** Allocate a fresh `Uint32Array(count)` ignoring `msg.order`, validate `ArrayBuffer` (cross-realm safe, 4-byte aligned length) and `ArrayBuffer.isView` (exact slice copy on unaligned `byteOffset`), clamp `safeCount` and reset stale state on invalid/empty input, and guard non-finite `dRaw` to `0`. Cycle 008 is now complete.
+- **Files changed:** `web/splat_sort_worker.js` (identity-lock untouched; 0px corners preserved)
+- **Commit:** `eb729ff` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `node --check` OK / `WORKER_NODE_CHECKS_5_OF_5_OK` / `TESTER_ALL_OK cycle=008` (`226/226` unittest OK in `8.981s`, `ZERO_NONZERO_BORDER_RADIUS_OK`, `ZERO_OUTPUT_LEAKS_OK`)
+- **Screenshots:** `.openbot-crew/screenshots/cycle-008-desktop-1440.png` (248,965 B, `headerHeight: 56`, `overflow: false`, `topbarOverlaps: []`), `.openbot-crew/screenshots/cycle-008-narrow-880.png` (205,093 B, `headerHeight: 56`, `overflow: false`, `topbarOverlaps: []`); HTTP 200, console errors: 0, page errors: 0.
+- **Reviewer:** `APPROVED` (0 blocking, 0 major, 0 nits)
+
+### Fallback Event — OpenCode Shared Free Cap Re-Hit — 2026-12-27 23:12 MST
+- **Provider / Error:** Single post-reset probe to Security (`opencode/muse-ember-1.1-free`) hit OpenCode shared `provider.free-limit` ("resets in about 61 minutes").
+- **New reset ETA:** `~00:14 MST` (2026-12-28). Zero retries on all OpenCode free lanes (`Security`, `Docs-UX`, `Perf-Tests`, `DeepSeek`, `Nemotron`) through reset.
+- **Routing applied (`cb3a51a`):** Rerouted Security lane audit + passing regression tests (`tests/test_security_endpoints.py` only, no backend/web edits) to local Qwen4 Builder; Gemini Reviewer stays idle conserving quota.
