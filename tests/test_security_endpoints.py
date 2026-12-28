@@ -345,12 +345,45 @@ class UploadValidationTests(_TmpDirsMixin, unittest.TestCase):
             _run(backend.api_upload_batch([_StubUpload("payload.exe", [b"MZ"])]))
         self.assertEqual(ctx.exception.status_code, 400)
         self.assertIn("Unsupported file type", ctx.exception.detail)
+        # Docs-UX#2: copy lists accepted formats so users can self-correct.
+        self.assertIn("videos: MP4, MOV, WebM, MKV, AVI", ctx.exception.detail)
+        self.assertIn("photos: JPG, PNG, HEIC", ctx.exception.detail)
         self.assertEqual(list(self.uploads.iterdir()), [])
 
     def test_batch_rejects_empty_file(self) -> None:
         with self.assertRaises(HTTPException) as ctx:
             _run(backend.api_upload_batch([_StubUpload("photo.png", [])]))
         self.assertEqual(ctx.exception.status_code, 400)
+        # Docs-UX#2: actionable copy names the file and states the limits.
+        self.assertIn("Empty upload", ctx.exception.detail)
+        self.assertIn("photo.png", ctx.exception.detail)
+        self.assertIn("contains no data", ctx.exception.detail)
+        self.assertIn("photos up to 25 MB", ctx.exception.detail)
+        self.assertIn("videos up to 500 MB", ctx.exception.detail)
+        self.assertEqual(list(self.uploads.iterdir()), [])
+
+    def test_batch_oversized_photo_copy_states_limits(self) -> None:
+        # Hermetic: shrink the photo cap instead of writing 25 MB.
+        photo_cap = patch.object(backend, "MAX_UPLOAD_BYTES", 1)
+        photo_cap.start()
+        self.addCleanup(photo_cap.stop)
+        with self.assertRaises(HTTPException) as ctx:
+            _run(backend.api_upload_batch([_StubUpload("photo.png", [b"xx"])]))
+        self.assertEqual(ctx.exception.status_code, 413)
+        self.assertIn("25 MB limit for photos", ctx.exception.detail)
+        self.assertIn("Videos and 3D splats are limited to 500 MB each", ctx.exception.detail)
+        self.assertEqual(list(self.uploads.iterdir()), [])
+
+    def test_batch_oversized_video_copy_states_limits(self) -> None:
+        # Hermetic: shrink the video cap instead of writing 500 MB.
+        video_cap = patch.object(backend, "MAX_VIDEO_UPLOAD_BYTES", 1)
+        video_cap.start()
+        self.addCleanup(video_cap.stop)
+        with self.assertRaises(HTTPException) as ctx:
+            _run(backend.api_upload_batch([_StubUpload("clip.mp4", [b"xx"])]))
+        self.assertEqual(ctx.exception.status_code, 413)
+        self.assertIn("500 MB limit for videos and 3D splats", ctx.exception.detail)
+        self.assertIn("Photos are limited to 25 MB each", ctx.exception.detail)
         self.assertEqual(list(self.uploads.iterdir()), [])
 
     def test_video_rejects_disallowed_extension(self) -> None:

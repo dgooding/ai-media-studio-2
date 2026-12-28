@@ -1370,7 +1370,14 @@ async def api_upload_batch(files: list[UploadFile] = File(...)) -> dict[str, Any
             is_video = ext in _VIDEO_EXTS
             is_img = ext in _IMAGE_EXTS
             if not (is_video or is_img):
-                raise HTTPException(status_code=400, detail=f"Unsupported file type: {ext or '(none)'}")
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Unsupported file type: {ext or '(none)'}. "
+                        "Accepted formats — videos: MP4, MOV, WebM, MKV, AVI; "
+                        "photos: JPG, PNG, HEIC."
+                    ),
+                )
             limit = MAX_VIDEO_UPLOAD_BYTES if is_video else MAX_UPLOAD_BYTES
             dest = UPLOADS_DIR / f"room_{uuid.uuid4().hex[:10]}{ext}"
             total = 0
@@ -1382,10 +1389,27 @@ async def api_upload_batch(files: list[UploadFile] = File(...)) -> dict[str, Any
                             break
                         total += len(chunk)
                         if total > limit:
-                            raise HTTPException(status_code=413, detail="Uploaded file exceeds size limit.")
+                            if is_video:
+                                detail = (
+                                    "Uploaded file exceeds the 500 MB limit for videos "
+                                    "and 3D splats. Photos are limited to 25 MB each."
+                                )
+                            else:
+                                detail = (
+                                    "Uploaded file exceeds the 25 MB limit for photos. "
+                                    "Videos and 3D splats are limited to 500 MB each."
+                                )
+                            raise HTTPException(status_code=413, detail=detail)
                         out_fh.write(chunk)
                 if total == 0:
-                    raise HTTPException(status_code=400, detail="Empty upload.")
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            f"Empty upload: '{uf.filename or 'file'}' contains no data. "
+                            "Choose a file with content (photos up to 25 MB; videos up to 500 MB) "
+                            "and try again."
+                        ),
+                    )
             except Exception:
                 dest.unlink(missing_ok=True)
                 raise
