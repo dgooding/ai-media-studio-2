@@ -46,9 +46,18 @@ def _ensure_schema(conn: sqlite3.Connection, db_path: Path) -> None:
         if version > 0 and db_path.is_file():
             bak = db_path.with_name(f"{db_path.name}.v{version}.bak")
             try:
-                bak.write_bytes(db_path.read_bytes())
-            except OSError:
-                pass
+                # Use SQLite's online backup API so committed rows still in -wal
+                # are included and the snapshot is consistent.
+                bak_conn = sqlite3.connect(str(bak))
+                try:
+                    conn.backup(bak_conn)
+                finally:
+                    bak_conn.close()
+            except (OSError, sqlite3.Error):
+                try:
+                    bak.unlink(missing_ok=True)
+                except OSError:
+                    pass
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS assets (
