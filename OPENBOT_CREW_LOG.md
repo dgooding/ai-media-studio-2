@@ -120,3 +120,21 @@
 - **Tests:** `py_compile` OK / `node --check` OK / `bash -n` OK / `ZERO_NONZERO_BORDER_RADIUS_OK` / `10/10` new + `24/24` targeted + `Ran 136 tests` OK
 - **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
 - **Reviewer:** `APPROVED` (0 blocking, 0 major; deferred follow-up: `backend.py:926` `except RuntimeError -> HTTP 409`; 2 minor nits at `catalog.py:1397,1434`)
+
+### Cycle 004 — oMLX #5 — 2026-12-27 21:39 MST
+- **Transport / Model:** DeepSeek (`opencode/deepseek-v4.1-flash-free`) backend writer; Reviewer Gemini Neon High (`APPROVED`); Orchestrator local commit on `openbot-crew-20261227`.
+- **Finding / Goal:** Fired `_run_scheduled_restore` timer could race and clear a newer `_restore_timer` handle or run after cancel/reschedule. Added monotonic `_restore_gen` counter under `_restore_lock`, plus folded oMLX #4 nits (skip `hot-cache/clear` when `not admin_unloaded`; sum `admin_unloaded` sizes for `freed_gb`).
+- **Files changed:** `studio_core/omlx.py`, `tests/test_omlx_restore_timer.py` (identity-lock untouched; 0px corners preserved)
+- **Commit:** `c89296b` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `py_compile` OK / `node --check` OK / `bash -n` OK / `ZERO_NONZERO_BORDER_RADIUS_OK` / `16/16` targeted oMLX + `136/136` full unittest OK
+- **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
+- **Reviewer:** `APPROVED` (0 blocking, 0 major)
+
+### Cycle 005 — Backend Lane #2 — 2026-12-27 21:39 MST
+- **Transport / Model:** DeepSeek (`opencode/deepseek-v4.1-flash-free`) backend writer; Reviewer Gemini Neon High (`APPROVED`); Orchestrator local commit on `openbot-crew-20261227`.
+- **Finding / Goal:** `_prune_old_uploads` and `reclaim_storage` deleted still-referenced uploads and missed `room_*`/`video_*`/`_first.png`/`_last.png`/`splat_*` prefixes. Added shared `collect_referenced_upload_paths()` across history + `.trash/index.json` (fail-closed on corrupt JSON), symlink/containment guards, and managed-prefix reclamation.
+- **Files changed:** `backend.py`, `studio_core/runner.py`, `tests/test_wave3_storage_and_safety.py` (identity-lock untouched; 0px corners preserved)
+- **Commit:** `4aad70c` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `py_compile` OK / `node --check` OK / `bash -n` OK / `ZERO_NONZERO_BORDER_RADIUS_OK` / `10/10` targeted + `136/136` full unittest OK
+- **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
+- **Reviewer:** `APPROVED` (0 blocking, 0 major; 1 minor non-blocking nit folded into Backend #5: `backend.py:1267` `or not f.is_file()`)
