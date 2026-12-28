@@ -19,7 +19,12 @@ Orchestrator: assign top item per lane immediately; refill on completion. Status
 ## UI lane — Nemotron writer
 1. DONE `5fec172`: **a11y fixes** — media-aware `alt` text (`web/app.js:1066,3081,3637`), WCAG 2.5.3 `aria-label`s (`web/index.html:68,132-133`), 1440/880 screenshots clean, 0 console errors, Reviewer APPROVED.
 2. DONE `9fe0910`: studio-mode overlap check in `.openbot-crew/capture_ui.mjs` (verified `TESTER_ALL_OK cycle=004`, Reviewer APPROVED).
-3. REVIEW: remaining `alt=""` thumbnails at `web/app.js:4059,4151` (`kind === 'VIDEO'` fix + `run_tester.sh 005`).
+3. DONE `dcf7eab`: remaining `alt=""` thumbnails at `web/app.js:4059,4151` (`kind === 'VIDEO'` fix, `TESTER_ALL_OK cycle=005`, Reviewer APPROVED).
+
+## Cycle 006 Backend backlog (DeepSeek audit of room360/splat_post/config)
+1. REVIEW: `studio_core/room360.py` + `tests/test_room360_safety.py` (`sfm_ready = bool(sfm_py)`, isolated temp `_raw_frames` cleaned in `finally`, `find_ffmpeg_bin()`; 6/6 OK).
+2. PRE-CLEARANCE: `studio_core/splat_post.py:130-131,602-603` (bounded gzip read against gzip bombs + consistent SPZ v2/v3 validation).
+3. PRE-CLEARANCE: `studio_core/config.py:229-237` (preserve corrupt `config.json` backup before resetting defaults).
 
 ## Integrator — Builder
 - Integrate/commit each lane on Reviewer APPROVED; log cycle; never gate lanes on each other.

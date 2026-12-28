@@ -138,3 +138,12 @@
 - **Tests:** `py_compile` OK / `node --check` OK / `bash -n` OK / `ZERO_NONZERO_BORDER_RADIUS_OK` / `10/10` targeted + `136/136` full unittest OK
 - **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
 - **Reviewer:** `APPROVED` (0 blocking, 0 major; 1 minor non-blocking nit folded into Backend #5: `backend.py:1267` `or not f.is_file()`)
+
+### Cycle 005 — UI Lane #3 — 2026-12-27 21:41 MST
+- **Transport / Model:** Nemotron (`opencode/nemotron-3.5-lightning-free`) UI writer (parenthesis + `kind === 'VIDEO'` polish by Orchestrator); Reviewer Gemini Neon High (`APPROVED`); Orchestrator local commit on `openbot-crew-20261227`.
+- **Finding / Goal:** Remaining 2 `alt=""` thumbnails in Simple Mode (`web/app.js:4059,4151`). Replaced with escaped `item.prompt` and media-aware fallback matching `simpleItemKind(item)` (`'3D'`, `'VIDEO'`, `'PHOTO'`).
+- **Files changed:** `web/app.js` (identity-lock untouched; 0px corners preserved)
+- **Commit:** `dcf7eab` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `node --check web/app.js` OK / `TESTER_ALL_OK cycle=005` (`136/136` unittest OK)
+- **Screenshots:** `.openbot-crew/screenshots/cycle-005-desktop-1440.png` (248,965 B, `headerHeight: 56`, `overflow: false`, `topbarOverlaps: []`), `.openbot-crew/screenshots/cycle-005-narrow-880.png` (205,093 B, `headerHeight: 56`, `overflow: false`, `topbarOverlaps: []`); HTTP 200, console errors: 0, page errors: 0.
+- **Reviewer:** `APPROVED` (0 blocking, 0 major)
