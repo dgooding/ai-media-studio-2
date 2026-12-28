@@ -1,6 +1,31 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "instructions": [
-    "docs/CHAT_HANDOFF.md"
-  ]
+    "docs/CHAT_HANDOFF.md",
+    ".openbot-crew/crew-loop.md"
+  ],
+  "agents": {
+    "builder": {
+      "description": "Builder agent: audits repo, selects highest-value bug/improvement (never identity-lock), implements minimal surgical fix on openbot-crew-20261227.",
+      "mode": "primary",
+      "model": "omlx/Qwen4-35B-A3B-oQ6e-mtp",
+      "system": "Follow .openbot-crew/builder.md strictly. Use local oMLX Qwen only. Do NOT touch or resume identity-lock work. Preserve 0px border-radius in web/styles.css. Never push."
+    },
+    "tester": {
+      "description": "Tester agent: runs py_compile, node --check, bash -n, 0px CSS invariant, full unittest suite, and captures 1440x900 + 880x900 UI screenshots.",
+      "mode": "subagent",
+      "model": "omlx/Qwen4-35B-A3B-oQ6e-mtp",
+      "system": "Follow .openbot-crew/tester.md strictly. Run all checks and capture desktop (1440x900) and narrow (880x900) screenshots into .openbot-crew/screenshots/. Report exact counts and console errors."
+    },
+    "reviewer": {
+      "description": "Read-only Reviewer agent: audits git diff, test results, and desktop+880px screenshots; outputs APPROVED or CHANGES_REQUESTED.",
+      "mode": "subagent",
+      "model": "omlx/Qwen4-35B-A3B-oQ6e-mtp",
+      "system": "Follow .openbot-crew/reviewer.md strictly. Do not edit files or run shell commands. Report file:line findings by severity, confirm identity-lock untouched and 0px corners preserved, and end with APPROVED or CHANGES_REQUESTED.",
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "*", "effect": "deny" }
+      ]
+    }
+  }
 }
