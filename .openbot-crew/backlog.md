@@ -33,6 +33,11 @@ Orchestrator: assign top item per lane immediately; refill on completion. Status
 3. DONE `319bde8`: `studio_core/photo_enhance.py` + `tests/test_photo_enhance_safety.py` (flat-source `< 1.0` zero-gain guard + `[-100, 500]` clamp, `metrics_json.parent.mkdir`, unique `tempfile.mkstemp` + `os.replace` atomic PNG and fsynced JSON writes, `mock.patch.dict(sys.modules)` + `studio_core.photo_enhance` cleanup; 7/7 new + 197/197 full suite OK, `SYS_MODULES_CLEAN_OK`, `ZERO_OUTPUT_LEAKS_OK`, Reviewer APPROVED — Cycle 007 complete).
 4. DONE `e5c3187`: Test artifact cleanup landed with Backend #3 (`tests/test_uploads_video_ply_and_plus.py`, `tests/test_v150_3dgs_room.py`; `ZERO_OUTPUT_LEAKS_OK`).
 
+## Cycle 008 backlog (Builder Qwen4 read-only audit of catalog/db/splat_sort_worker/theme)
+1. PRE-CLEARANCE: `studio_core/catalog.py` (6 findings: HIGH `load_catalog` corrupt/non-list overwrite data loss `:1030-1036`; MED `scan_hf_cache` missing `repo_id` KeyError `:1710`; MED `add_custom_model`/`import_discovered_model` unlocked `models.json` RMW race `:1928-1931,:1963-1966`; LOW `discover_hf_models` null `downloads` TypeError `:2057-2060`; LOW `delete_model_cache` TOCTOU and `_has_fresh_incomplete` gap `:1410-1445`; LOW `_inspect_repo_cache` `stat()` FileNotFoundError race `:1296`).
+2. PRE-CLEARANCE: `studio_core/db.py` (2 LOW findings: `sync_history_to_db` per-row connection/commit `:172-178`; `find_duplicate_asset` non-numeric `int(seed)` ValueError `:220`).
+3. PRE-CLEARANCE: `web/splat_sort_worker.js` (2 latent findings: always allocate fresh `Uint32Array(count)` to avoid detaching caller `msg.order` buffer `:25,:55`; clamp `count` to `positions.byteLength / 12` to prevent NaN depths `:16,:29-33`). (`web/theme.js` audited clean.)
+
 ## Security lane — Ember free writer (added 2026-12-27, Daniel: more bots)
 1. QUEUED (opencode 429 provider.free-limit 2026-12-27 21:51 MST; reset ETA 22:52-23:03 MST): audit backend.py + studio_core/ for path traversal/containment, secrets in responses/logs, upload validation; write tests/test_security_*.py only, findings ranked file:line to backlog. No backend/web edits.
 
