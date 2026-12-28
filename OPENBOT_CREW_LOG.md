@@ -174,3 +174,12 @@
 - **Tests:** `py_compile` OK / `7/7` new + `12/12` targeted + `169/169` full unittest OK
 - **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
 - **Reviewer:** `APPROVED` (0 blocking, 0 major; 2 harmless nits: `atomic_write_json` opens tmp before `chmod(0o600)`, `_backup_corrupt_config` runs outside `flock`)
+
+### Cycle 006 — Backend #2 (splat_post.py) — 2026-12-27 21:51 MST
+- **Transport / Model:** DeepSeek (`opencode/deepseek-v4.1-flash-free`) backend writer; Reviewer Gemini Neon High (`APPROVED`); Orchestrator local commit on `openbot-crew-20261227`.
+- **Finding / Goal:** Unbounded `gz.read()` exposed `validate_splat_file`/`decode_spz` (and `render_splat_preview_png`) to gzip bombs, and SPZ header/payload checks diverged (v3 accepted in validate only, invalid `sh_deg` mapped to 0, trailing bytes allowed in decode). Added `MAX_SPZ_DECOMPRESSED_BYTES` (256 MiB) + `_read_gzip_bounded` and unified `_validate_spz_payload` (v2 only, `num_points > 0`, `sh_deg in (0,1,2,3)`, `frac_bits <= 24`, exact payload byte length).
+- **Files changed:** `studio_core/splat_post.py`, `tests/test_splat_spz_safety.py` (identity-lock untouched; 0px corners preserved)
+- **Commit:** `60874fb` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `py_compile` OK / `5/5` new + `18/18` + `4/4` targeted + `169/169` full unittest OK
+- **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
+- **Reviewer:** `APPROVED` (0 blocking, 0 major; 1 harmless nit: `_read_gzip_bounded` assumes `max_bytes > 0`)
