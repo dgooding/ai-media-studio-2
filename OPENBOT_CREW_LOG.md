@@ -281,3 +281,13 @@
 - **Screenshots:** Skipped (tests-only lane per `.openbot-crew/crew-loop.md`)
 - **Reviewer:** `APPROVED` (`tests/test_security_endpoints.py`, 0 blocking, 0 nits) + `PRE-CLEARED` (Cycle 009 Security #1 & #2)
 - **Active / Next work:** Local Qwen4 Builder is executing the rerouted Docs/UX lane (`README.md`, `docs/RELEASE_SIGNING.md`); Cycle 009 Security #1 & #2 are queued next for Builder once Docs/UX returns. Reviewer stays idle conserving quota; OpenCode free lanes remain paused with zero retries until after `~00:14 MST`.
+
+### Docs/UX Lane (README + RELEASE_SIGNING) — 2026-12-27 23:37 MST
+- **Transport / Model:** Local Qwen4 Builder (`Qwen4-35B-A3B-oQ6e-mtp`) audit & surgical doc edits; Reviewer Gemini Neon High (`APPROVED`); Orchestrator local commit on `openbot-crew-20261227`.
+- **Finding / Goal:** Updated stale `v1.1.0` / `515 KB` links and badge in `README.md` to live `v1.5.1` (`639 KB`, 653,937 bytes), clarified upload caps (`25 MB` standard / `500 MB` video & 3D splat matching `backend.py:484-486`), updated `docs/RELEASE_SIGNING.md` to `APP_VERSION=1.5.1` with `.sha256` sidecar note matching `macos_app/build_dmg.sh:6,112`, and recorded 3 unapplied UX copy proposals (`backend.py:1345,1358,1361`) in the backlog for future review.
+- **Files changed:** `README.md`, `docs/RELEASE_SIGNING.md` (backend/web/identity-lock untouched)
+- **Commit:** `c62e3c1` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** Docs-only lane; cross-checked against `backend.py:484-486`, `macos_app/build_dmg.sh:6,112`, and GitHub `releases/latest` `v1.5.1`.
+- **Screenshots:** Skipped (docs-only lane per `.openbot-crew/crew-loop.md`)
+- **Reviewer:** `APPROVED` (0 blocking, 0 major, 0 nits)
+- **Active / Next work:** Local Qwen4 Builder is implementing pre-cleared Cycle 009 Security #1 & #2 (`backend.py` + `tests/test_security_endpoints.py`); Reviewer stays idle conserving quota; OpenCode free lanes remain paused with zero retries until after `~00:14 MST`.
