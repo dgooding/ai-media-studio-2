@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import struct
+import time
 from pathlib import Path
 from typing import Any
 
@@ -1228,7 +1229,7 @@ def _is_valid_repo_id(repo_id: str) -> bool:
     """Validate a Hugging Face 'owner/repo' id; reject path-traversal segments and bad chars."""
     if not isinstance(repo_id, str):
         return False
-    if not re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", repo_id):
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo_id):
         return False
     return not any(seg in {".", ".."} for seg in repo_id.split("/"))
 
@@ -1380,11 +1381,39 @@ def get_cache_summary(models: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+_INCOMPLETE_ACTIVE_GRACE_SEC = 600.0
+
+
+def _has_fresh_incomplete(path: Path, min_age_sec: float = _INCOMPLETE_ACTIVE_GRACE_SEC) -> bool:
+    """True if ``path`` holds any *.incomplete blob modified within ``min_age_sec`` (active download)."""
+    if not path.is_dir():
+        return False
+    now = time.time()
+    for inc in path.rglob("*.incomplete"):
+        try:
+            st = inc.stat()
+        except OSError:
+            continue
+        if min_age_sec <= 0 or (now - st.st_mtime) < min_age_sec:
+            return True
+    return False
+
+
 def delete_model_cache(repo_id: str) -> dict[str, Any]:
     """Safely remove a model's HF Hub cache and/or studio-local weights directory."""
     rid = (repo_id or "").strip()
     if not _is_valid_repo_id(rid):
         raise ValueError("Invalid repo_id format; expected 'owner/repo'.")
+
+    from .runner import JOB_MANAGER
+
+    active = JOB_MANAGER.get_active_job()
+    if active:
+        detail = active.get("summary") or active.get("id") or "job"
+        raise RuntimeError(
+            f"Cannot delete cache for '{rid}' while a job is active ({active.get('kind', 'job')}: {detail}). "
+            "Stop the active render or download first."
+        )
 
     hf_root = HF_HUB_CACHE.resolve()
     models_root = MODELS_DIR.resolve()
@@ -1401,6 +1430,13 @@ def delete_model_cache(repo_id: str) -> dict[str, Any]:
 
     if not targets:
         raise FileNotFoundError(f"No cached files found for {rid}")
+
+    if _has_fresh_incomplete(hf_target):
+        raise RuntimeError(
+            f"Cannot delete cache for '{rid}': a Hugging Face download appears to be in progress "
+            f"(*.incomplete modified within the last {int(_INCOMPLETE_ACTIVE_GRACE_SEC // 60)} minutes). "
+            "Wait for the download to finish or stop it first."
+        )
 
     freed = 0
     removed: list[str] = []
@@ -1791,23 +1827,38 @@ def list_incomplete_downloads() -> list[dict[str, Any]]:
     return hits
 
 
-def clean_incomplete_downloads() -> dict[str, Any]:
-    """Remove stalled *.incomplete download blobs inside HF_HUB_CACHE."""
+def clean_incomplete_downloads(min_age_sec: float = _INCOMPLETE_ACTIVE_GRACE_SEC) -> dict[str, Any]:
+    """Remove stalled *.incomplete download blobs inside HF_HUB_CACHE.
+
+    Blobs modified within ``min_age_sec`` (default 10 minutes) are treated as active
+    Hugging Face downloads and skipped instead of being deleted.
+    """
     hits = list_incomplete_downloads()
     freed = 0
     removed = 0
+    skipped_active = 0
+    now = time.time()
     cache_root = HF_HUB_CACHE.resolve()
     for item in hits:
         p = Path(item["path"]).resolve()
         if cache_root not in p.parents or not p.name.endswith(".incomplete"):
             continue
         try:
-            freed += p.stat().st_size
+            st = p.stat()
+            if min_age_sec > 0 and (now - st.st_mtime) < min_age_sec:
+                skipped_active += 1
+                continue
+            freed += st.st_size
             p.unlink(missing_ok=True)
             removed += 1
         except OSError:
             continue
-    return {"removed": removed, "bytes_freed": freed, "mb_freed": round(freed / (1024 * 1024), 2)}
+    return {
+        "removed": removed,
+        "bytes_freed": freed,
+        "mb_freed": round(freed / (1024 * 1024), 2),
+        "skipped_active": skipped_active,
+    }
 
 
 def add_custom_model(
@@ -1818,7 +1869,7 @@ def add_custom_model(
     name: str | None = None,
 ) -> dict[str, Any]:
     """Validate and permanently append/update a custom HF repo or LoRA in models.json."""
-    repo_id = repo_id.strip()
+    repo_id = (repo_id or "").strip()
     if not _is_valid_repo_id(repo_id):
         raise ValueError("repo_id must be in 'owner/repo' Hugging Face format.")
 

@@ -120,7 +120,11 @@ class TestV130Efficiency(unittest.TestCase):
             cache_dir = Path(td) / "hf_hub"
             blobs = cache_dir / "models--x--y" / "blobs"
             blobs.mkdir(parents=True)
-            (blobs / "abc.incomplete").write_bytes(b"partial")
+            inc = blobs / "abc.incomplete"
+            inc.write_bytes(b"partial")
+            import os, time
+            stale_ts = time.time() - 1200
+            os.utime(inc, (stale_ts, stale_ts))
             with patch.object(catalog, "HF_HUB_CACHE", cache_dir):
                 self.assertEqual(len(catalog.list_incomplete_downloads()), 1)
                 cleaned = catalog.clean_incomplete_downloads()
