@@ -17,7 +17,7 @@ if str(STUDIO_HOME) not in sys.path:
     sys.path.insert(0, str(STUDIO_HOME))
 
 from studio_core.catalog import discover_hf_models, scan_hf_cache
-from studio_core.config import STUDIO_PYTHON, get_memory_telemetry, load_config
+from studio_core.config import MODELS_DIR, OUTPUTS_DIR, STUDIO_PYTHON, get_memory_telemetry, load_config
 from studio_core.omlx import (
     enhance_prompt_local as _enhance_prompt_local,
     get_omlx_status,
@@ -32,6 +32,29 @@ from studio_core.runner import (
 )
 
 mcp = MCPServer("local-media-studio")
+
+
+def _resolve_media_path(path_or_url: str) -> str:
+    """Contain media paths to studio-owned dirs (outputs/ + models/).
+
+    Mirrors backend._resolve_studio_media_path so the MCP surface enforces the same
+    studio-owned-media invariant as the HTTP API before a path reaches the VLM or a
+    render subprocess. Raises ValueError (MCP tool error) instead of HTTPException.
+    """
+    val = (path_or_url or "").strip()
+    outputs_root = OUTPUTS_DIR.resolve()
+    if val.startswith("/outputs/"):
+        rel = val[len("/outputs/"):]
+        p = (OUTPUTS_DIR / rel).resolve()
+        if p != outputs_root and outputs_root not in p.parents:
+            raise ValueError(f"Path outside studio media dirs: {p}")
+        return str(p)
+    p = Path(val).expanduser().resolve()
+    # Only studio-owned media may be fed to a render or the local VLM.
+    allowed = (outputs_root, MODELS_DIR.resolve())
+    if not any(p == root or root in p.parents for root in allowed):
+        raise ValueError(f"Path outside studio media dirs: {p}")
+    return str(p)
 
 
 @mcp.tool()
@@ -58,7 +81,7 @@ def suggest_i2v_motion_local(
 ) -> dict[str, Any]:
     """Inspect a keyframe image using local oMLX Qwen 4 VLM and generate an I2V motion + audio prompt."""
     return _suggest_i2v_motion_local(
-        image_path=image_path,
+        image_path=_resolve_media_path(image_path),
         user_hint=user_hint,
         sync_audio=sync_audio,
     )
@@ -67,7 +90,7 @@ def suggest_i2v_motion_local(
 @mcp.tool()
 def inspect_output_local(media_path: str, original_prompt: str = "") -> dict[str, Any]:
     """Visually inspect a generated image or video frame using local oMLX Qwen 4 VLM."""
-    return _inspect_output_local(media_path=media_path, original_prompt=original_prompt)
+    return _inspect_output_local(media_path=_resolve_media_path(media_path), original_prompt=original_prompt)
 
 
 @mcp.tool()
@@ -188,7 +211,7 @@ def image_to_video(
         draft_preview=draft_preview,
         duration_sec=duration_sec,
         seed=seed,
-        image_path=image_path,
+        image_path=_resolve_media_path(image_path),
         strength=strength,
     )
     return JOB_MANAGER.wait_for_job(job_id)
