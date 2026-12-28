@@ -343,9 +343,9 @@ install_room360() {
     retry_cmd 3 uv pip install --python "$STUDIO_DIR/engines/room360/.venv/bin/python" pycolmap pillow
   fi
   if [ ! -x "$STUDIO_DIR/engines/room360/bin/brush" ] || [ "$SETUP_FORCE" = "1" ]; then
-    echo "[$STEP/$TOTAL] Fetching prebuilt Apple Silicon Metal Brush binary (ArthurBrussee/brush)..."
+    echo "[$STEP/$TOTAL] Fetching prebuilt Apple Silicon Metal Brush binary v0.3.0 (ArthurBrussee/brush)..."
     local brush_url
-    brush_url="$(curl -fsSL "https://api.github.com/repos/ArthurBrussee/brush/releases/latest" \
+    brush_url="$(curl -fsSL "https://api.github.com/repos/ArthurBrussee/brush/releases/tags/v0.3.0" \
       | grep -Eo 'https://[^"]*aarch64-apple-darwin[^"]*\.(tar\.xz|tar\.gz|zip)' | head -n 1 || true)"
     if [ -n "$brush_url" ]; then
       local tmp_dir
@@ -370,7 +370,10 @@ install_room360() {
   if [ -x "$STUDIO_DIR/engines/room360/bin/brush" ]; then
     write_stamp "room360" "$hash"
   else
-    echo "Note: Brush binary not auto-fetched; install from https://github.com/ArthurBrussee/brush/releases into engines/room360/bin/brush." >&2
+    echo "ERROR: room360 was requested but the Brush v0.3.0 binary could not be auto-fetched." >&2
+    echo "ERROR: Install it manually from https://github.com/ArthurBrussee/brush/releases/tag/v0.3.0" >&2
+    echo "ERROR: into $STUDIO_DIR/engines/room360/bin/brush, then re-run setup." >&2
+    exit 1
   fi
 }
 

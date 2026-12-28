@@ -1529,6 +1529,9 @@ def build_image_job_args(
     input_image: str = "",
     reference_images: list[str] | None = None,
     image_strength: float = 0.75,
+    i2i_mode: str = "auto",
+    quantize: int | None = None,
+    negative_prompt: str = "",
     parent_id: str | None = None,
     use_seedvr2_hq: bool = False,
     real_camera_finish: bool = False,
@@ -1556,12 +1559,43 @@ def build_image_job_args(
     if input_image or refs:
         steps = max(steps, 8)
 
+    _allowed_i2i_modes = {"auto", "edit-reference", "latent", "multi-reference"}
+    req_mode = (i2i_mode or "auto").strip().lower()
+    if req_mode not in _allowed_i2i_modes:
+        req_mode = "auto"
+
+    _model_low = f"{model} {model_arg}".lower()
+    use_mflux_flux1 = bool(entry and entry.get("family") == "flux")
+    is_edit_model = "edit" in model.lower() or "edit" in model_arg.lower()
+    is_flux2_family = bool(
+        not use_mflux_flux1
+        and (
+            (entry and entry.get("family") == "flux2")
+            or any(tok in _model_low for tok in ("flux2", "flux.2", "klein"))
+        )
+    )
+    _is_base_flux2 = bool(
+        is_flux2_family
+        and any(tok in _model_low for tok in ("-base-", "base-9b", "base_"))
+    )
+    _is_qwen_edit = bool(is_edit_model and "qwen" in _model_low)
+    if refs and _is_base_flux2:
+        steps = max(steps, 20)
+
+    effective_quantize: int | None
+    if quantize is not None:
+        q_int = int(quantize)
+        effective_quantize = q_int if q_int > 0 else None
+    elif entry and entry.get("quantize"):
+        effective_quantize = int(entry["quantize"])
+    else:
+        effective_quantize = None
+
     OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
     item_id = uuid.uuid4().hex[:10]
     mode_tag = "draft" if draft_preview else "hq"
     out_path = OUTPUTS_DIR / f"img_{mode_tag}_{item_id}_s{resolved_seed}.png"
 
-    use_mflux_flux1 = bool(entry and entry.get("family") == "flux")
     cmd = (
         [str(MFLUX_GENERATE_BIN)]
         if use_mflux_flux1
@@ -1586,8 +1620,8 @@ def build_image_job_args(
 
     if entry and entry.get("base_model"):
         cmd.extend(["--base-model", str(entry["base_model"])])
-    if entry and entry.get("quantize"):
-        cmd.extend(["--quantize", str(entry["quantize"])])
+    if effective_quantize is not None:
+        cmd.extend(["--quantize", str(effective_quantize)])
 
     # Per-request override: i2i posterior-sampled VAE encode crashes with tiled encoding.
     low_ram = cfg.get("mlx_low_ram", True) if mlx_low_ram is None else mlx_low_ram
@@ -1615,42 +1649,83 @@ def build_image_job_args(
     ):
         cmd.extend(["--family", entry["family"]])
 
-    is_edit_model = "edit" in model.lower() or "edit" in model_arg.lower()
-    is_flux2_family = bool(
-        not use_mflux_flux1
-        and (
-            (entry and entry.get("family") == "flux2")
-            or any(tok in model.lower() for tok in ("flux2", "flux.2", "klein"))
-        )
-    )
     strength_val: float | None = None
+    effective_i2i_mode: str | None = None
     if refs:
         if is_flux2_family:
-            i2i_mode = "multi-reference" if len(refs) >= 2 else "edit-reference"
-            cmd.extend(["--i2i-mode", i2i_mode, "--images", *refs])
+            if len(refs) >= 2:
+                effective_i2i_mode = "multi-reference"
+                cmd.extend(["--i2i-mode", "multi-reference", "--images", *refs])
+            elif req_mode == "latent":
+                effective_i2i_mode = "latent"
+                strength_val = round(max(0.05, min(1.0, float(image_strength))), 3)
+                cmd.extend(["--i2i-mode", "latent", "--image", refs[0], "--image-strength", str(strength_val)])
+            elif req_mode == "edit-reference":
+                effective_i2i_mode = "edit-reference"
+                cmd.extend(["--i2i-mode", "edit-reference", "--image", refs[0]])
+            else:
+                # Current mlxgen generate --model <model> --image <path> flow
+                effective_i2i_mode = "auto"
+                cmd.extend(["--image", refs[0]])
+        elif is_edit_model:
+            if len(refs) >= 2:
+                effective_i2i_mode = "multi-reference"
+                cmd.extend(["--i2i-mode", "multi-reference", "--images", *refs])
+            else:
+                effective_i2i_mode = "edit-reference"
+                cmd.extend(["--image", refs[0]])
+            # Requested strength stays in meta; instruction-edit routes do not accept --image-strength.
+            strength_val = round(max(0.05, min(1.0, float(image_strength))), 3)
         else:
+            effective_i2i_mode = "latent"
             img_flag = "--image-path" if use_mflux_flux1 else "--image"
             cmd.extend([img_flag, refs[0]])
-            strength_val = 0.65
-            cmd.extend(["--image-strength", str(strength_val)])
-    elif input_image:
-        img_flag = "--image-path" if use_mflux_flux1 else "--image"
-        cmd.extend([img_flag, str(Path(input_image).expanduser().resolve())])
-        if not is_edit_model:
             strength_val = round(max(0.05, min(1.0, float(image_strength))), 3)
             cmd.extend(["--image-strength", str(strength_val)])
+    elif input_image:
+        resolved_input = str(Path(input_image).expanduser().resolve())
+        if is_flux2_family and req_mode == "edit-reference":
+            effective_i2i_mode = "edit-reference"
+            cmd.extend(["--i2i-mode", "edit-reference", "--image", resolved_input])
+        elif is_flux2_family and req_mode == "latent":
+            effective_i2i_mode = "latent"
+            strength_val = round(max(0.05, min(1.0, float(image_strength))), 3)
+            cmd.extend(["--i2i-mode", "latent", "--image", resolved_input, "--image-strength", str(strength_val)])
+        else:
+            img_flag = "--image-path" if use_mflux_flux1 else "--image"
+            cmd.extend([img_flag, resolved_input])
+            if not is_edit_model:
+                effective_i2i_mode = "latent"
+                strength_val = round(max(0.05, min(1.0, float(image_strength))), 3)
+                cmd.extend(["--image-strength", str(strength_val)])
+            else:
+                effective_i2i_mode = "edit-reference"
 
     if lora.strip():
         lora_arg, _ = _resolve_lora_arg(lora.strip())
         cmd.extend(["--lora-paths", lora_arg, "--lora-scales", str(round(float(lora_scale), 3))])
 
-    # 0 = tool default (3.5 flux / 1.0 z-image); 2.0-2.5 kills waxy skin on FLUX.
-    # Catalog entries may pin a better family-specific default (e.g. flux.1-dev -> 2.2).
+    # 0 = tool default; 2.0-2.5 kills waxy skin on FLUX.
+    # Distilled FLUX.2 must never receive --guidance > 1.0 (mlxgen rejects it).
     effective_guidance = float(guidance or 0.0)
     if effective_guidance <= 0 and entry and entry.get("default_guidance"):
         effective_guidance = float(entry["default_guidance"])
+    if refs and _is_base_flux2 and effective_guidance <= 0:
+        effective_guidance = 3.5
+    if _is_qwen_edit and effective_guidance <= 0:
+        effective_guidance = 4.0
+    if is_flux2_family and not _is_base_flux2 and effective_guidance > 1.0:
+        effective_guidance = 1.0
     if effective_guidance > 0:
         cmd.extend(["--guidance", str(round(effective_guidance, 2))])
+
+    clean_neg = (negative_prompt or "").strip()
+    if clean_neg and (
+        (_is_base_flux2 and effective_guidance > 1.0)
+        or is_edit_model
+        or not is_flux2_family
+    ):
+        cmd.extend(["--negative-prompt", clean_neg])
 
     meta = {
         "id": item_id,
@@ -1667,8 +1742,11 @@ def build_image_job_args(
         "seed": resolved_seed,
         "input_image": input_image or (refs[0] if refs else None),
         "reference_images": refs or None,
+        "i2i_mode": effective_i2i_mode,
         "image_strength": strength_val,
         "guidance": effective_guidance if effective_guidance > 0 else None,
+        "quantize": effective_quantize,
+        "negative_prompt": clean_neg or None,
         "mlx_low_ram": mlx_low_ram,
         "output_path": str(out_path),
         "output_url": f"/outputs/{out_path.name}",
@@ -1942,6 +2020,16 @@ def start_image_job(**kwargs: Any) -> str:
                 except Exception as exc:
                     JOB_MANAGER._emit(job_id, "log", {"line": f"[PHOTO-FINISH] Skipped: {exc}"})
 
+            # Record the actual PNG size: requested dims have lied before
+            # (640x352 requested, 480x480 delivered).
+            try:
+                from PIL import Image as _PILImage
+
+                with _PILImage.open(Path(meta["output_path"])) as _im:
+                    meta["actual_width"], meta["actual_height"] = _im.size
+                    meta["width"], meta["height"] = _im.size
+            except Exception:
+                pass
             elapsed_sec = round(max(0.0, time.monotonic() - render_started), 2)
             meta["render_time_sec"] = elapsed_sec
             meta["render_time_min"] = round(elapsed_sec / 60.0, 2)
@@ -3045,18 +3133,36 @@ def start_world_3d_job(input_image: str, device: str = "mps") -> str:
 
 
 def import_splat_file(src_path: Path, display_name: str = "") -> dict[str, Any]:
-    """Import an external .ply or .spz Gaussian Splat into OUTPUTS_DIR and history."""
-    from .splat_post import validate_splat_file
+    """Import an external .ply (binary LE/BE or ASCII) or .spz Gaussian Splat into OUTPUTS_DIR."""
+    from .splat_post import read_ply_gaussians, render_splat_preview_png, validate_splat_file, write_ply_gaussians
 
     info = validate_splat_file(src_path)
     ext = ".spz" if info["format"] == "spz" else ".ply"
     OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
     item_id = uuid.uuid4().hex[:10]
     out_file = OUTPUTS_DIR / f"world_{item_id}{ext}"
-    shutil.copy2(src_path, out_file)
+
+    ply_data: dict[str, Any] | None = None
+    if info["format"] == "ply" and info.get("ply_encoding") != "binary_little_endian":
+        # Normalize ASCII / big-endian PLY to binary_little_endian for WebGL2 SplatViewer
+        ply_data = read_ply_gaussians(src_path)
+        write_ply_gaussians(out_file, ply_data)
+    else:
+        shutil.copy2(src_path, out_file)
+
+    preview_path = OUTPUTS_DIR / f"world_{item_id}_preview.png"
+    source_image: str | None = None
+    source_url: str | None = None
+    try:
+        render_splat_preview_png(ply_data if ply_data is not None else out_file, preview_path)
+        if preview_path.is_file():
+            source_image = str(preview_path)
+            source_url = f"/outputs/{preview_path.name}"
+    except Exception:
+        pass
 
     label = sanitize_filename(display_name or src_path.stem) or "Imported 3D Splat"
-    meta = {
+    meta: dict[str, Any] = {
         "id": item_id,
         "media_type": "world_3d",
         "mode": "3dgs_import",
@@ -3069,15 +3175,20 @@ def import_splat_file(src_path: Path, display_name: str = "") -> dict[str, Any]:
         "gaussian_count": int(info["gaussian_count"]),
         "sh_degree": int(info.get("sh_degree", 0)),
         "room_mode": "walk" if int(info["gaussian_count"]) >= 250000 else "orbit",
+        "source_image": source_image,
+        "source_url": source_url,
         "output_path": str(out_file),
         "output_url": f"/outputs/{out_file.name}",
-        "ply_url": f"/outputs/{out_file.name}",
         "file_size_bytes": out_file.stat().st_size,
         "render_time_sec": 0.0,
         "render_time_min": 0.0,
         "machine": get_machine_info(),
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
+    if ext == ".ply":
+        meta["ply_url"] = f"/outputs/{out_file.name}"
+    else:
+        meta["spz_url"] = f"/outputs/{out_file.name}"
     save_history_item(meta)
     return meta
 
@@ -3097,16 +3208,35 @@ def convert_splat_to_spz(ply_path: Path) -> dict[str, Any]:
 
 
 def clean_splat_file(ply_path: Path, *, level_floor: bool = True, prune_floaters: bool = True) -> dict[str, Any]:
-    """Level floor plane and prune floating artifacts on a studio .ply splat."""
-    from .splat_post import condition_room_splat
+    """Level floor plane and prune floating artifacts on a studio .ply or .spz splat."""
+    from .splat_post import condition_room_splat, decode_spz, encode_spz
 
     src = Path(ply_path).resolve()
-    if not src.is_file() or src.suffix.lower() != ".ply":
-        raise ValueError("Floor leveling & floater cleanup requires a .ply file.")
+    ext = src.suffix.lower()
+    if not src.is_file() or ext not in {".ply", ".spz"}:
+        raise ValueError("Floor leveling & floater cleanup requires a .ply or .spz file.")
+
+    outputs_root = OUTPUTS_DIR.resolve()
+    if ext == ".spz":
+        ply_work = src.with_suffix(".ply")
+        decode_spz(src, ply_work)
+        meta = condition_room_splat(ply_work, ply_work, level_floor=level_floor, prune_floaters=prune_floaters)
+        spz_stats = encode_spz(ply_work, src)
+        meta["compression_ratio"] = spz_stats.get("compression_ratio")
+        meta["output_url"] = f"/outputs/{src.relative_to(outputs_root).as_posix()}"
+        meta["ply_url"] = f"/outputs/{ply_work.relative_to(outputs_root).as_posix()}"
+        meta["meta_url"] = f"/outputs/{ply_work.with_suffix('.meta.json').relative_to(outputs_root).as_posix()}"
+        return meta
+
     meta = condition_room_splat(src, src, level_floor=level_floor, prune_floaters=prune_floaters)
-    rel = src.relative_to(OUTPUTS_DIR.resolve()).as_posix()
+    companion_spz = src.with_suffix(".spz")
+    if companion_spz.is_file():
+        spz_stats = encode_spz(src, companion_spz)
+        meta["compression_ratio"] = spz_stats.get("compression_ratio")
+        meta["spz_url"] = f"/outputs/{companion_spz.relative_to(outputs_root).as_posix()}"
+    rel = src.relative_to(outputs_root).as_posix()
     meta["output_url"] = f"/outputs/{rel}"
-    meta["meta_url"] = f"/outputs/{src.with_suffix('.meta.json').relative_to(OUTPUTS_DIR.resolve()).as_posix()}"
+    meta["meta_url"] = f"/outputs/{src.with_suffix('.meta.json').relative_to(outputs_root).as_posix()}"
     return meta
 
 
@@ -3149,25 +3279,25 @@ def start_room360_job(
         render_started = time.monotonic()
         try:
             images_dir = work_dir / "images"
-            JOB_MANAGER._emit(job_id, "Preparing room views…", 5.0)
+            JOB_MANAGER._emit(job_id, "progress", {"progress": 5, "phase": "Preparing room views…", "rate": "--"})
             if video_path:
                 views = extract_sharp_keyframes(
                     Path(video_path),
                     images_dir,
                     target_frames=target_frames,
                     ffmpeg_bin=find_ffmpeg_bin(),
-                    log_cb=lambda msg: JOB_MANAGER._emit(job_id, msg, 12.0),
+                    log_cb=lambda msg: JOB_MANAGER._emit(job_id, "log", {"line": msg}),
                 )
             else:
                 views = prepare_photo_set([Path(p) for p in (photo_paths or [])], images_dir)
-                JOB_MANAGER._emit(job_id, f"Prepared {len(views)} room photos.", 12.0)
+                JOB_MANAGER._emit(job_id, "progress", {"progress": 12, "phase": f"Prepared {len(views)} room photos.", "rate": "--"})
 
             # Save representative cover thumbnail from first sharp view
             cover_path = OUTPUTS_DIR / f"room360_{item_id}_cover.jpg"
             shutil.copy2(views[0], cover_path)
 
             # Stage 1: SfM camera pose & sparse point cloud
-            JOB_MANAGER._emit(job_id, "Solving 360° camera poses (SfM)…", 16.0)
+            JOB_MANAGER._emit(job_id, "progress", {"progress": 16, "phase": "Solving 360° camera poses (SfM)…", "rate": "--"})
             if rt["sfm_python"]:
                 sfm_cmd = [str(rt["sfm_python"]), "-c", build_sfm_script(), str(work_dir)]
             else:
@@ -3190,13 +3320,19 @@ def start_room360_job(
             )
 
             # Stage 2: Native Apple Metal 3DGS training via Brush
-            JOB_MANAGER._emit(job_id, f"Training 360° Gaussian Splat on Apple Metal ({qual_steps} steps)…", 42.0)
+            JOB_MANAGER._emit(
+                job_id,
+                "progress",
+                {"progress": 42, "phase": f"Training 360° Gaussian Splat on Apple Metal ({qual_steps} steps)…", "rate": "--"},
+            )
             brush_out_dir = work_dir / "brush_out"
             brush_out_dir.mkdir(parents=True, exist_ok=True)
             brush_cmd = [
                 str(rt["brush_path"]),
                 str(work_dir),
                 "--total-steps",
+                str(qual_steps),
+                "--export-every",
                 str(qual_steps),
                 "--sh-degree",
                 "3",
@@ -3222,7 +3358,11 @@ def start_room360_job(
                 raise RuntimeError("Brush finished without producing a .ply output.")
 
             # Stage 3: Auto floor leveling, floater pruning & .spz compression
-            JOB_MANAGER._emit(job_id, "Leveling floor, pruning floaters & compressing .SPZ…", 91.0)
+            JOB_MANAGER._emit(
+                job_id,
+                "progress",
+                {"progress": 91, "phase": "Leveling floor, pruning floaters & compressing .SPZ…", "rate": "--"},
+            )
             cond = condition_room_splat(trained_ply, out_ply, level_floor=True, prune_floaters=True, room_mode="walk")
             spz_stats = encode_spz(out_ply, out_spz)
 
@@ -3240,6 +3380,7 @@ def start_room360_job(
                 "gaussian_count": int(cond.get("point_count") or _parse_ply_vertex_count(out_ply)),
                 "sh_degree": int(cond.get("sh_degree", 3)),
                 "room_mode": "walk",
+                "source_image": str(cover_path),
                 "source_url": f"/outputs/{cover_path.name}",
                 "output_path": str(out_spz),
                 "output_url": f"/outputs/{out_spz.name}",
@@ -3253,13 +3394,250 @@ def start_room360_job(
                 "created_at": datetime.now(timezone.utc).isoformat(),
             }
             save_history_item(meta)
-            JOB_MANAGER._finish(job_id, "done", "360° Room ready!", result=meta)
-        except Exception as exc:
-            JOB_MANAGER._finish(job_id, "error", str(exc))
+            JOB_MANAGER._emit(job_id, "progress", {"progress": 100, "phase": "Complete", "rate": "", "eta_sec": 0})
+            JOB_MANAGER._emit(job_id, "done", {"result": meta})
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
 
     return JOB_MANAGER.start_job("world_3d", f"360° Room ({label_name})", _run)
+
+
+def start_panorama_room_job(
+    *,
+    image_path: str,
+    room_name: str = "",
+    face_size: int = 512,
+    quality: str = "balanced",
+) -> str:
+    """Synthesize an enclosed 360° room from a single equirectangular panorama."""
+    from .room360 import build_panorama_room
+
+    label_name = (room_name or "").strip() or f"Panorama Room ({Path(image_path).stem})"
+
+    def _run(job_id: str) -> None:
+        render_started = time.monotonic()
+        meta = build_panorama_room(
+            image_path,
+            room_name=label_name,
+            face_size=face_size,
+            quality=quality,
+            studio_home=STUDIO_HOME,
+            outputs_dir=OUTPUTS_DIR,
+            run_subprocess_cb=lambda cmd, prange: JOB_MANAGER._run_subprocess(
+                job_id,
+                cmd,
+                allow_network=False,
+                emit_done=False,
+                progress_range=prange,
+            ),
+            progress_cb=lambda msg, pct: JOB_MANAGER._emit(
+                job_id, "progress", {"progress": int(pct), "phase": msg, "rate": "--"}
+            ),
+        )
+        elapsed_sec = round(max(0.0, time.monotonic() - render_started), 2)
+        meta["render_time_sec"] = elapsed_sec
+        meta["render_time_min"] = round(elapsed_sec / 60.0, 2)
+        save_history_item(meta)
+        JOB_MANAGER._emit(job_id, "progress", {"progress": 100, "phase": "Complete", "rate": "", "eta_sec": 0})
+        JOB_MANAGER._emit(job_id, "done", {"result": meta})
+
+    return JOB_MANAGER.start_job("world_3d", f"Panorama Room ({label_name})", _run)
+
+
+def start_video_extend_job(
+    *,
+    video_path: str,
+    prompt: str = "Continue the scene smoothly with natural motion",
+    model: str = "MLXBits/ltx-2.3-10eros-v1.3-dmd-mlx-q4",
+    sync_audio: bool = True,
+    draft_preview: bool = True,
+    extend_sec: float = 2.0,
+    seed: int = -1,
+) -> str:
+    """Extend an uploaded video clip by extracting its final frame, running I2V, and stitching via ffmpeg."""
+    enforce_commercial_only(model)
+    src = Path(video_path).expanduser().resolve()
+    if not src.is_file():
+        raise ValueError(f"Source video not found: {src}")
+
+    entry = _ensure_model_available(model)
+    engine = (entry.get("engine") if entry else None) or ("ltx-2-mlx" if "ltx" in model.lower() else "mlx-gen")
+    if engine == "ltx-2-mlx" and not (LTX_BIN.is_file() and os.access(LTX_BIN, os.X_OK)):
+        raise RuntimeError("ltx-2-mlx runtime is not installed yet. Click Install Engine in Easy Mode or System.")
+    if engine == "mlx-gen" and not (MLXGEN_BIN.is_file() and os.access(MLXGEN_BIN, os.X_OK)):
+        raise RuntimeError("mlx-gen runtime is not installed yet. Click Install Engine in Easy Mode or System.")
+
+    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    item_id = uuid.uuid4().hex[:10]
+    tmp_dir = OUTPUTS_DIR / f".tmp_extend_{item_id}"
+    last_frame_path = tmp_dir / "last_frame.png"
+    norm_src_path = tmp_dir / "src_norm.mp4"
+    norm_ext_path = tmp_dir / "ext_norm.mp4"
+    list_file = tmp_dir / "concat.txt"
+    mode_tag = "draft" if draft_preview else "hq"
+    resolved_seed = _resolve_seed(seed)
+    final_path = OUTPUTS_DIR / f"vid_ext_{mode_tag}_{item_id}_s{resolved_seed}.mp4"
+    ext_frames = _snap_ltx_frames(max(25, round(max(1.0, min(8.0, float(extend_sec))) * 24) + 1))
+
+    est_ram = int((entry or {}).get("est_ram_gb") or 16)
+    required_gb = float(est_ram + (8 if not draft_preview else 6))
+
+    def _run(job_id: str) -> None:
+        render_started = time.monotonic()
+        offload_res: dict[str, Any] = {"offloaded": False}
+        ext_raw_path: Path | None = None
+        try:
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            ffmpeg_bin = _find_ffmpeg_bin()
+            JOB_MANAGER._emit(job_id, "progress", {"progress": 4, "phase": "Extracting final frame from video…", "rate": "--"})
+
+            # Extract crisp final frame for seamless continuation
+            r_last = subprocess.run(
+                [ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y", "-sseof", "-0.15", "-i", str(src), "-update", "1", "-q:v", "2", str(last_frame_path)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if r_last.returncode != 0 or not last_frame_path.is_file():
+                subprocess.run(
+                    [ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y", "-i", str(src), "-frames:v", "1", str(last_frame_path)],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=True,
+                )
+
+            cmd, ext_meta = build_video_job_args(
+                prompt=(prompt or "Continue the scene smoothly with natural motion").strip(),
+                model=model,
+                sync_audio=sync_audio,
+                draft_preview=draft_preview,
+                frames=ext_frames,
+                seed=resolved_seed,
+                image_path=str(last_frame_path),
+                strength=0.9,
+            )
+            ext_raw_path = Path(ext_meta["output_path"])
+            target_w = int(ext_meta["width"])
+            target_h = int(ext_meta["height"])
+            target_fps = int(ext_meta["fps"] or 24)
+            actual_audio = bool(ext_meta.get("sync_audio"))
+
+            if load_config().get("auto_offload_omlx", True):
+                offload_res = offload_omlx_if_needed(required_gb=required_gb, force=(not draft_preview))
+                JOB_MANAGER._emit(job_id, "log", {"line": f"[AUTO-RAM] {offload_res['reason']} (free: {offload_res.get('available_gb', '--')} GB)"})
+
+            JOB_MANAGER._run_subprocess(
+                job_id,
+                cmd,
+                allow_network=False,
+                emit_done=False,
+                progress_range=(10, 88),
+            )
+            if not ext_raw_path.is_file():
+                raise RuntimeError(f"Expected continuation clip not created: {ext_raw_path}")
+
+            JOB_MANAGER._emit(job_id, "progress", {"progress": 90, "phase": "Stitching original + extended clip…", "rate": "--"})
+
+            # Check whether source and continuation have audio streams
+            def _has_audio(p: Path) -> bool:
+                pr = subprocess.run([ffmpeg_bin, "-hide_banner", "-i", str(p)], capture_output=True, text=True, timeout=15)
+                return "Audio:" in (pr.stderr or "")
+
+            src_audio = _has_audio(src)
+            ext_audio = _has_audio(ext_raw_path)
+            want_audio = src_audio or ext_audio
+
+            def _normalize_clip(in_p: Path, out_p: Path, has_a: bool) -> None:
+                vf = f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2,fps={target_fps},setsar=1"
+                if want_audio and has_a:
+                    _encode_mp4_with_videotoolbox_fallback(
+                        ffmpeg_bin,
+                        ["-i", str(in_p)],
+                        out_p,
+                        vf=vf,
+                        audio_args=["-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k"],
+                        timeout=120,
+                    )
+                elif want_audio and not has_a:
+                    _encode_mp4_with_videotoolbox_fallback(
+                        ffmpeg_bin,
+                        ["-i", str(in_p), "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"],
+                        out_p,
+                        vf=vf,
+                        audio_args=["-c:a", "aac", "-ar", "48000", "-ac", "2", "-shortest"],
+                        extra_args=["-map", "0:v:0", "-map", "1:a:0"],
+                        timeout=120,
+                    )
+                else:
+                    _encode_mp4_with_videotoolbox_fallback(
+                        ffmpeg_bin,
+                        ["-i", str(in_p)],
+                        out_p,
+                        vf=vf,
+                        audio_args=["-an"],
+                        timeout=120,
+                    )
+
+            _normalize_clip(src, norm_src_path, src_audio)
+            _normalize_clip(ext_raw_path, norm_ext_path, ext_audio)
+
+            def _esc(p: Path) -> str:
+                return str(p.resolve()).replace("'", "'\\''")
+
+            list_file.write_text(f"file '{_esc(norm_src_path)}'\nfile '{_esc(norm_ext_path)}'\n", encoding="utf-8")
+            rc_cat = subprocess.run(
+                [ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(list_file), "-c", "copy", "-movflags", "+faststart", str(final_path)],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            if rc_cat.returncode != 0 or not final_path.is_file():
+                _encode_mp4_with_videotoolbox_fallback(
+                    ffmpeg_bin,
+                    ["-f", "concat", "-safe", "0", "-i", str(list_file)],
+                    final_path,
+                    audio_args=["-c:a", "aac"] if want_audio else ["-an"],
+                    extra_args=["-movflags", "+faststart"],
+                    timeout=180,
+                )
+
+            elapsed_sec = round(max(0.0, time.monotonic() - render_started), 2)
+            meta = {
+                "id": item_id,
+                "media_type": "video",
+                "mode": "video_extend",
+                "engine": ext_meta.get("engine", engine),
+                "prompt": (prompt or "Extended video").strip(),
+                "model": model,
+                "sync_audio": want_audio or actual_audio,
+                "draft_preview": bool(draft_preview),
+                "width": target_w,
+                "height": target_h,
+                "frames": ext_frames,
+                "fps": target_fps,
+                "seed": resolved_seed,
+                "source_video": str(src),
+                "output_path": str(final_path),
+                "output_url": f"/outputs/{final_path.name}",
+                "render_time_sec": elapsed_sec,
+                "render_time_min": round(elapsed_sec / 60.0, 2),
+                "machine": get_machine_info(),
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+            save_history_item(meta)
+            JOB_MANAGER._emit(job_id, "progress", {"progress": 100, "phase": "Complete · Video extended", "rate": "", "eta_sec": 0})
+            JOB_MANAGER._emit(job_id, "done", {"result": meta})
+        finally:
+            if ext_raw_path is not None:
+                ext_raw_path.unlink(missing_ok=True)
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            if offload_res.get("offloaded") or offload_res.get("needs_restore"):
+                JOB_MANAGER._emit(job_id, "log", {"line": "[AUTO-RAM] Restoring local oMLX LLM in background…"})
+                schedule_omlx_restore(offload_res.get("method"))
+
+    label = f"Extend Video ({src.name})"
+    return JOB_MANAGER.start_job("video", label, _run)
 
 
 def export_world_flythrough_mp4(

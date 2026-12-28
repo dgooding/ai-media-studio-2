@@ -6,15 +6,29 @@ STUDIO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 VERSION="${APP_VERSION:-1.5.1}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 NOTARY_PROFILE="${NOTARY_PROFILE:-}"
+RELEASE_MODE="${RELEASE:-0}"
 APP_PATH="${APP_PATH:-/Applications/AI Media Studio.app}"
 DIST_DIR="${DIST_DIR:-$STUDIO_DIR/dist}"
 DMG_PATH="${DMG_PATH:-$DIST_DIR/AI-Media-Studio-${VERSION}-arm64.dmg}"
 STAGE_DIR="$(mktemp -d)"
 trap 'rm -rf "$STAGE_DIR"' EXIT
 
+# 0. Release gating: never silently ship an unnotarized release DMG
+if [ "$RELEASE_MODE" = "1" ] && [ -z "$NOTARY_PROFILE" ]; then
+  echo "ERROR: RELEASE=1 but NOTARY_PROFILE is unset." >&2
+  echo "ERROR: Release DMGs must be notarized. Create a profile with:" >&2
+  echo "ERROR:   xcrun notarytool store-credentials <PROFILE> --apple-id ... --team-id ..." >&2
+  echo "ERROR: then re-run with NOTARY_PROFILE=<PROFILE>." >&2
+  exit 1
+fi
+if [ "$RELEASE_MODE" != "1" ] && [ -z "$NOTARY_PROFILE" ]; then
+  echo "WARNING: NOTARY_PROFILE is unset; this DMG will be UNNOTARIZED and trigger" >&2
+  echo "WARNING: Gatekeeper prompts on other Macs. Do not distribute as a release." >&2
+fi
+
 # 1. Build fresh portable .app
 chmod +x "$SCRIPT_DIR/build_app.sh"
-APP_VERSION="$VERSION" APP_PATH="$APP_PATH" SIGN_IDENTITY="$SIGN_IDENTITY" "$SCRIPT_DIR/build_app.sh"
+APP_VERSION="$VERSION" APP_PATH="$APP_PATH" SIGN_IDENTITY="$SIGN_IDENTITY" RELEASE="$RELEASE_MODE" "$SCRIPT_DIR/build_app.sh"
 
 # 2. Stage DMG contents (strip dev checkout key and verify zero personal paths)
 mkdir -p "$DIST_DIR"
@@ -40,9 +54,11 @@ if [ -n "$NOTARY_PROFILE" ]; then
   rm -f "$APP_ZIP"
 fi
 
-if grep -R -q "/Users/aiserver" "$STAGED_APP"; then
+# Catch any personal macOS home path leak (e.g. /Users/aiserver, /Users/jdoe)
+LEAK_RE="/Users/[A-Za-z0-9._-]+"
+if grep -R -q -E "$LEAK_RE" "$STAGED_APP"; then
   echo "ERROR: Personal developer path leaked into staged DMG app:"
-  grep -R -n "/Users/aiserver" "$STAGED_APP" | head -n 10
+  grep -R -n -E "$LEAK_RE" "$STAGED_APP" | head -n 10 || true
   exit 1
 fi
 ln -s /Applications "$STAGE_DIR/Applications"

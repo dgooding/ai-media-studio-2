@@ -16,6 +16,9 @@ AI Media Studio integrates open-source Python packages, JavaScript standards, an
 - **mlx-gen** (`lpalbou/mlx-gen`) — Check upstream repository license
 - **ltx-2-mlx** (`dgrauet/ltx-2-mlx`) — Check upstream repository license
 - **ml-sharp** (`apple/ml-sharp`) — Apple Sample Code / Research License (check upstream `LICENSE` before commercial redistribution of weights or outputs)
+- **Brush** (`ArthurBrussee/brush`) — Apache License 2.0. Prebuilt Apple Silicon (Metal) binary pinned to release v0.3.0 in `setup.sh`; downloaded on demand, not bundled.
+- **pycolmap** (`colmap/pycolmap`) — Installed on demand by `setup.sh` (room360 SfM runtime). License per the upstream repository; not verified locally at build time.
+- **SPZ codec** — Niantic SPZ Gaussian-splat format. Pure-Python encoder/decoder implemented in `studio_core/splat_post.py` (no external SPZ dependency); format specification per Niantic's upstream SPZ repository.
 
 ## Model Weights
 No AI model weights are bundled in the AI Media Studio application or DMG. Individual model weights downloaded from Hugging Face Hub carry their own upstream licenses (e.g., Apache-2.0, LTX Community, FLUX Non-Commercial, Apple Research). Enable **Commercial-Only Mode** in System Controls to restrict generation to models marked `commercial_ok`.

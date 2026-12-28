@@ -20,3 +20,11 @@ __pycache__/
 .env.*
 
 studio_index.db*
+
+# Local runtime state (never commit)
+custom_presets.json
+.custom_presets.json.lock
+.setup-state/
+tmp_room360/
+.cache/
+.setup.lock/

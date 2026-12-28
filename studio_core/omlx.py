@@ -981,50 +981,126 @@ def plan_scene_beats_local(
         return {"beats": fallback_beats, "fallback": True, "model_id": None}
 
 
+IDENTITY_LOCK_CLAUSE = (
+    "Same exact character as reference image, identical face/head shape, skin color, "
+    "outfit, jewelry, colors and lighting; change ONLY camera angle. "
+)
+IDENTITY_LOCK_TAIL = (
+    " Keep full head, neck, torso and outfit clearly visible, sharp, no melting, "
+    "no double exposure, no extra limbs/hair."
+)
+
+SCENE_ANGLE_DELTAS: dict[str, str] = {
+    "FRONT": "Original front reference frame.",
+    "3/4 TURN": "Rotate camera 45 degrees right to a front-right three-quarter view, eye-level medium shot.",
+    "PROFILE": "Rotate camera 90 degrees right to a side profile view, eye-level medium shot.",
+    "OVER-SHLDR": "Rotate camera 135 degrees behind the right shoulder to a three-quarter rear view, elevated medium shot.",
+}
+
+SCENE_ANGLE_LORA_CUES: dict[str, str] = {
+    "FRONT": "<sks> front view eye-level shot medium shot",
+    "3/4 TURN": "<sks> front-left quarter view eye-level shot close-up",
+    "PROFILE": "<sks> right side view eye-level shot medium shot",
+    "OVER-SHLDR": "<sks> back-right quarter view elevated shot medium shot",
+}
+
+_LEGACY_LOCK_CLAUSE_RE = re.compile(
+    r"Same exact character[^.]*change ONLY camera angle\.?\s*",
+    flags=re.IGNORECASE,
+)
+_LEGACY_LOCK_TAIL_RE = re.compile(
+    r"\s*Keep full head[^.]*no extra limbs/hair\.?",
+    flags=re.IGNORECASE,
+)
+_LEGACY_NO_MELT_RE = re.compile(
+    r"\s*\bno melting[^.]*\.?",
+    flags=re.IGNORECASE,
+)
+
+
+def strip_scene_boilerplate(prompt: str, subject_summary: str = "") -> str:
+    """Remove legacy identity-lock boilerplate, negative tails, and full subject summaries."""
+    text = (prompt or "").strip()
+    if not text:
+        return ""
+    text = text.replace(IDENTITY_LOCK_CLAUSE.strip(), " ")
+    text = text.replace(IDENTITY_LOCK_TAIL.strip(), " ")
+    text = _LEGACY_LOCK_CLAUSE_RE.sub(" ", text)
+    text = _LEGACY_LOCK_TAIL_RE.sub(" ", text)
+    text = _LEGACY_NO_MELT_RE.sub(" ", text)
+
+    summary = (subject_summary or "").strip()
+    if summary:
+        bare_summary = summary.rstrip(".").strip()
+        for candidate in (summary, f"{bare_summary}.", bare_summary):
+            if candidate and len(candidate) >= 4:
+                text = re.sub(re.escape(candidate), " ", text, flags=re.IGNORECASE)
+
+    text = re.sub(r"\.{2,}", ".", text)
+    text = re.sub(r"\s{2,}", " ", text)
+    text = re.sub(r"^[\s.,;:·\-]+", "", text)
+    text = re.sub(r"[\s,;:\-]+\.?$", "", text)
+    return text.strip()
+
+
+def camera_angle_delta_prompt(prompt: str, shot: str = "", *, subject_summary: str = "") -> str:
+    """Return only the camera-angle delta for a per-shot reference edit prompt."""
+    raw = (prompt or "").strip()
+    if raw.startswith("<sks>"):
+        return re.sub(r"\s{2,}", " ", raw).strip()
+    cleaned = strip_scene_boilerplate(raw, subject_summary)
+    if cleaned:
+        return cleaned
+    shot_key = (shot or "").upper().strip()
+    return SCENE_ANGLE_DELTAS.get(
+        shot_key,
+        "Change camera angle cleanly while preserving the reference image.",
+    )
+
+
+def identity_locked_prompt(subject_summary: str, prompt: str) -> str:
+    """Legacy wrapper — returns camera-angle delta without injecting boilerplate."""
+    return camera_angle_delta_prompt(prompt, subject_summary=subject_summary)
+
+
 def plan_angles_from_photo_local(image_path: str | Path, extra_hint: str = "") -> dict[str, Any]:
-    """Generate 4 consistent camera-angle shot prompts directly from 1 character photo offline."""
+    """Generate 4 consistent camera-angle shot deltas directly from 1 character photo offline."""
     hint = (extra_hint or "").strip()
-    hint_tail = f" {hint}" if hint else ""
     fallback_beats: list[dict[str, Any]] = [
         {
             "shot": "FRONT",
             "binding": "replace",
             "strength": 0.95,
             "uses_original": True,
-            "prompt": f"Exact original subject photo used as front anchor frame.{hint_tail}".strip(),
+            "prompt": SCENE_ANGLE_DELTAS["FRONT"],
+            "angle_cue": SCENE_ANGLE_LORA_CUES["FRONT"],
             "relay": "Hold front pose then begin smooth camera orbit to three-quarter angle",
         },
         {
             "shot": "3/4 TURN",
             "binding": "guide",
-            "strength": 0.75,
+            "strength": 0.65,
             "uses_original": False,
-            "prompt": (
-                "Same exact character from the reference image rotated to a three-quarter 45-degree angle, "
-                f"identical face, hair, outfit, accessories, and lighting, crisp photographic framing.{hint_tail}"
-            ),
+            "prompt": SCENE_ANGLE_DELTAS["3/4 TURN"],
+            "angle_cue": SCENE_ANGLE_LORA_CUES["3/4 TURN"],
             "relay": "Smooth continuous orbit rotating from three-quarter angle to side profile",
         },
         {
             "shot": "PROFILE",
             "binding": "guide",
-            "strength": 0.75,
+            "strength": 0.65,
             "uses_original": False,
-            "prompt": (
-                "Same exact character from the reference image in a clean 90-degree side profile view, "
-                f"matching jawline, hair, wardrobe details, and lighting palette.{hint_tail}"
-            ),
+            "prompt": SCENE_ANGLE_DELTAS["PROFILE"],
+            "angle_cue": SCENE_ANGLE_LORA_CUES["PROFILE"],
             "relay": "Continue camera sweep behind the shoulder revealing three-quarter rear view",
         },
         {
             "shot": "OVER-SHLDR",
             "binding": "guide",
-            "strength": 0.90,
+            "strength": 0.65,
             "uses_original": False,
-            "prompt": (
-                "Same exact character from the reference image seen from an over-the-shoulder three-quarter rear angle, "
-                f"matching hair, outfit back details, and ambient rim lighting.{hint_tail}"
-            ),
+            "prompt": SCENE_ANGLE_DELTAS["OVER-SHLDR"],
+            "angle_cue": SCENE_ANGLE_LORA_CUES["OVER-SHLDR"],
             "relay": "Settle gently behind the shoulder with natural ambient motion",
         },
     ]
@@ -1040,14 +1116,17 @@ def plan_angles_from_photo_local(image_path: str | Path, extra_hint: str = "") -
     try:
         data_url = _image_to_data_url(path, max_dim=768)
         prompt_text = (
-            "Inspect this character/subject photo and design 4 consistent multi-angle turnaround keyframes "
-            "for FLUX.2 edit-reference and LTX-2.3 video. "
+            "Inspect this character/subject photo and design 4 camera-angle turnaround keyframes "
+            "for reference-conditioned image editing and LTX-2.3 video. "
             "Return ONLY valid JSON with exact keys: "
-            '"subject_summary" (1 concise sentence naming exact visible hair, face, outfit, colors, and lighting), '
+            '"subject_summary" (1 concise sentence naming visible hair, face, outfit, colors, and lighting — used for UI context only), '
             '"beats" (array of exactly 4 objects in order for shot labels FRONT, 3/4 TURN, PROFILE, OVER-SHLDR, '
             'each with keys "shot", "prompt", "relay"). '
-            "Keep the exact same character identity, clothing, colors, and lighting across every angle — change ONLY camera angle. "
-            "Keep each prompt under 45 words and each relay under 18 words."
+            "For every non-FRONT beat, write ONLY a short camera-angle delta under 18 words specifying "
+            "camera rotation/azimuth, elevation, and framing/distance. "
+            "DO NOT describe the subject's appearance, face, outfit, jewelry, background, colors, or lighting in beat prompts, "
+            "and DO NOT include negative boilerplate (such as 'no melting' or 'same exact character'). "
+            "Keep each relay under 18 words."
             + (f" Extra user note: {hint}" if hint else "")
         )
         raw, model_id = _chat_completion(
@@ -1069,6 +1148,7 @@ def plan_angles_from_photo_local(image_path: str | Path, extra_hint: str = "") -
         if not isinstance(items, list) or len(items) < 2:
             return {"subject_summary": hint or "Character turnaround from reference photo", "beats": fallback_beats, "fallback": True, "model_id": model_id}
 
+        summary = str(parsed.get("subject_summary") or hint or "Character turnaround from reference photo").strip()
         merged: list[dict[str, Any]] = []
         for i, fb in enumerate(fallback_beats):
             src = items[i] if i < len(items) and isinstance(items[i], dict) else {}
@@ -1078,11 +1158,17 @@ def plan_angles_from_photo_local(image_path: str | Path, extra_hint: str = "") -
                     "binding": fb["binding"],
                     "strength": fb["strength"],
                     "uses_original": fb["uses_original"],
-                    "prompt": fb["prompt"] if fb["uses_original"] else str(src.get("prompt") or fb["prompt"]).strip(),
+                    "angle_cue": fb["angle_cue"],
+                    "prompt": fb["prompt"]
+                    if fb["uses_original"]
+                    else camera_angle_delta_prompt(
+                        str(src.get("prompt") or fb["prompt"]),
+                        fb["shot"],
+                        subject_summary=summary,
+                    ),
                     "relay": str(src.get("relay") or fb["relay"]).strip(),
                 }
             )
-        summary = str(parsed.get("subject_summary") or hint or "Character turnaround from reference photo").strip()
         return {"subject_summary": summary, "beats": merged, "fallback": False, "model_id": model_id}
     except Exception:
         return {"subject_summary": hint or "Character turnaround from reference photo", "beats": fallback_beats, "fallback": True, "model_id": None}

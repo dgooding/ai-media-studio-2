@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -72,6 +73,7 @@ from studio_core.config import (
     validate_user_dir,
 )
 from studio_core.omlx import (
+    camera_angle_delta_prompt,
     diagnose_photo_local,
     enhance_prompt_local,
     get_omlx_status,
@@ -100,6 +102,7 @@ from studio_core.runner import (
     load_history,
     reclaim_storage,
     restore_history_item,
+    save_history_item,
     set_history_rating,
     start_app_update_job,
     start_download_job,
@@ -107,8 +110,10 @@ from studio_core.runner import (
     start_enhance_job,
     start_image_job,
     start_promote_hq_job,
+    start_panorama_room_job,
     start_room360_job,
     start_scene_cuts_job,
+    start_video_extend_job,
     start_video_job,
     start_world_3d_job,
     toggle_history_favorite,
@@ -315,6 +320,9 @@ class ImageGenReq(BaseModel):
     seed: int = -1
     input_image: str = ""
     image_strength: float = Field(default=0.75, ge=0.05, le=1.0)
+    i2i_mode: str = "auto"
+    quantize: int | None = Field(default=None, ge=0, le=8)
+    negative_prompt: str = ""
     guidance: float = Field(default=0.0, ge=0.0, le=10.0)
     mlx_low_ram: bool | None = None
     use_seedvr2_hq: bool = True
@@ -356,9 +364,19 @@ class EnhancePhotoReq(BaseModel):
     detail_boost: float = Field(default=0.75, ge=0.0, le=1.0)
     denoise_strength: float = Field(default=0.35, ge=0.0, le=1.0)
     color_boost: float = Field(default=0.65, ge=0.0, le=1.0)
-    ai_strength: float = Field(default=0.28, ge=0.10, le=0.55)
+    ai_strength: float = Field(default=0.28, ge=0.0, le=1.0)
     prompt: str = ""
     use_qwen_vision: bool = True
+    seed: int = -1
+
+
+class VideoExtendReq(BaseModel):
+    video_path: str
+    prompt: str = "Continue the scene smoothly with natural motion"
+    model: str = "MLXBits/ltx-2.3-10eros-v1.3-dmd-mlx-q4"
+    sync_audio: bool = True
+    draft_preview: bool = True
+    extend_sec: float = Field(default=2.0, ge=1.0, le=8.0)
     seed: int = -1
 
 
@@ -376,12 +394,21 @@ class SceneAnglesReq(BaseModel):
 class SceneBeatImageReq(BaseModel):
     prompt: str
     model: str = "AbstractFramework/z-image-turbo-8bit"
+    lora: str = ""
+    lora_scale: float = Field(default=0.85, ge=0.0, le=1.5)
     reference_images: list[str] = Field(default_factory=list)
     draft_preview: bool = True
     width: int = 0
     height: int = 0
     steps: int = 0
     seed: int = -1
+    i2i_mode: str = "auto"
+    quantize: int | None = Field(default=None, ge=0, le=8)
+    negative_prompt: str = ""
+    image_strength: float = Field(default=0.75, ge=0.05, le=1.0)
+    guidance: float = Field(default=0.0, ge=0.0, le=10.0)
+    subject_summary: str = ""
+    shot: str = ""
 
 
 class SceneKeyframeSpec(BaseModel):
@@ -427,6 +454,13 @@ class Room360BuildReq(BaseModel):
     photo_paths: list[str] = Field(default_factory=list)
     quality: str = "balanced"
     room_name: str = ""
+
+
+class PanoramaRoomReq(BaseModel):
+    image_path: str
+    quality: str = "balanced"
+    room_name: str = ""
+    face_size: int = Field(default=512, ge=256, le=1024)
 
 
 class SplatPathReq(BaseModel):
@@ -481,7 +515,7 @@ _FAVICON_SVG = (
 )
 
 
-@app.get("/favicon.ico")
+@app.api_route("/favicon.ico", methods=["GET", "HEAD"])
 def serve_favicon() -> Response:
     return Response(
         content=_FAVICON_SVG,
@@ -490,37 +524,37 @@ def serve_favicon() -> Response:
     )
 
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
 def serve_index() -> FileResponse:
     return FileResponse(WEB_DIR / "index.html", headers=_NO_CACHE_HEADERS)
 
 
-@app.get("/styles.css")
+@app.api_route("/styles.css", methods=["GET", "HEAD"])
 def serve_css() -> FileResponse:
     return FileResponse(WEB_DIR / "styles.css", media_type="text/css", headers=_NO_CACHE_HEADERS)
 
 
-@app.get("/app.js")
+@app.api_route("/app.js", methods=["GET", "HEAD"])
 def serve_js() -> FileResponse:
     return FileResponse(WEB_DIR / "app.js", media_type="application/javascript", headers=_NO_CACHE_HEADERS)
 
 
-@app.get("/theme.js")
+@app.api_route("/theme.js", methods=["GET", "HEAD"])
 def serve_theme_js() -> FileResponse:
     return FileResponse(WEB_DIR / "theme.js", media_type="application/javascript", headers=_NO_CACHE_HEADERS)
 
 
-@app.get("/splat_viewer.js")
+@app.api_route("/splat_viewer.js", methods=["GET", "HEAD"])
 def serve_splat_viewer_js() -> FileResponse:
     return FileResponse(WEB_DIR / "splat_viewer.js", media_type="application/javascript", headers=_NO_CACHE_HEADERS)
 
 
-@app.get("/splat_sort_worker.js")
+@app.api_route("/splat_sort_worker.js", methods=["GET", "HEAD"])
 def serve_splat_sort_worker_js() -> FileResponse:
     return FileResponse(WEB_DIR / "splat_sort_worker.js", media_type="application/javascript", headers=_NO_CACHE_HEADERS)
 
 
-@app.get("/tooltips.js")
+@app.api_route("/tooltips.js", methods=["GET", "HEAD"])
 def serve_tooltips_js() -> FileResponse:
     return FileResponse(WEB_DIR / "tooltips.js", media_type="application/javascript", headers=_NO_CACHE_HEADERS)
 
@@ -547,7 +581,7 @@ def serve_thumbnail(rel_path: str, w: int = Query(default=360, ge=64, le=1600)) 
     tmp_webp = THUMBS_DIR / f".tmp_{src.stem}_{key}_{uuid.uuid4().hex[:6]}.webp"
     tmp_jpg = THUMBS_DIR / f".tmp_{src.stem}_{key}_{uuid.uuid4().hex[:6]}.jpg"
     try:
-        if src.suffix.lower() in {".mp4", ".mov", ".webm", ".mkv"}:
+        if src.suffix.lower() in {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"}:
             ffmpeg_bin = _find_ffmpeg()
             vf = f"scale='min(iw,{w})':-2"
             res = subprocess.run(
@@ -1098,9 +1132,133 @@ def api_world_export_video(req: WorldFlythroughReq) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"Fly-through export failed: {exc}") from exc
 
 
+_VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"}
+_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".avif", ".bmp", ".tif", ".tiff", ".gif"}
+_SPLAT_EXTS = {".ply", ".spz"}
+
+
+def _probe_and_extract_video_frames(video_path: Path) -> dict[str, Any]:
+    """Validate a video file via ffmpeg, parse duration, and extract first & last PNG frames."""
+    ffmpeg_bin = _find_ffmpeg()
+    first_png = UPLOADS_DIR / f"{video_path.stem}_first.png"
+    last_png = UPLOADS_DIR / f"{video_path.stem}_last.png"
+
+    # Extract first frame (also proves the file is a decodable video)
+    r_first = subprocess.run(
+        [ffmpeg_bin, "-hide_banner", "-y", "-i", str(video_path), "-frames:v", "1", str(first_png)],
+        capture_output=True,
+        text=True,
+        timeout=25,
+    )
+    if r_first.returncode != 0 or not first_png.is_file() or first_png.stat().st_size == 0:
+        first_png.unlink(missing_ok=True)
+        last_png.unlink(missing_ok=True)
+        raise ValueError("Uploaded file is not a valid or decodable video.")
+
+    with Image.open(first_png) as im:
+        width, height = im.size
+    if width <= 0 or height <= 0:
+        first_png.unlink(missing_ok=True)
+        raise ValueError("Video has invalid dimensions.")
+
+    duration_sec = 0.0
+    m_dur = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", r_first.stderr or "")
+    if m_dur:
+        duration_sec = round(int(m_dur.group(1)) * 3600 + int(m_dur.group(2)) * 60 + float(m_dur.group(3)), 2)
+
+    fps = 24.0
+    m_fps = re.search(r"(\d+(?:\.\d+)?)\s*fps", r_first.stderr or "")
+    if m_fps:
+        try:
+            fps = max(1.0, float(m_fps.group(1)))
+        except ValueError:
+            pass
+
+    seek_t = max(0.0, duration_sec - 0.12) if duration_sec > 0.25 else 0.0
+    if seek_t > 0:
+        subprocess.run(
+            [ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{seek_t:.2f}", "-i", str(video_path), "-frames:v", "1", str(last_png)],
+            capture_output=True,
+            text=True,
+            timeout=25,
+        )
+    if not last_png.is_file() or last_png.stat().st_size == 0:
+        subprocess.run(
+            [ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y", "-sseof", "-0.15", "-i", str(video_path), "-update", "1", str(last_png)],
+            capture_output=True,
+            text=True,
+            timeout=25,
+        )
+    if not last_png.is_file() or last_png.stat().st_size == 0:
+        shutil.copy2(first_png, last_png)
+
+    return {
+        "width": int(width),
+        "height": int(height),
+        "duration_sec": duration_sec,
+        "fps": round(fps, 2),
+        "first_frame_path": str(first_png),
+        "first_frame_url": f"/outputs/uploads/{first_png.name}",
+        "last_frame_path": str(last_png),
+        "last_frame_url": f"/outputs/uploads/{last_png.name}",
+    }
+
+
+def _transcode_video_to_mp4(src: Path, dst: Path) -> None:
+    """Fast local transcode/remux of uploaded video into browser-playable H.264 MP4."""
+    ffmpeg_bin = _find_ffmpeg()
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if src.suffix.lower() == ".mp4":
+        r_copy = subprocess.run(
+            [ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y", "-i", str(src), "-c", "copy", "-movflags", "+faststart", str(dst)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if r_copy.returncode == 0 and dst.is_file() and dst.stat().st_size > 0:
+            return
+    # Try hardware VideoToolbox first, fall back to libx264
+    r_vt = subprocess.run(
+        [
+            ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y", "-i", str(src),
+            "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "-c:v", "h264_videotoolbox", "-b:v", "8M", "-allow_sw", "1",
+            "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(dst),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    if r_vt.returncode == 0 and dst.is_file() and dst.stat().st_size > 0:
+        return
+    subprocess.run(
+        [
+            ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y", "-i", str(src),
+            "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "-c:v", "libx264", "-crf", "20",
+            "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(dst),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=True,
+    )
+
+
+def _prune_old_uploads(prefix: str = "upload_", keep: int = 50) -> None:
+    candidates: list[tuple[float, Path]] = []
+    for f in UPLOADS_DIR.glob(f"{prefix}*"):
+        try:
+            candidates.append((f.stat().st_mtime, f))
+        except FileNotFoundError:
+            continue
+    for _, stale in sorted(candidates, key=lambda pair: pair[0])[:-keep]:
+        stale.unlink(missing_ok=True)
+
+
 @app.post("/api/upload/batch")
 async def api_upload_batch(files: list[UploadFile] = File(...)) -> dict[str, Any]:
-    """Upload a walkthrough video (.mp4/.mov) or multiple room photos for 360° reconstruction."""
+    """Upload a walkthrough video (.mp4/.mov/.webm/.mkv/.avi) or room photos (incl. HEIC) for 360° reconstruction."""
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
     if not files:
         raise HTTPException(status_code=400, detail="No files uploaded.")
@@ -1109,33 +1267,225 @@ async def api_upload_batch(files: list[UploadFile] = File(...)) -> dict[str, Any
 
     video_path: str | None = None
     photo_paths: list[str] = []
-    for uf in files:
-        ext = Path(uf.filename or "").suffix.lower()
-        is_video = ext in {".mp4", ".mov", ".m4v", ".webm"}
-        is_img = ext in {".jpg", ".jpeg", ".png", ".webp"}
-        if not (is_video or is_img):
-            raise HTTPException(status_code=400, detail=f"Unsupported file type: {ext or '(none)'}")
-        limit = MAX_VIDEO_UPLOAD_BYTES if is_video else MAX_UPLOAD_BYTES
-        dest = UPLOADS_DIR / f"room_{uuid.uuid4().hex[:10]}{ext}"
-        total = 0
-        try:
-            with dest.open("wb") as out_fh:
-                while True:
-                    chunk = await uf.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    total += len(chunk)
-                    if total > limit:
-                        raise HTTPException(status_code=413, detail="Uploaded file exceeds size limit.")
-                    out_fh.write(chunk)
-        except Exception:
-            dest.unlink(missing_ok=True)
-            raise
-        if is_video:
-            video_path = str(dest)
-        else:
-            photo_paths.append(str(dest))
+    created_paths: list[Path] = []
+    try:
+        for uf in files:
+            ext = Path(uf.filename or "").suffix.lower()
+            is_video = ext in _VIDEO_EXTS
+            is_img = ext in _IMAGE_EXTS
+            if not (is_video or is_img):
+                raise HTTPException(status_code=400, detail=f"Unsupported file type: {ext or '(none)'}")
+            limit = MAX_VIDEO_UPLOAD_BYTES if is_video else MAX_UPLOAD_BYTES
+            dest = UPLOADS_DIR / f"room_{uuid.uuid4().hex[:10]}{ext}"
+            total = 0
+            try:
+                with dest.open("wb") as out_fh:
+                    while True:
+                        chunk = await uf.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > limit:
+                            raise HTTPException(status_code=413, detail="Uploaded file exceeds size limit.")
+                        out_fh.write(chunk)
+                if total == 0:
+                    raise HTTPException(status_code=400, detail="Empty upload.")
+            except Exception:
+                dest.unlink(missing_ok=True)
+                raise
+
+            if is_video:
+                try:
+                    info = await asyncio.to_thread(_probe_and_extract_video_frames, dest)
+                    # Clean up probe frames right away for room batch uploads
+                    Path(info["first_frame_path"]).unlink(missing_ok=True)
+                    Path(info["last_frame_path"]).unlink(missing_ok=True)
+                except ValueError as exc:
+                    dest.unlink(missing_ok=True)
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+                video_path = str(dest)
+                created_paths.append(dest)
+            else:
+                if ext in {".heic", ".heif", ".avif", ".bmp", ".tif", ".tiff", ".gif"}:
+                    try:
+                        converted = await asyncio.to_thread(_convert_image_upload_to_png, dest)
+                        created_paths.append(converted)
+                        photo_paths.append(str(converted))
+                    except ValueError as exc:
+                        dest.unlink(missing_ok=True)
+                        raise HTTPException(status_code=400, detail=str(exc)) from exc
+                else:
+                    try:
+                        await asyncio.to_thread(_verify_image_file, dest)
+                    except Exception as exc:
+                        dest.unlink(missing_ok=True)
+                        raise HTTPException(status_code=400, detail="Uploaded file is not a valid image.") from exc
+                    created_paths.append(dest)
+                    photo_paths.append(str(dest))
+    except Exception:
+        for p in created_paths:
+            p.unlink(missing_ok=True)
+        raise
     return {"video_path": video_path, "photo_paths": photo_paths, "count": len(photo_paths) + (1 if video_path else 0)}
+
+
+@app.post("/api/upload/video")
+async def api_upload_video(
+    file: UploadFile = File(...),
+    import_to_library: bool = Query(default=False),
+) -> dict[str, Any]:
+    """Upload a video clip (.mp4/.mov/.m4v/.webm/.mkv/.avi), extract first/last frames, and optionally save to Library."""
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    raw_name = sanitize_filename(file.filename or "video.mp4", fallback="video.mp4")
+    ext = Path(raw_name).suffix.lower()
+    if ext not in _VIDEO_EXTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported video format '{ext or '(none)'}'. Supported: MP4, MOV, M4V, WebM, MKV, AVI.",
+        )
+    dest = UPLOADS_DIR / f"video_{uuid.uuid4().hex[:10]}{ext}"
+    written = 0
+    first = True
+    try:
+        while chunk := await file.read(1024 * 1024):
+            written += len(chunk)
+            if written > MAX_VIDEO_UPLOAD_BYTES:
+                dest.unlink(missing_ok=True)
+                raise HTTPException(status_code=413, detail="Video exceeds 500 MB limit.")
+            await asyncio.to_thread(_write_upload_chunk, dest, chunk, "wb" if first else "ab")
+            first = False
+        if first:
+            dest.unlink(missing_ok=True)
+            raise HTTPException(status_code=400, detail="Empty video upload.")
+        probe = await asyncio.to_thread(_probe_and_extract_video_frames, dest)
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=f"Video upload failed: {exc}") from exc
+
+    history_item: dict[str, Any] | None = None
+    if import_to_library:
+        item_id = uuid.uuid4().hex[:10]
+        lib_mp4 = OUTPUTS_DIR / f"vid_import_{item_id}.mp4"
+        try:
+            await asyncio.to_thread(_transcode_video_to_mp4, dest, lib_mp4)
+            history_item = {
+                "id": item_id,
+                "media_type": "video",
+                "mode": "import",
+                "engine": "import",
+                "prompt": f"Imported Video ({Path(raw_name).stem})",
+                "model": "Uploaded Video",
+                "sync_audio": False,
+                "draft_preview": False,
+                "width": probe["width"],
+                "height": probe["height"],
+                "frames": int(round((probe["duration_sec"] or 0.0) * (probe["fps"] or 24.0))),
+                "fps": int(round(probe["fps"] or 24.0)),
+                "seed": 0,
+                "output_path": str(lib_mp4),
+                "output_url": f"/outputs/{lib_mp4.name}",
+                "render_time_sec": 0.0,
+                "render_time_min": 0.0,
+                "machine": get_machine_info(),
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+            save_history_item(history_item)
+        except Exception:
+            lib_mp4.unlink(missing_ok=True)
+            raise
+
+    await asyncio.to_thread(_prune_old_uploads, "video_", 40)
+    size_bytes = dest.stat().st_size
+    return {
+        "video_path": str(dest),
+        "video_url": f"/outputs/uploads/{dest.name}",
+        "filename": dest.name,
+        "original_name": raw_name,
+        "width": probe["width"],
+        "height": probe["height"],
+        "duration_sec": probe["duration_sec"],
+        "fps": probe["fps"],
+        "first_frame_path": probe["first_frame_path"],
+        "first_frame_url": probe["first_frame_url"],
+        "last_frame_path": probe["last_frame_path"],
+        "last_frame_url": probe["last_frame_url"],
+        "file_size_bytes": size_bytes,
+        "file_size_mb": round(size_bytes / (1024 * 1024), 2),
+        "history_item": history_item,
+    }
+
+
+@app.post("/api/import/media")
+async def api_import_media(file: UploadFile = File(...)) -> dict[str, Any]:
+    """Unified importer for Library / Gallery: accepts images (incl. HEIC), videos, or .PLY/.SPZ 3D splats."""
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    raw_name = sanitize_filename(file.filename or "media", fallback="media")
+    ext = Path(raw_name).suffix.lower()
+
+    if ext in _SPLAT_EXTS:
+        item = await api_world_import_splat(file)
+        return {"media_type": "world_3d", "item": item}
+
+    if ext in _VIDEO_EXTS:
+        res = await api_upload_video(file, import_to_library=True)
+        return {"media_type": "video", "item": res["history_item"], "upload": res}
+
+    if ext in _IMAGE_EXTS or not ext:
+        up = await api_upload(file)
+        src = Path(up["path"])
+        item_id = uuid.uuid4().hex[:10]
+        out_ext = src.suffix.lower() if src.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"} else ".png"
+        dst = OUTPUTS_DIR / f"img_import_{item_id}{out_ext}"
+        shutil.copy2(src, dst)
+        item = {
+            "id": item_id,
+            "media_type": "image",
+            "mode": "import",
+            "engine": "import",
+            "prompt": f"Imported Photo ({Path(raw_name).stem})",
+            "model": "Uploaded Photo",
+            "draft_preview": False,
+            "width": up["width"],
+            "height": up["height"],
+            "seed": 0,
+            "output_path": str(dst),
+            "output_url": f"/outputs/{dst.name}",
+            "render_time_sec": 0.0,
+            "render_time_min": 0.0,
+            "machine": get_machine_info(),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        save_history_item(item)
+        return {"media_type": "image", "item": item, "upload": up}
+
+    raise HTTPException(status_code=400, detail=f"Unsupported file type: {ext}")
+
+
+@app.post("/api/generate/video-extend")
+def api_generate_video_extend(req: VideoExtendReq) -> dict[str, Any]:
+    """Extend an uploaded/library video by generating a smooth I2V continuation and stitching with ffmpeg."""
+    try:
+        resolved = str(_resolve_studio_media_path(req.video_path))
+        job_id = start_video_extend_job(
+            video_path=resolved,
+            prompt=req.prompt,
+            model=req.model,
+            sync_audio=req.sync_audio,
+            draft_preview=req.draft_preview,
+            extend_sec=req.extend_sec,
+            seed=req.seed,
+        )
+        return _job_start_response(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.post("/api/world/import-splat")
@@ -1211,19 +1561,49 @@ def api_world_build_room(req: Room360BuildReq) -> dict[str, Any]:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+@app.post("/api/world/build-panorama-room")
+def api_world_build_panorama_room(req: PanoramaRoomReq) -> dict[str, Any]:
+    """Build an enclosed 360° room from a single equirectangular panorama."""
+    try:
+        resolved = str(_resolve_studio_media_path(req.image_path))
+        job_id = start_panorama_room_job(
+            image_path=resolved,
+            quality=req.quality,
+            room_name=req.room_name,
+            face_size=req.face_size,
+        )
+        return _job_start_response(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @app.post("/api/scene/beat-image")
 def api_scene_beat_image(req: SceneBeatImageReq) -> dict[str, Any]:
     try:
         resolved_refs = [str(_resolve_studio_media_path(p)) for p in req.reference_images if p.strip()]
+        prompt_to_send = (
+            camera_angle_delta_prompt(req.prompt, req.shot, subject_summary=req.subject_summary)
+            if resolved_refs
+            else req.prompt
+        )
         job_id = start_image_job(
-            prompt=req.prompt,
+            prompt=prompt_to_send,
             model=req.model,
+            lora=req.lora,
+            lora_scale=req.lora_scale,
             reference_images=resolved_refs,
             draft_preview=req.draft_preview,
             width=req.width,
             height=req.height,
             steps=req.steps,
             seed=req.seed,
+            i2i_mode=req.i2i_mode,
+            quantize=req.quantize,
+            negative_prompt=req.negative_prompt,
+            image_strength=req.image_strength,
+            guidance=req.guidance,
         )
         return _job_start_response(job_id)
     except ValueError as exc:
@@ -1307,22 +1687,66 @@ def api_enhance_photo(req: EnhancePhotoReq) -> dict[str, Any]:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-def _validate_and_prune_upload(dest: Path) -> tuple[int, int, int]:
-    """Blocking image validation & upload pruning run inside a threadpool."""
-    size_bytes = dest.stat().st_size
-    with Image.open(dest) as im:
+def _verify_image_file(path: Path) -> tuple[int, int]:
+    with Image.open(path) as im:
         width, height = ImageOps.exif_transpose(im).size
     if width <= 0 or height <= 0:
         raise ValueError("Invalid image dimensions")
-    candidates: list[tuple[float, Path]] = []
-    for f in UPLOADS_DIR.glob("upload_*"):
+    return width, height
+
+
+def _convert_image_upload_to_png(dest: Path) -> Path:
+    """Convert non-native image formats (HEIC/HEIF/AVIF/BMP/TIFF/GIF) to PNG using PIL or macOS sips."""
+    png_dest = dest.with_suffix(".png")
+    try:
+        with Image.open(dest) as im:
+            rgb = ImageOps.exif_transpose(im).convert("RGBA" if im.mode in ("RGBA", "LA", "PA") else "RGB")
+            rgb.save(png_dest, format="PNG")
+        if png_dest != dest:
+            dest.unlink(missing_ok=True)
+        return png_dest
+    except Exception as pil_exc:
+        sips = shutil.which("sips") or "/usr/bin/sips"
+        if Path(sips).is_file():
+            res = subprocess.run(
+                [sips, "-s", "format", "png", str(dest), "--out", str(png_dest)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            if res.returncode == 0 and png_dest.is_file() and png_dest.stat().st_size > 0:
+                try:
+                    _verify_image_file(png_dest)
+                    if png_dest != dest:
+                        dest.unlink(missing_ok=True)
+                    return png_dest
+                except Exception:
+                    png_dest.unlink(missing_ok=True)
+        png_dest.unlink(missing_ok=True)
+        raise ValueError(f"Uploaded file is not a valid image: {pil_exc}") from pil_exc
+
+
+def _validate_and_prune_upload(dest: Path) -> tuple[Path, int, int, int]:
+    """Blocking image validation (with HEIC/TIFF/BMP conversion) & upload pruning run inside a threadpool."""
+    final_dest = dest
+    ext = dest.suffix.lower()
+    if ext in {".png", ".jpg", ".jpeg", ".webp"}:
         try:
-            candidates.append((f.stat().st_mtime, f))
-        except FileNotFoundError:
-            continue
-    for _, stale in sorted(candidates, key=lambda pair: pair[0])[:-50]:
-        stale.unlink(missing_ok=True)
-    return size_bytes, width, height
+            width, height = _verify_image_file(dest)
+        except Exception:
+            # Handle mislabeled HEIC/HEIF files (e.g. iOS Photos drag/drop)
+            head = dest.read_bytes()[:32]
+            if any(tag in head for tag in (b"ftypheic", b"ftypmif1", b"ftypheix", b"ftyphevc", b"ftypavif")):
+                final_dest = _convert_image_upload_to_png(dest)
+                width, height = _verify_image_file(final_dest)
+            else:
+                raise
+    else:
+        final_dest = _convert_image_upload_to_png(dest)
+        width, height = _verify_image_file(final_dest)
+    size_bytes = final_dest.stat().st_size
+    _prune_old_uploads("upload_", 50)
+    return final_dest, size_bytes, width, height
 
 
 def _write_upload_chunk(dest: Path, chunk: bytes, mode: str) -> None:
@@ -1335,7 +1759,7 @@ async def api_upload(file: UploadFile = File(...)) -> dict[str, Any]:
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
     raw_name = sanitize_filename(file.filename or "keyframe.png", fallback="keyframe.png")
     suffix = Path(raw_name).suffix.lower()
-    if suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
+    if suffix not in _IMAGE_EXTS:
         suffix = ".png"
     dest = UPLOADS_DIR / f"upload_{uuid.uuid4().hex[:10]}{suffix}"
     written = 0
@@ -1351,20 +1775,21 @@ async def api_upload(file: UploadFile = File(...)) -> dict[str, Any]:
         if first:
             dest.unlink(missing_ok=True)
             raise HTTPException(status_code=400, detail="Empty upload.")
-        size_bytes, width, height = await asyncio.to_thread(_validate_and_prune_upload, dest)
+        final_dest, size_bytes, width, height = await asyncio.to_thread(_validate_and_prune_upload, dest)
     except HTTPException:
         raise
     except Exception as exc:
         dest.unlink(missing_ok=True)
+        dest.with_suffix(".png").unlink(missing_ok=True)
         raise HTTPException(
             status_code=400,
-            detail="Uploaded file is not a valid image (PNG, JPEG, or WebP).",
+            detail="Uploaded file is not a valid image (PNG, JPEG, WebP, or HEIC).",
         ) from exc
     size_mb = round(size_bytes / (1024 * 1024), 2)
     return {
-        "path": str(dest),
-        "url": f"/outputs/uploads/{dest.name}",
-        "filename": dest.name,
+        "path": str(final_dest),
+        "url": f"/outputs/uploads/{final_dest.name}",
+        "filename": final_dest.name,
         "width": width,
         "height": height,
         "file_size_bytes": size_bytes,
@@ -1387,6 +1812,9 @@ def api_generate_image(req: ImageGenReq) -> dict[str, Any]:
             steps=req.steps,
             seed=req.seed,
             input_image=input_img,
+            i2i_mode=req.i2i_mode,
+            quantize=req.quantize,
+            negative_prompt=req.negative_prompt,
             image_strength=req.image_strength,
             guidance=req.guidance,
             mlx_low_ram=req.mlx_low_ram,

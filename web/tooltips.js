@@ -92,6 +92,12 @@
 
     // Easy Mode: Make a Picture
     'smp-pic-dl-btn': { title: 'Install Picture Helper', body: 'Downloads a commercially cleared local image model (and mlx-gen if needed) for offline use.' },
+    'smp-pic-plus-btn': { title: 'Attach Reference Photo', body: 'Pick any photo from your Mac (including HEIC) to remix or generate variations from it.' },
+    'easy-plus-btn': { title: 'Attach Media', body: 'Quickly attach a photo, video clip, or .PLY / .SPZ 3D file and route to the right tool automatically.' },
+    'img-plus-btn': { title: 'Attach Reference Photo', body: 'Upload a starting reference image for Image-to-Image generation (supports PNG, JPG, WebP, HEIC).' },
+    'vid-plus-btn': { title: 'Upload Video or Photo', body: 'Upload a video clip to extend it (+2s) or grab its first/last frame, or pick a starting photo for I2V.' },
+    'gallery-import-btn': { title: 'Import Media', body: 'Import any photo (incl. HEIC), video (MP4/MOV/WebM/MKV), or 3D splat (.PLY/.SPZ) into your Gallery.' },
+    'smp-import-btn': { title: 'Import to Library', body: 'Add photos, videos, or .PLY / .SPZ 3D scenes straight into My Creations.' },
     'smp-save-look-btn': { title: 'Save Custom Look', body: 'Save your favorite style keywords to My Looks so you can reuse them in one click.' },
     'smp-look-name-input': { title: 'Look Name', body: 'Short friendly label for your reusable style preset (max 48 characters).' },
     'smp-look-style-input': { title: 'Style Keywords', body: 'Lighting, film stock, or artistic keywords appended automatically to your picture prompt.' },

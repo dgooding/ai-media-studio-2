@@ -219,13 +219,13 @@
               </button>
             </div>
 
-            <!-- Photo upload (ONLY visible in Image to Video) -->
+            <!-- Photo / Video upload (visible in Image to Video) -->
             <div id="easy-upload-section" class="hidden">
-              <div class="field-label"><span class="k">Starting Photo</span></div>
-              <input type="file" id="easy-file-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
+              <div class="field-label"><span class="k">Starting Photo or Video</span></div>
+              <input type="file" id="easy-file-input" accept="image/png,image/jpeg,image/webp,.heic,.heif,image/heic,image/heif,video/mp4,video/quicktime,video/webm,.mp4,.mov,.m4v,.webm" class="hidden" />
               <div class="dropzone" id="easy-dropzone" tabindex="0" role="button">
-                <div>Drop a photo here or click to choose</div>
-                <div class="dropzone-sub">PNG / JPG / WEBP · or paste with ⌘V</div>
+                <div>Drop a photo or video here, or click to choose</div>
+                <div class="dropzone-sub">PNG / JPG / WEBP / HEIC / MP4 / MOV · or paste with ⌘V</div>
               </div>
               <div class="source-card hidden" id="easy-source-card">
                 <div class="source-thumb"><img id="easy-source-img" alt="Selected photo" /></div>
@@ -244,6 +244,8 @@
             <div>
               <div class="field-label">
                 <span id="easy-prompt-label" style="color:var(--ink); font-size:13px; font-weight:600;">What image do you want to make?</span>
+                <input type="file" id="easy-plus-input" accept="image/*,video/*,.heic,.heif,.mp4,.mov,.m4v,.webm,.ply,.spz" class="hidden" />
+                <button class="btn btn-sm" id="easy-plus-btn" type="button" title="Attach photo, video, or 3D splat">+ Upload</button>
               </div>
               <textarea class="textarea textarea-easy" id="easy-prompt" placeholder="Describe it in plain English..."></textarea>
               <div class="flex-between mono dim" style="font-size:11px; margin-top:5px;">
@@ -319,6 +321,7 @@
               <div class="field-label">
                 <span class="k">Prompt</span>
                 <div class="flex-row">
+                  <button class="btn btn-sm" id="img-plus-btn" type="button" title="Attach reference photo">+ Photo</button>
                   <button class="btn btn-sm" id="img-rewrite-btn" type="button">Rewrite</button>
                   <button class="btn btn-sm hidden" id="img-undo-btn" type="button">Undo</button>
                 </div>
@@ -354,6 +357,11 @@
               </div>
             </div>
 
+            <div class="chk-row" id="img-camera-finish-row" role="checkbox" aria-checked="false" tabindex="0" title="Anti-AI 35mm film post-pass: filmic tone, neutral chroma, micro-vignette &amp; organic sensor grain (same finish as Easy Mode True Camera)">
+              <span>True Camera Finish (Anti-AI)</span>
+              <span class="chk-box" id="img-camera-finish-box"></span>
+            </div>
+
             <!-- Collapsible Pro Accordions -->
             <div class="acc" data-acc-group="image">
               <button class="acc-head" type="button">
@@ -361,9 +369,9 @@
                 <span class="acc-chev mono">&gt;</span>
               </button>
               <div class="acc-body">
-                <input type="file" id="img-i2i-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
+                <input type="file" id="img-i2i-input" accept="image/png,image/jpeg,image/webp,.heic,.heif,image/heic,image/heif" class="hidden" />
                 <div class="dropzone" id="img-i2i-drop" tabindex="0" role="button">
-                  <div>Drop PNG/JPG/WEBP or click to browse</div>
+                  <div>Drop PNG/JPG/WEBP/HEIC or click to browse</div>
                   <div class="dropzone-sub">or paste with ⌘V</div>
                 </div>
                 <div class="source-card hidden" id="img-i2i-card">
@@ -500,8 +508,23 @@
               <div class="field-label">
                 <span class="k">Motion Prompt</span>
                 <div class="flex-row">
+                  <input type="file" id="vid-video-input" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.m4v,.webm,image/png,image/jpeg,image/webp,.heic,.heif,image/heic,image/heif" class="hidden" />
+                  <button class="btn btn-sm" id="vid-plus-btn" type="button" title="Upload a video clip (extend or grab frame) or starting photo">+ Upload</button>
                   <button class="btn btn-sm" id="vid-rewrite-btn" type="button">Rewrite</button>
                   <button class="btn btn-sm hidden" id="vid-undo-btn" type="button">Undo</button>
+                </div>
+              </div>
+              <div class="source-card hidden" id="vid-uploaded-video-card" style="margin-bottom:8px;">
+                <div class="source-thumb"><img id="vid-uploaded-video-thumb" alt="Uploaded video frame" /></div>
+                <div class="source-meta">
+                  <div class="source-name" id="vid-uploaded-video-name">video.mp4</div>
+                  <div class="source-sub" id="vid-uploaded-video-meta">--</div>
+                  <div class="source-actions" style="flex-wrap:wrap; gap:4px;">
+                    <button class="btn btn-sm btn-primary" type="button" id="vid-uv-extend-btn">Extend</button>
+                    <button class="btn btn-sm" type="button" id="vid-uv-first-btn">1st Frame</button>
+                    <button class="btn btn-sm" type="button" id="vid-uv-last-btn">Last Frame</button>
+                    <button class="btn btn-sm btn-ghost" type="button" id="vid-uv-clear-btn">Clear</button>
+                  </div>
                 </div>
               </div>
               <textarea class="textarea" id="vid-prompt" placeholder="Describe camera movement, subject motion, and ambient sound..."></textarea>
@@ -553,10 +576,10 @@
                 <span class="acc-chev mono">&gt;</span>
               </button>
               <div class="acc-body">
-                <input type="file" id="vid-i2v-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
+                <input type="file" id="vid-i2v-input" accept="image/png,image/jpeg,image/webp,.heic,.heif,image/heic,image/heif,video/mp4,video/quicktime,video/webm,.mp4,.mov,.m4v,.webm" class="hidden" />
                 <div class="dropzone" id="vid-i2v-drop" tabindex="0" role="button">
-                  <div>Drop keyframe PNG/JPG/WEBP or click</div>
-                  <div class="dropzone-sub">or paste with ⌘V</div>
+                  <div>Drop photo or video clip, or click</div>
+                  <div class="dropzone-sub">PNG / JPG / HEIC / MP4 / MOV · or paste with ⌘V</div>
                 </div>
                 <div class="source-card hidden" id="vid-i2v-card">
                   <div class="source-thumb"><img id="vid-i2v-thumb" alt="I2V keyframe" /></div>
@@ -571,7 +594,7 @@
                 </div>
                 <div style="margin-top:8px;">
                   <div class="field-label"><span class="k">End Frame (Last Keyframe · LTX-2)</span></div>
-                  <input type="file" id="vid-end-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
+                  <input type="file" id="vid-end-input" accept="image/png,image/jpeg,image/webp,.heic,.heif,image/heic,image/heif" class="hidden" />
                   <div class="dropzone" id="vid-end-drop" tabindex="0" role="button">
                     <div>Optional end frame for transitions</div>
                     <div class="dropzone-sub">PNG / JPG / WEBP</div>
@@ -682,8 +705,8 @@
       <div class="studio-split">
         <aside class="rail">
           <div class="rail-head">
-            <span class="rail-title">Scene Director</span>
-            <span class="mono dim" style="font-size:10px;">MULTI-KEYFRAME</span>
+            <span class="rail-title">Scene Studio</span>
+            <span class="mono dim" style="font-size:10px;">1 PHOTO &rarr; VIDEO</span>
           </div>
 
           <div class="rail-body">
@@ -691,58 +714,57 @@
             <div class="scn-quick-box">
               <div class="flex-between">
                 <span class="tag signal">QUICK ANGLES</span>
-                <span class="mono dim" style="font-size:10px;">1 PHOTO → 4 ANGLES</span>
+                <span class="mono dim" style="font-size:10px;">1 PHOTO &rarr; 4 ANGLES</span>
               </div>
               <div class="muted" style="font-size:11px; line-height:1.4;">
-                Pick 1 character photo to generate all angles automatically for smoother video.
+                Pick one photo to create 4 matching camera angles automatically.
               </div>
-              <input type="file" id="scn-quick-angles-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
-              <button class="btn btn-sm btn-full" id="scn-quick-angles-btn" type="button">Generate All Angles from Photo</button>
+              <input type="file" id="scn-quick-angles-input" accept="image/png,image/jpeg,image/webp,.heic,.heif,image/heic,image/heif" class="hidden" />
+              <button class="btn btn-sm btn-full" id="scn-quick-angles-btn" type="button">Make 4 Angles from 1 Photo</button>
             </div>
 
-            <!-- Step 1: Character & Scene -->
+            <!-- Step 1: Photo & Idea -->
             <div class="scn-section">
               <div class="field-label">
-                <span class="scn-step">01 · CHARACTER &amp; SCENE</span>
-                <span class="tag ok hidden" id="scn-anchor-tag">LOCKED</span>
+                <span class="scn-step">1. PHOTO &amp; IDEA</span>
+                <span class="tag ok hidden" id="scn-anchor-tag">READY</span>
               </div>
 
               <div>
                 <div class="field-label">
-                  <span class="k">Scene Brief</span>
-                  <button class="btn btn-sm" id="scn-plan-btn" type="button">Auto-Write Shots</button>
+                  <span class="k">Scene Idea (optional)</span>
+                  <button class="btn btn-sm" id="scn-plan-btn" type="button">Write Shots</button>
                 </div>
-                <textarea class="textarea" id="scn-brief" placeholder="Describe your character, outfit, lighting, and what happens in the scene..."></textarea>
+                <textarea class="textarea" id="scn-brief" placeholder="Describe the person, setting, and what happens in your scene..."></textarea>
               </div>
 
-              <input type="file" id="scn-anchor-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
+              <input type="file" id="scn-anchor-input" accept="image/png,image/jpeg,image/webp,.heic,.heif,image/heic,image/heif" class="hidden" />
               <div class="dropzone" id="scn-anchor-drop" tabindex="0" role="button">
-                <div>Anchor Photo (optional)</div>
-                <div class="dropzone-sub">Leave empty to auto-create from brief · ⌘V</div>
+                <div>Main Photo</div>
+                <div class="dropzone-sub">Drop a photo here or click to choose</div>
               </div>
               <div class="source-card hidden" id="scn-anchor-card">
                 <div class="source-thumb"><img id="scn-anchor-img" alt="Character anchor" /></div>
                 <div class="source-meta">
                   <div class="source-name" id="scn-anchor-name">anchor.png</div>
-                  <div class="source-sub" id="scn-anchor-meta">Identity locked</div>
+                  <div class="source-sub" id="scn-anchor-meta">Same person kept across shots</div>
                   <div class="source-actions">
-                    <button class="btn btn-sm" type="button" id="scn-anchor-gen-btn">Regen</button>
+                    <button class="btn btn-sm" type="button" id="scn-anchor-gen-btn">Redo</button>
                     <button class="btn btn-sm" type="button" id="scn-anchor-replace-btn">Replace</button>
                     <button class="btn btn-sm btn-ghost" type="button" id="scn-anchor-clear-btn">Clear</button>
                   </div>
                 </div>
               </div>
 
-              <input type="file" id="scn-loc-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
+              <input type="file" id="scn-loc-input" accept="image/png,image/jpeg,image/webp,.heic,.heif,image/heic,image/heif" class="hidden" />
               <div class="scn-mini-drop" id="scn-loc-drop" tabindex="0" role="button">
-                <span id="scn-loc-label">+ Location / Style Ref (Optional)</span>
-                <span class="tag">MULTI-REF</span>
+                <span id="scn-loc-label">+ Background Photo (optional)</span>
               </div>
               <div class="source-card hidden" id="scn-loc-card">
                 <div class="source-thumb"><img id="scn-loc-img" alt="Location reference" /></div>
                 <div class="source-meta">
                   <div class="source-name" id="scn-loc-name">location.png</div>
-                  <div class="source-sub">FLUX.2 multi-reference</div>
+                  <div class="source-sub">Background or style match</div>
                   <div class="source-actions">
                     <button class="btn btn-sm btn-ghost" type="button" id="scn-loc-clear-btn">Clear</button>
                   </div>
@@ -750,38 +772,38 @@
               </div>
             </div>
 
-            <!-- Step 2: Motion Plan -->
+            <!-- Step 2: Shot Plan -->
             <div class="scn-section">
-              <div class="field-label"><span class="scn-step">02 · MOTION PLAN</span></div>
+              <div class="field-label"><span class="scn-step">2. SHOT PLAN</span></div>
               <div class="scn-preset-list" id="scn-preset-list">
                 <button class="scn-preset-btn active" data-scn-preset="arc" type="button">
-                  <strong>3-Shot Story Arc</strong>
-                  <span>Wide → Medium Action → Close-Up</span>
+                  <strong>3-Shot Story</strong>
+                  <span>Wide &rarr; Medium &rarr; Close-Up</span>
                 </button>
                 <button class="scn-preset-btn" data-scn-preset="sheet" type="button">
                   <strong>4-Angle Turnaround</strong>
-                  <span>Front → 3/4 Turn → Profile → Over-Shoulder</span>
+                  <span>Front &rarr; Close 3/4 &rarr; Side Profile &rarr; Behind Shoulder</span>
                 </button>
                 <button class="scn-preset-btn" data-scn-preset="orbit" type="button">
-                  <strong>4-Shot Orbit &amp; Reveal</strong>
-                  <span>Low Wide → Dolly-In → Side Track → High Reveal</span>
+                  <strong>4-Shot Camera Orbit</strong>
+                  <span>Low Wide &rarr; Push-In &rarr; Side Track &rarr; High Reveal</span>
                 </button>
               </div>
             </div>
 
-            <!-- Step 3: Video Style -->
+            <!-- Step 3: Video Options -->
             <div class="scn-section">
-              <div class="field-label"><span class="scn-step">03 · VIDEO STYLE</span></div>
+              <div class="field-label"><span class="scn-step">3. VIDEO OPTIONS</span></div>
               <div>
-                <div class="field-label"><span class="k">Transition Style</span></div>
+                <div class="field-label"><span class="k">Video Flow</span></div>
                 <div class="seg seg-full seg-sm" id="scn-mode-seg">
-                  <button class="active" data-scn-mode="continuous" type="button">Smooth Single Shot</button>
-                  <button data-scn-mode="cuts" type="button">Scene Cuts</button>
+                  <button class="active" data-scn-mode="continuous" type="button">Smooth Shot</button>
+                  <button data-scn-mode="cuts" type="button">Quick Cuts</button>
                 </div>
               </div>
               <div class="row-2">
                 <div>
-                  <div class="field-label"><span class="k">Aspect</span></div>
+                  <div class="field-label"><span class="k">Shape</span></div>
                   <div class="seg seg-full seg-sm" id="scn-aspect-seg">
                     <button class="active" data-scn-aspect="16:9" type="button">16:9</button>
                     <button data-scn-aspect="9:16" type="button">9:16</button>
@@ -791,27 +813,90 @@
                 <div>
                   <div class="field-label"><span class="k">Quality</span></div>
                   <div class="seg seg-full seg-sm" id="scn-qual-seg">
-                    <button class="active" data-scn-qual="draft" type="button">Draft</button>
-                    <button data-scn-qual="hq" type="button">HQ</button>
+                    <button class="active" data-scn-qual="draft" type="button">Fast</button>
+                    <button data-scn-qual="hq" type="button">High</button>
                   </div>
                 </div>
               </div>
               <div>
                 <div class="field-label"><span class="k">Length</span></div>
                 <div class="seg seg-full seg-sm" id="scn-dur-seg">
-                  <button class="active" data-scn-frames="97" type="button">4s · 97f</button>
-                  <button data-scn-frames="145" type="button">6s · 145f</button>
-                  <button data-scn-frames="193" type="button">8s · 193f</button>
+                  <button class="active" data-scn-frames="97" type="button">4 sec</button>
+                  <button data-scn-frames="145" type="button">6 sec</button>
+                  <button data-scn-frames="193" type="button">8 sec</button>
                 </div>
               </div>
               <div class="chk-row" id="scn-audio-row" role="checkbox" aria-checked="true" tabindex="0">
-                <span>Sync 48kHz Ambient Audio</span>
+                <span>Include Matching Sound</span>
                 <span class="chk-box checked" id="scn-audio-box">
                   <svg class="ico ico-sm" viewBox="0 0 12 12"><path d="M2 6l3 3 5-6" stroke-width="1.8"/></svg>
                 </span>
               </div>
-              <div class="scn-auto-line" id="scn-auto-models">Auto: selecting best local uncensored models…</div>
             </div>
+
+            <!-- Collapsed Advanced Settings (Technical Controls Hidden for Regular Users) -->
+            <details class="scn-advanced" id="scn-advanced-details">
+              <summary class="scn-advanced-summary">Advanced Settings</summary>
+              <div class="scn-advanced-body">
+                <div>
+                  <div class="field-label"><span class="k">Shot Model</span></div>
+                  <select class="select" id="scn-model-select">
+                    <option value="">Auto (Best Edit/Ref)</option>
+                  </select>
+                </div>
+                <div>
+                  <div class="field-label"><span class="k">Conditioning Mode</span></div>
+                  <div class="seg seg-full seg-sm" id="scn-i2i-mode-seg">
+                    <button class="active" data-scn-i2i="auto" type="button">Auto</button>
+                    <button data-scn-i2i="edit-reference" type="button">Edit Ref</button>
+                    <button data-scn-i2i="latent" type="button">Latent I2I</button>
+                  </div>
+                </div>
+                <div class="row-2" style="grid-template-columns:1fr 1fr 1fr;">
+                  <div>
+                    <div class="field-label"><span class="k">Strength</span></div>
+                    <input type="number" class="input mono" id="scn-strength" min="0.05" max="1" step="0.05" value="0.65" />
+                  </div>
+                  <div>
+                    <div class="field-label"><span class="k">Guidance</span></div>
+                    <input type="number" class="input mono" id="scn-guidance" min="0" max="10" step="0.5" value="0" />
+                  </div>
+                  <div>
+                    <div class="field-label"><span class="k">Steps</span></div>
+                    <input type="number" class="input mono" id="scn-steps" min="0" max="50" step="1" value="0" />
+                  </div>
+                </div>
+                <div>
+                  <div class="field-label"><span class="k">Precision</span></div>
+                  <select class="select" id="scn-quantize-select">
+                    <option value="">Default</option>
+                    <option value="0">Full (No Quantize)</option>
+                    <option value="8">8-bit</option>
+                    <option value="4">4-bit</option>
+                  </select>
+                </div>
+                <div>
+                  <div class="field-label"><span class="k">Base Seed</span></div>
+                  <div class="flex-row">
+                    <input type="number" class="input mono" id="scn-seed" min="0" step="1" value="424242" style="flex:1;" />
+                    <button class="btn btn-sm" id="scn-seed-rand" type="button">Rnd</button>
+                  </div>
+                </div>
+                <div class="chk-row" id="scn-seed-lock-row" role="checkbox" aria-checked="true" tabindex="0">
+                  <span>Lock Seed Across Batch</span>
+                  <span class="chk-box checked" id="scn-seed-lock-box">
+                    <svg class="ico ico-sm" viewBox="0 0 12 12"><path d="M2 6l3 3 5-6" stroke-width="1.8"/></svg>
+                  </span>
+                </div>
+                <div class="chk-row hidden" id="scn-angle-lora-row" role="checkbox" aria-checked="true" tabindex="0">
+                  <span>Auto Multi-Angle LoRA (Qwen Edit 2511)</span>
+                  <span class="chk-box checked" id="scn-angle-lora-box">
+                    <svg class="ico ico-sm" viewBox="0 0 12 12"><path d="M2 6l3 3 5-6" stroke-width="1.8"/></svg>
+                  </span>
+                </div>
+                <div class="scn-auto-line" id="scn-auto-models">Auto: selecting best local models…</div>
+              </div>
+            </details>
           </div>
 
           <div class="rail-footer">
@@ -822,9 +907,9 @@
               </div>
               <div class="prog-track" style="margin-top:5px;"><div class="prog-fill" id="scn-prog-fill"></div></div>
             </div>
-            <button class="btn btn-lg btn-full" id="scn-gen-beats-btn" type="button">1. Generate Shots</button>
+            <button class="btn btn-lg btn-full" id="scn-gen-beats-btn" type="button">1. Create Shot Pictures</button>
             <div class="flex-row">
-              <button class="btn btn-lg btn-primary" style="flex:1;" id="scn-render-btn" type="button">2. Make Dynamic Video</button>
+              <button class="btn btn-lg btn-primary" style="flex:1;" id="scn-render-btn" type="button">2. Make Scene Video</button>
               <button class="btn btn-lg btn-danger hidden" id="scn-stop-btn" type="button">Stop</button>
             </div>
           </div>
@@ -837,7 +922,7 @@
                 <button class="active" data-scn-view="storyboard" type="button">Storyboard</button>
                 <button data-scn-view="video" type="button">Video Output</button>
               </div>
-              <span class="tag strong" id="scn-stage-badge">3 SHOTS · 97F</span>
+              <span class="tag strong" id="scn-stage-badge">3 Shots &middot; 4.0s</span>
             </div>
             <div class="stage-bar-group">
               <button class="btn btn-sm btn-primary" id="scn-add-beat-btn" type="button">+ Add Shot</button>
@@ -845,7 +930,7 @@
           </div>
 
           <div class="scn-stage-scroll" id="scn-storyboard-view">
-            <input type="file" id="scn-beat-file-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
+            <input type="file" id="scn-beat-file-input" accept="image/png,image/jpeg,image/webp,.heic,.heif,image/heic,image/heif" class="hidden" />
             <div class="scn-beats-grid" id="scn-beats-grid"></div>
           </div>
 
@@ -898,6 +983,7 @@
               <div class="seg seg-full seg-sm" id="w3d-source-mode">
                 <button class="active" data-w3d-src="photo" type="button">Quick Photo</button>
                 <button data-w3d-src="room360" type="button">360° Room</button>
+                <button data-w3d-src="panorama" type="button">Panorama Room</button>
                 <button data-w3d-src="import" type="button">Import .PLY/.SPZ</button>
               </div>
 
@@ -906,10 +992,10 @@
                 <div class="muted" style="font-size:11px; line-height:1.4; margin-bottom:8px;">
                   Turn a single photo into an instant 3D Gaussian Splat (&lt;2s offline).
                 </div>
-                <input type="file" id="w3d-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
+                <input type="file" id="w3d-input" accept="image/png,image/jpeg,image/webp,.heic,.heif,image/heic,image/heif,.ply,.spz,video/mp4,video/quicktime,video/webm,.mp4,.mov,.m4v" multiple class="hidden" />
                 <div class="dropzone" id="w3d-drop" tabindex="0" role="button">
-                  <div>Drop a photo here or click to choose</div>
-                  <div class="dropzone-sub">PNG / JPG / WEBP · or paste with ⌘V</div>
+                  <div>Drop a photo, walkthrough video, or .PLY / .SPZ</div>
+                  <div class="dropzone-sub">PNG / JPG / HEIC · MP4 / MOV 360° Room · or .PLY / .SPZ</div>
                 </div>
                 <div class="source-card hidden" id="w3d-card">
                   <div class="source-thumb"><img id="w3d-src-img" alt="3D source photo" /></div>
@@ -933,7 +1019,7 @@
                 <div class="muted" style="font-size:11px; line-height:1.4; margin-bottom:8px;">
                   Drop a 30–60s room walkthrough video or 10–120 overlapping photos to build a true walkable 360° room on Apple Metal.
                 </div>
-                <input type="file" id="w3d-room-input" accept="video/mp4,video/quicktime,video/webm,image/png,image/jpeg,image/webp" multiple class="hidden" />
+                <input type="file" id="w3d-room-input" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.m4v,.webm,.mkv,.avi,image/png,image/jpeg,image/webp,.heic,.heif" multiple class="hidden" />
                 <div class="dropzone" id="w3d-room-drop" tabindex="0" role="button">
                   <div>Drop room video or 10+ photos</div>
                   <div class="dropzone-sub">MP4 / MOV walkthrough · or multi-select JPG/PNG</div>
@@ -950,6 +1036,27 @@
                 <div class="notice-row hidden" id="w3d-room-install-row" style="margin-top:8px;">
                   <span>360° Room Engine (Brush Metal + SfM) not installed</span>
                   <button class="btn btn-sm btn-primary" id="w3d-room-install-btn" type="button">Install Engine</button>
+                </div>
+              </div>
+
+              <!-- Single 360° Equirectangular Panorama -> Enclosed 3D Room -->
+              <div id="w3d-panorama-panel" class="hidden">
+                <div class="muted" style="font-size:11px; line-height:1.4; margin-bottom:8px;">
+                  Drop one equirectangular 360° photo to build an enclosed, walkable room on Apple Metal.
+                </div>
+                <input type="file" id="w3d-panorama-input" accept="image/png,image/jpeg,image/webp,.heic,.heif,image/heic,image/heif" class="hidden" />
+                <div class="dropzone" id="w3d-panorama-drop" tabindex="0" role="button">
+                  <div>Drop a 360° equirectangular photo</div>
+                  <div class="dropzone-sub">PNG / JPG / WEBP · equirectangular (2:1)</div>
+                </div>
+                <div class="mono muted hidden" id="w3d-panorama-status" style="font-size:11px; margin-top:6px;"></div>
+                <div style="margin-top:8px;">
+                  <div class="field-label"><span class="k">360° Quality</span></div>
+                  <div class="seg seg-full seg-sm" id="w3d-panorama-qual">
+                    <button data-pano-q="fast" type="button">Fast 6K</button>
+                    <button class="active" data-pano-q="balanced" type="button">Balanced 12K</button>
+                    <button data-pano-q="ultra" type="button">Ultra 20K</button>
+                  </div>
                 </div>
               </div>
 
@@ -1080,7 +1187,7 @@
 
           <div class="rail-body">
             <!-- Single Source Photo Dropzone / Card -->
-            <input type="file" id="enh-file-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
+            <input type="file" id="enh-file-input" accept="image/png,image/jpeg,image/webp,.heic,.heif,image/heic,image/heif,video/mp4,video/quicktime,video/webm,.mp4,.mov,.m4v" class="hidden" />
             <div class="dropzone" id="enh-dropzone" tabindex="0" role="button">
               <div>Drop a photo here or click to browse</div>
               <div class="dropzone-sub">PNG / JPG / WEBP · or paste with ⌘V</div>
@@ -1322,6 +1429,7 @@
               <button class="active" data-type="all" type="button">All</button>
               <button data-type="image" type="button">Images</button>
               <button data-type="video" type="button">Videos</button>
+              <button data-type="world_3d" type="button">3D</button>
             </div>
             <div class="seg seg-sm" id="gallery-qual-seg">
               <button class="active" data-qual="all" type="button">All</button>
@@ -1331,6 +1439,8 @@
           </div>
           <div class="toolbar-right">
             <span class="mono dim" style="font-size:11px;" id="gallery-count">--</span>
+            <input type="file" id="gallery-import-input" accept="image/*,video/*,.heic,.heif,.mp4,.mov,.m4v,.webm,.mkv,.avi,.ply,.spz" class="hidden" />
+            <button class="btn btn-sm btn-primary" id="gallery-import-btn" type="button">+ Import Media</button>
             <button class="btn btn-sm" id="gallery-refresh-btn" type="button">Refresh</button>
           </div>
         </div>
@@ -1510,7 +1620,7 @@
 
           <div class="smp-step">
             <div class="smp-step-label">1. Choose your photo</div>
-            <input type="file" id="smp-fix-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
+            <input type="file" id="smp-fix-input" accept="image/png,image/jpeg,image/webp,.heic,.heif,image/heic,image/heif,video/mp4,video/quicktime,video/webm,.mp4,.mov,.m4v" class="hidden" />
             <div class="smp-drop" id="smp-fix-drop" tabindex="0" role="button">
               <strong>Click here to choose a photo</strong>
               <span>or drag a photo into this box (or press ⌘V to paste)</span>
@@ -1626,11 +1736,11 @@
           </div>
 
           <div class="smp-step">
-            <div class="smp-step-label">1. Choose your photo</div>
-            <input type="file" id="smp-3d-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
+            <div class="smp-step-label">1. Choose a photo, room video, or .PLY / .SPZ 3D file</div>
+            <input type="file" id="smp-3d-input" accept="image/png,image/jpeg,image/webp,.heic,.heif,image/heic,image/heif,.ply,.spz,video/mp4,video/quicktime,video/webm,.mp4,.mov,.m4v" class="hidden" />
             <div class="smp-drop" id="smp-3d-drop" tabindex="0" role="button">
-              <strong>Click here to choose a photo</strong>
-              <span>or drag a photo into this box (or press ⌘V to paste)</span>
+              <strong>Click here to choose a photo, video, or 3D file</strong>
+              <span>PNG / JPG / HEIC · Walkthrough Video (360° Room) · or .PLY / .SPZ splat</span>
             </div>
             <div class="smp-picked hidden" id="smp-3d-src-card">
               <img id="smp-3d-src-img" alt="Selected photo for 3D" />
@@ -1708,11 +1818,11 @@
           </div>
 
           <div class="smp-step">
-            <div class="smp-step-label">1. Choose your photo</div>
-            <input type="file" id="smp-anim-input" accept="image/png,image/jpeg,image/webp" class="hidden" />
+            <div class="smp-step-label">1. Choose a photo or video clip</div>
+            <input type="file" id="smp-anim-input" accept="image/png,image/jpeg,image/webp,.heic,.heif,image/heic,image/heif,video/mp4,video/quicktime,video/webm,.mp4,.mov,.m4v,.webm" class="hidden" />
             <div class="smp-drop" id="smp-anim-drop" tabindex="0" role="button">
-              <strong>Click here to choose a photo</strong>
-              <span>or drag a photo into this box (or press ⌘V to paste)</span>
+              <strong>Click here to choose a photo or video clip</strong>
+              <span>PNG / JPG / HEIC · or MP4 / MOV to continue &amp; extend</span>
             </div>
             <div class="smp-picked hidden" id="smp-anim-src-card">
               <img id="smp-anim-src-img" alt="Selected photo to animate" />
@@ -1844,7 +1954,11 @@
           </div>
 
           <div class="smp-step">
-            <div class="smp-step-label">3. Describe your picture</div>
+            <div class="flex-between" style="gap:8px; margin-bottom:8px;">
+              <div class="smp-step-label" style="margin-bottom:0;">3. Describe your picture</div>
+              <input type="file" id="smp-pic-plus-input" accept="image/png,image/jpeg,image/webp,.heic,.heif,image/heic,image/heif" class="hidden" />
+              <button class="btn smp-btn-md" id="smp-pic-plus-btn" type="button">+ Reference Photo</button>
+            </div>
             <div class="smp-ref-banner hidden" id="smp-pic-ref-banner">
               <img id="smp-pic-ref-thumb" alt="Remix source" />
               <div class="smp-ref-meta">
@@ -1912,6 +2026,7 @@
             <option value="oldest">Oldest first</option>
             <option value="largest">Largest file</option>
           </select>
+          <button class="btn smp-btn-md btn-primary" id="smp-import-btn" type="button">+ Import</button>
         </div>
 
         <div class="smp-batch-bar hidden" id="smp-batch-bar">
@@ -2132,11 +2247,11 @@
   </div>
 
   <!-- Global Drop-Anywhere Sheet -->
-  <div class="gdrop-overlay hidden" id="global-drop-overlay" role="dialog" aria-label="Drop photo to start">
+  <div class="gdrop-overlay hidden" id="global-drop-overlay" role="dialog" aria-label="Drop photo, video, or 3D file to start">
     <div class="gdrop-panel">
       <div class="gdrop-head">
-        <h2>Drop photo into AI Media Studio</h2>
-        <p>Choose where to send your photo — 100% local on Apple Silicon.</p>
+        <h2>Drop photo, video, or 3D .PLY / .SPZ</h2>
+        <p>Choose where to send your file — 100% local on Apple Silicon.</p>
       </div>
       <div class="gdrop-grid">
         <div class="gdrop-zone" data-gdrop="fix">
@@ -2145,11 +2260,15 @@
         </div>
         <div class="gdrop-zone" data-gdrop="3d">
           <strong>Make a 3D Photo</strong>
-          <span>Turn into interactive 3D depth</span>
+          <span>Photo, 360° room video, or .PLY/.SPZ</span>
         </div>
         <div class="gdrop-zone" data-gdrop="animate">
           <strong>Bring to Life</strong>
-          <span>Animate with synchronized sound</span>
+          <span>Animate photo or extend video</span>
+        </div>
+        <div class="gdrop-zone" data-gdrop="import">
+          <strong>Import to Library</strong>
+          <span>Save photo, video, or 3D splat</span>
         </div>
       </div>
       <div class="gdrop-hint mono">Release on a box &middot; Press Esc to cancel</div>

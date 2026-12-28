@@ -87,6 +87,7 @@
     imgSelectedId: null,
     imgPromptPrev: null,
     imgQa: null,
+    imgCameraFinish: false,
 
     // Video state
     vidQuality: 'draft',
@@ -94,6 +95,7 @@
     vidAudio: true,
     vidI2VPath: '',
     vidEndPath: '',
+    vidUploadedVideo: null,
     vidSelectedId: null,
     vidPromptPrev: null,
     vidQa: null,
@@ -123,7 +125,7 @@
     galConfirmDelId: null,
 
     // Scene Director state
-    scene: _savedScene || {
+    scene: Object.assign({
       brief: '',
       preset: 'arc',
       mode: 'continuous',
@@ -131,6 +133,15 @@
       qual: 'draft',
       frames: 97,
       audio: true,
+      modelId: '',
+      i2iMode: 'auto',
+      strength: 0.65,
+      guidance: 0,
+      steps: 0,
+      quantize: '',
+      seed: 424242,
+      lockSeed: true,
+      useMultiAngleLora: true,
       anchorPath: '',
       anchorUrl: '',
       anchorName: '',
@@ -141,12 +152,12 @@
       selectedBeatIdx: 0,
       selectedVideoId: null,
       beats: JSON.parse(JSON.stringify(SCENE_PRESET_DEFAULTS.arc))
-    },
+    }, _savedScene || {}),
     scenePendingJobs: {},
     sceneUploadBeatIdx: null,
 
     // 3D World state
-    w3dSourceMode: 'photo', // 'photo' | 'room360' | 'import'
+    w3dSourceMode: 'photo', // 'photo' | 'room360' | 'panorama' | 'import'
     w3dSourcePath: '',
     w3dSourceUrl: '',
     w3dSourceName: '',
@@ -154,6 +165,8 @@
     w3dRoomVideoPath: '',
     w3dRoomPhotoPaths: [],
     w3dRoomQuality: 'balanced',
+    w3dPanoramaPath: '',
+    w3dPanoramaQuality: 'balanced',
     w3dSelectedId: null,
     w3dMotion: 'manual',
     w3dCamMode: 'orbit',
@@ -176,6 +189,7 @@
     smp3dUrl: '',
     smp3dName: '',
     smp3dMeta: '',
+    smp3dVideoPath: '',
     smp3dItem: null,
     smp3dMotion: 'sway',
     smp3dViewer: null,
@@ -184,6 +198,7 @@
     smpAnimUrl: '',
     smpAnimName: '',
     smpAnimMeta: '',
+    smpAnimVideoPath: '',
     smpAnimAudio: true,
     smpAnimResult: null,
     smpPicLook: 'candid unedited 35mm photograph, natural available light, authentic texture and natural imperfections, Kodak Portra 400 color science, shot on 50mm lens',
@@ -456,7 +471,15 @@
     else if (name === 'gallery') renderGalleryView();
   }
 
-  /* ---------------- Upload Helper ---------------- */
+  /* ---------------- Upload Helpers ---------------- */
+  function isSplatFile(f) {
+    return /\.(ply|spz)$/i.test(f?.name || '');
+  }
+
+  function isVideoFile(f) {
+    return (f?.type && f.type.startsWith('video/')) || /\.(mp4|mov|m4v|webm|mkv|avi)$/i.test(f?.name || '');
+  }
+
   async function uploadFile(file) {
     if (!file) return null;
     const fd = new FormData();
@@ -466,7 +489,91 @@
     return data;
   }
 
-  function wireDropzone(dropEl, inputEl, onUploaded) {
+  async function uploadVideoFile(file, importToLibrary = false) {
+    if (!file) return null;
+    toast(`Uploading video ${file.name || ''}…`);
+    const fd = new FormData();
+    fd.append('file', file);
+    const url = importToLibrary ? '/api/upload/video?import_to_library=true' : '/api/upload/video';
+    const data = await api(url, { method: 'POST', body: fd });
+    const dur = data.duration_sec ? ` · ${Number(data.duration_sec).toFixed(1)}s` : '';
+    toast(`Uploaded ${file.name || 'video'} (${data.width}×${data.height}${dur})`, 'ok');
+    return data;
+  }
+
+  async function importSplatDirectly(file) {
+    if (!file) return null;
+    const fd = new FormData();
+    fd.append('file', file);
+    toast(`Importing ${file.name || '3D splat'}…`);
+    const item = await api('/api/world/import-splat', { method: 'POST', body: fd });
+    await refreshHistory();
+    toast(`Imported ${file.name || 'splat'} (${Math.round((item.gaussian_count || 0) / 1000)}k splats).`, 'ok');
+    return item;
+  }
+
+  async function importMediaFile(file) {
+    if (!file) return null;
+    toast(`Importing ${file.name || 'media'}…`);
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await api('/api/import/media', { method: 'POST', body: fd });
+    await refreshHistory();
+    const label = res.media_type === 'world_3d' ? '3D splat' : res.media_type === 'video' ? 'video' : 'photo';
+    toast(`Imported ${label}: ${file.name || ''}`, 'ok');
+    return res;
+  }
+
+  async function routeDroppedFiles(files, onUploaded, opts = {}) {
+    const list = Array.from(files || []).filter(Boolean);
+    if (!list.length) return;
+    if (list.length > 1 && typeof opts.onMultiFiles === 'function') {
+      await opts.onMultiFiles(list);
+      return;
+    }
+    const f = list[0];
+    if (isSplatFile(f)) {
+      if (typeof opts.onSplat === 'function') {
+        await opts.onSplat(f);
+      } else {
+        const item = await importSplatDirectly(f);
+        if (item) {
+          if (state.uiMode === 'simple') {
+            state.smp3dItem = item;
+            openSimpleView('task', '3d');
+            await loadSimple3dItem(item);
+          } else {
+            state.w3dLoadedUrl = '';
+            state.w3dSelectedId = item.id;
+            switchTab('world');
+            await loadWorldItem(item);
+            renderWorldStripAndAutoLoad();
+          }
+        }
+      }
+      return;
+    }
+    if (isVideoFile(f)) {
+      if (typeof opts.onVideo === 'function') {
+        await opts.onVideo(f);
+      } else {
+        const vr = await uploadVideoFile(f, false);
+        if (vr && typeof onUploaded === 'function') {
+          onUploaded({
+            ...vr,
+            path: vr.last_frame_path || vr.first_frame_path,
+            url: vr.last_frame_url || vr.first_frame_url,
+            is_video: true
+          });
+        }
+      }
+      return;
+    }
+    const res = await uploadFile(f);
+    if (res && typeof onUploaded === 'function') onUploaded(res);
+  }
+
+  function wireDropzone(dropEl, inputEl, onUploaded, opts = {}) {
     dropEl.addEventListener('click', () => inputEl.click());
     dropEl.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); inputEl.click(); }
@@ -475,23 +582,22 @@
     dropEl.addEventListener('dragleave', () => dropEl.classList.remove('dragover'));
     dropEl.addEventListener('drop', async (e) => {
       e.preventDefault();
+      e.stopPropagation();
       dropEl.classList.remove('dragover');
-      const f = e.dataTransfer?.files?.[0];
-      if (!f) return;
+      const files = e.dataTransfer?.files;
+      if (!files || !files.length) return;
       try {
-        const res = await uploadFile(f);
-        if (res) onUploaded(res);
+        await routeDroppedFiles(files, onUploaded, opts);
       } catch (err) {
         toast(`Upload failed: ${err.message}`, 'danger');
       }
     });
     inputEl.addEventListener('change', async () => {
-      const f = inputEl.files?.[0];
+      const files = Array.from(inputEl.files || []);
       inputEl.value = '';
-      if (!f) return;
+      if (!files.length) return;
       try {
-        const res = await uploadFile(f);
-        if (res) onUploaded(res);
+        await routeDroppedFiles(files, onUploaded, opts);
       } catch (err) {
         toast(`Upload failed: ${err.message}`, 'danger');
       }
@@ -778,6 +884,7 @@
       toast(`Stop failed: ${err.message}`, 'danger');
     }
   }
+  window.killActiveJob = killActiveJob;
 
   let _onlineConfirmResolver = null;
 
@@ -1814,7 +1921,8 @@
             seed: seed >= 0 ? seed + i : -1,
             input_image: state.imgI2IPath || '',
             image_strength: imageStrength,
-            guidance
+            guidance,
+            real_camera_finish: !!state.imgCameraFinish
           })
         });
         if (res.queued) {
@@ -1966,8 +2074,46 @@
     renderVideoStageAndStrip();
   }
 
+  function renderVidUploadedVideoCard() {
+    const card = $('vid-uploaded-video-card');
+    if (!card) return;
+    const uv = state.vidUploadedVideo;
+    if (!uv) {
+      card.classList.add('hidden');
+      return;
+    }
+    card.classList.remove('hidden');
+    const thumb = $('vid-uploaded-video-thumb');
+    if (thumb) thumb.src = (uv.action === 'first' ? uv.first_frame_url : uv.last_frame_url) || '';
+    $('vid-uploaded-video-name').textContent = uv.original_name || uv.filename || 'video.mp4';
+    const modeLbl = uv.action === 'extend' ? 'Extend clip' : (uv.action === 'first' ? '1st frame I2V' : 'Last frame I2V');
+    $('vid-uploaded-video-meta').textContent = `${uv.width}×${uv.height}${uv.duration_sec ? ` · ${uv.duration_sec}s` : ''} · ${modeLbl}`;
+    $('vid-uv-extend-btn')?.classList.toggle('btn-primary', uv.action === 'extend');
+    $('vid-uv-first-btn')?.classList.toggle('btn-primary', uv.action === 'first');
+    $('vid-uv-last-btn')?.classList.toggle('btn-primary', uv.action === 'last');
+  }
+
+  function setVidUploadedVideoAction(action) {
+    const uv = state.vidUploadedVideo;
+    if (!uv) return;
+    uv.action = action;
+    if (action === 'first' || action === 'last') {
+      state.vidI2VPath = action === 'first' ? uv.first_frame_path : uv.last_frame_path;
+      const url = action === 'first' ? uv.first_frame_url : uv.last_frame_url;
+      $('vid-i2v-drop').classList.add('hidden');
+      $('vid-i2v-card').classList.remove('hidden');
+      $('vid-i2v-thumb').src = url;
+      $('vid-i2v-name').textContent = `${uv.original_name || uv.filename} (${action})`;
+      $('vid-i2v-meta').textContent = `${uv.width}×${uv.height}`;
+      updateVideoResReadout();
+    }
+    renderVidUploadedVideoCard();
+  }
+
   async function runVideoGenerate() {
-    const prompt = $('vid-prompt').value.trim();
+    const uv = state.vidUploadedVideo;
+    const isExtend = !!(uv && uv.action === 'extend' && uv.video_path);
+    const prompt = $('vid-prompt').value.trim() || (isExtend ? 'Continue the scene smoothly with natural motion' : '');
     if (!prompt) { toast('Enter a video or motion prompt first.', 'danger'); $('vid-prompt').focus(); return; }
     const modelId = $('vid-model-select').value;
     const m = modelById(modelId);
@@ -1982,26 +2128,47 @@
     const [width, height] = getVideoTargetDims();
 
     try {
-      const res = await api('/api/generate/video', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt,
-          model: modelId,
-          lora,
-          lora_scale: loraScale,
-          sync_audio: !!state.vidAudio && !!m.supports_audio,
-          draft_preview: state.vidQuality === 'draft',
-          width,
-          height,
-          frames,
-          strength,
-          seed,
-          image_path: state.vidI2VPath || '',
-          end_image_path: state.vidEndPath || ''
-        })
-      });
-      handleJobSubmission(res, `Generating video (${shortModelName(modelId)})...`, () => {
+      let res;
+      let jobLabel;
+      if (isExtend) {
+        const extSec = Math.max(1.0, Math.min(8.0, (frames - 1) / 24));
+        res = await api('/api/generate/video-extend', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            video_path: uv.video_path,
+            prompt,
+            model: modelId,
+            sync_audio: !!state.vidAudio && !!m.supports_audio,
+            draft_preview: state.vidQuality === 'draft',
+            extend_sec: extSec,
+            seed
+          })
+        });
+        jobLabel = `Extending video (+${extSec.toFixed(1)}s, ${shortModelName(modelId)})...`;
+      } else {
+        res = await api('/api/generate/video', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt,
+            model: modelId,
+            lora,
+            lora_scale: loraScale,
+            sync_audio: !!state.vidAudio && !!m.supports_audio,
+            draft_preview: state.vidQuality === 'draft',
+            width,
+            height,
+            frames,
+            strength,
+            seed,
+            image_path: state.vidI2VPath || '',
+            end_image_path: state.vidEndPath || ''
+          })
+        });
+        jobLabel = `Generating video (${shortModelName(modelId)})...`;
+      }
+      handleJobSubmission(res, jobLabel, () => {
         const newest = state.history.find((h) => h.media_type === 'video');
         if (newest) state.vidSelectedId = newest.id;
         renderVideoStageAndStrip();
@@ -2017,7 +2184,8 @@
     const raw = ta.value.trim();
     if (!raw) { toast('Enter a short prompt first.', 'danger'); ta.focus(); return; }
 
-    const presetId = $(isImg ? 'img-preset-select' : 'vid-preset-select').value || (isImg ? 'img_auto' : 'auto');
+    let presetId = $(isImg ? 'img-preset-select' : 'vid-preset-select').value || (isImg ? 'img_auto' : 'auto');
+    if (isImg && state.imgCameraFinish && presetId === 'img_auto') presetId = 'img_true_camera';
     const mediaType = isImg ? 'image' : (state.vidI2VPath ? 'i2v' : 'video');
     const syncAudio = !isImg && !!state.vidAudio;
 
@@ -2047,17 +2215,104 @@
     LS.set('studio_scene_v1', JSON.stringify(state.scene));
   }
 
-  function pickBestSceneImageModel() {
-    const cached = state.models.filter((m) => m.downloaded && m.role === 'checkpoint' && m.supports_t2i);
+  // Identity-lock (2026-12-27): scene beats are reference edits, not t2i.
+  // Prefer edit-capable non-base models; base/uncensored checkpoints drift
+  // (melting faces) and must never win just for being smallest-RAM.
+  function sceneImageModelScore(m) {
+    const id = ((m.family || '') + ' ' + (m.id || '')).toLowerCase();
+    const isBase = /-base-|base-9b|base_/.test(id);
+    let score = 0;
+    if (/qwen.*image.*edit|image-edit/.test(id)) score -= 100;
+    else if (/flux\.?2|klein/.test(id) && !isBase) score -= 80;
+    else if (/flux\.?2|klein/.test(id)) score -= 60; // base Klein: edit-capable, HQ-only fallback (still beats t2i i2i near-copies)
+    else if (/z-image|krea/.test(id)) score += 10; // t2i-first, weaker edit identity
+    if (m.unfiltered) score += 30;
+    if (/uncensored|abliterated|unfiltered/.test(id)) score += 20;
+    // Within a tier prefer the larger/higher-quality checkpoint, capped so
+    // RAM never outweighs the edit/base/unfiltered tiers above.
+    score -= Math.min(10, (m.est_ram_gb || 0) / 2);
+    return score;
+  }
+
+  const SCENE_ANGLE_DELTAS = {
+    'FRONT': 'Original front reference frame.',
+    '3/4 TURN': 'Rotate camera 45 degrees right to a front-right three-quarter view, eye-level medium shot.',
+    'PROFILE': 'Rotate camera 90 degrees right to a side profile view, eye-level medium shot.',
+    'OVER-SHLDR': 'Rotate camera 135 degrees behind the right shoulder to a three-quarter rear view, elevated medium shot.'
+  };
+  const SCENE_ANGLE_LORA_CUES = {
+    'FRONT': '<sks> front view eye-level shot medium shot',
+    '3/4 TURN': '<sks> front-left quarter view eye-level shot close-up',
+    'PROFILE': '<sks> right side view eye-level shot medium shot',
+    'OVER-SHLDR': '<sks> back-right quarter view elevated shot medium shot'
+  };
+
+  function stripScenePromptBoilerplate(prompt, brief = '') {
+    let text = String(prompt || '').trim();
+    if (!text) return '';
+    if (text.startsWith('<sks>')) return text.replace(/\s{2,}/g, ' ').trim();
+    text = text
+      .replace(/Same exact character[^.]*change ONLY camera angle\.?\s*/gi, ' ')
+      .replace(/\s*Keep full head[^.]*no extra limbs\/hair\.?/gi, ' ')
+      .replace(/\s*\bno melting[^.]*\.?/gi, ' ');
+    const sum = String(brief || '').trim();
+    if (sum && sum.length >= 4) {
+      const bare = sum.replace(/\.+$/, '').trim();
+      for (const cand of [sum, `${bare}.`, bare]) {
+        if (cand && cand.length >= 4) {
+          const esc = cand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          text = text.replace(new RegExp(esc, 'gi'), ' ');
+        }
+      }
+    }
+    return text
+      .replace(/\.{2,}/g, '.')
+      .replace(/\s{2,}/g, ' ')
+      .replace(/^[\s.,;:·\-]+/, '')
+      .replace(/[\s,;:\-]+\.?$/, '')
+      .trim();
+  }
+
+  function findCachedMultiAngleLora() {
+    return state.models.find((m) => m.downloaded && m.role === 'lora'
+      && /multiple[-_ ]?angles/i.test(String(m.id || '') + ' ' + String(m.name || ''))) || null;
+  }
+
+  function pickBestSceneImageModel(forBeat = false) {
+    if (state.scene.modelId) {
+      const chosen = state.models.find((m) => m.downloaded && m.role === 'checkpoint' && m.id === state.scene.modelId);
+      if (chosen) return chosen;
+    }
+    const cached = state.models.filter((m) => m.downloaded && m.role === 'checkpoint'
+      && (m.supports_t2i || (forBeat && (m.supports_i2i || /edit/i.test(m.id || '')))));
     if (!cached.length) return null;
-    cached.sort((a, b) => {
-      const af = /flux\.?2|klein/i.test((a.family || '') + ' ' + (a.id || '')) ? 0 : 1;
-      const bf = /flux\.?2|klein/i.test((b.family || '') + ' ' + (b.id || '')) ? 0 : 1;
-      if (af !== bf) return af - bf;
-      if (!!a.unfiltered !== !!b.unfiltered) return a.unfiltered ? -1 : 1;
-      return (a.est_ram_gb || 16) - (b.est_ram_gb || 16);
-    });
+    cached.sort((a, b) => (sceneImageModelScore(a) - sceneImageModelScore(b))
+      || String(a.id || '').localeCompare(String(b.id || '')));
     return cached[0];
+  }
+
+  async function sceneBeatDims() {
+    const longEdge = state.scene.qual === 'hq' ? 768 : 512;
+    const snap = (v) => Math.max(256, Math.round(v / 32) * 32);
+    if (state.scene.anchorUrl) {
+      try {
+        const dims = await new Promise((resolve) => {
+          const img = new Image();
+          const timer = setTimeout(() => resolve(null), 2500);
+          img.onload = () => { clearTimeout(timer); resolve([img.naturalWidth, img.naturalHeight]); };
+          img.onerror = () => { clearTimeout(timer); resolve(null); };
+          img.src = state.scene.anchorUrl;
+        });
+        if (dims && dims[0] > 0 && dims[1] > 0) {
+          const ratio = dims[0] / dims[1];
+          if (ratio > 0.9 && ratio < 1.1) return [longEdge, longEdge]; // square anchor
+          return ratio >= 1 ? [longEdge, snap(longEdge / ratio)] : [snap(longEdge * ratio), longEdge];
+        }
+      } catch {}
+    }
+    // Quick-angles (sheet) beats match the square anchor framing.
+    if (state.scene.preset === 'sheet') return [longEdge, longEdge];
+    return getSceneDims(false);
   }
 
   function pickBestSceneVideoModel() {
@@ -2143,14 +2398,51 @@
     $('scn-audio-row').setAttribute('aria-checked', String(!!s.audio));
     $('scn-audio-box').innerHTML = s.audio ? '<svg class="ico ico-sm" viewBox="0 0 12 12"><path d="M2 6l3 3 5-6" stroke-width="1.8"/></svg>' : '';
 
-    const imgM = pickBestSceneImageModel();
+    const modelSel = $('scn-model-select');
+    if (modelSel) {
+      const cachedImg = state.models
+        .filter((m) => m.downloaded && m.role === 'checkpoint' && (m.supports_t2i || m.supports_i2i || /edit/i.test(m.id || '')))
+        .sort((a, b) => (sceneImageModelScore(a) - sceneImageModelScore(b)) || String(a.id || '').localeCompare(String(b.id || '')));
+      const opts = ['<option value="">Auto (Best Edit/Ref)</option>']
+        .concat(cachedImg.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(shortModelName(m.id))}</option>`));
+      modelSel.innerHTML = opts.join('');
+      modelSel.value = cachedImg.some((m) => m.id === s.modelId) ? s.modelId : '';
+    }
+    document.querySelectorAll('#scn-i2i-mode-seg button').forEach((b) => {
+      b.classList.toggle('active', b.dataset.scnI2i === (s.i2iMode || 'auto'));
+    });
+    const strEl = $('scn-strength');
+    if (strEl && document.activeElement !== strEl) strEl.value = String(Number(s.strength || 0.65));
+    const guiEl = $('scn-guidance');
+    if (guiEl && document.activeElement !== guiEl) guiEl.value = String(Number(s.guidance || 0));
+    const stpEl = $('scn-steps');
+    if (stpEl && document.activeElement !== stpEl) stpEl.value = String(Number(s.steps || 0));
+    const qSel = $('scn-quantize-select');
+    if (qSel) qSel.value = s.quantize === undefined || s.quantize === null ? '' : String(s.quantize);
+    const seedEl = $('scn-seed');
+    if (seedEl && document.activeElement !== seedEl) seedEl.value = String(Number.isFinite(Number(s.seed)) ? Math.floor(Number(s.seed)) : 424242);
+    const lockChecked = s.lockSeed !== false;
+    $('scn-seed-lock-box')?.classList.toggle('checked', lockChecked);
+    $('scn-seed-lock-row')?.setAttribute('aria-checked', String(lockChecked));
+    if ($('scn-seed-lock-box')) $('scn-seed-lock-box').innerHTML = lockChecked ? '<svg class="ico ico-sm" viewBox="0 0 12 12"><path d="M2 6l3 3 5-6" stroke-width="1.8"/></svg>' : '';
+
+    const imgM = pickBestSceneImageModel(true);
+    const isQwenEdit2511 = !!(imgM && /qwen[-_ ]?image[-_ ]?edit[-_ ]?2511/i.test(String(imgM.id || '')));
+    const maLora = findCachedMultiAngleLora();
+    const showMaLora = isQwenEdit2511 && !!maLora;
+    $('scn-angle-lora-row')?.classList.toggle('hidden', !showMaLora);
+    const maChecked = s.useMultiAngleLora !== false;
+    $('scn-angle-lora-box')?.classList.toggle('checked', maChecked);
+    $('scn-angle-lora-row')?.setAttribute('aria-checked', String(maChecked));
+    if ($('scn-angle-lora-box')) $('scn-angle-lora-box').innerHTML = maChecked ? '<svg class="ico ico-sm" viewBox="0 0 12 12"><path d="M2 6l3 3 5-6" stroke-width="1.8"/></svg>' : '';
+
     const vidM = pickBestSceneVideoModel();
-    $('scn-auto-models').textContent = `Shots: ${imgM ? shortModelName(imgM.id) : 'None cached'} · Video: ${vidM ? shortModelName(vidM.id) : 'None cached'}`;
+    $('scn-auto-models').textContent = `Shots: ${imgM ? shortModelName(imgM.id) : 'None cached'}${showMaLora && maChecked ? ' + Angles LoRA' : ''} · Video: ${vidM ? shortModelName(vidM.id) : 'None cached'}`;
     const qBtn = $('scn-quick-angles-btn');
     if (qBtn) {
       qBtn.textContent = hasAnchor
-        ? 'Generate All Angles (Uses Current Photo)'
-        : 'Generate All Angles from Photo';
+        ? 'Make 4 Angles (Uses Current Photo)'
+        : 'Make 4 Angles from 1 Photo';
     }
   }
 
@@ -2159,39 +2451,37 @@
     const grid = $('scn-beats-grid');
     const n = s.beats.length;
     grid.innerHTML = s.beats.map((b, i) => {
-      const fIdx = scnFrameIndex(i, n, s.frames);
-      const isLast = i === n - 1 && n > 1;
-      const fLabel = i === 0 ? 'F0' : (isLast ? `LAST (${fIdx})` : `F${fIdx}`);
       const sel = i === s.selectedBeatIdx ? 'selected' : '';
+      const isOrig = i === 0 && b.imagePath && s.anchorPath && b.imagePath === s.anchorPath;
+      const statusLabel = isOrig ? 'ORIGINAL' : (b.imageUrl ? 'READY' : 'WAITING');
+      const statusCls = isOrig ? 'ok' : (b.imageUrl ? 'signal' : '');
       const artHtml = b.imageUrl
-        ? `<img src="${escapeHtml(b.imageUrl)}" alt="Shot ${i + 1}" /><span class="scn-beat-chip">${fLabel}</span>`
-        : `<div class="scn-beat-empty"><span>${fLabel} · No image yet</span><button class="btn btn-sm" type="button" data-scn-act="upload" data-idx="${i}">Upload Photo</button></div>`;
+        ? `<img src="${escapeHtml(b.imageUrl)}" alt="Shot ${i + 1}" /><span class="scn-beat-chip">Shot ${i + 1}</span>`
+        : `<div class="scn-beat-empty"><span>Shot ${i + 1} · Waiting</span><button class="btn btn-sm" type="button" data-scn-act="upload" data-idx="${i}">Upload Photo</button></div>`;
       return `
         <article class="scn-beat-card ${sel}" data-scn-beat="${i}">
           <div class="scn-beat-head">
             <div class="scn-beat-title">
-              <span style="color:var(--signal);">SHOT ${i + 1}</span>
+              <span style="color:var(--signal);">Shot ${i + 1}</span>
               <span class="tag strong">${escapeHtml(b.shot || 'SHOT')}</span>
-              <span class="dim">${fLabel}</span>
             </div>
-            <span class="tag ${b.binding === 'replace' ? 'ok' : 'signal'}">${escapeHtml(String(b.binding || 'guide').toUpperCase())} ${Number(b.strength || 0.75).toFixed(2)}</span>
+            <span class="tag ${statusCls}">${statusLabel}</span>
           </div>
-          <div class="scn-beat-art">${artHtml}</div>
+          <div class="scn-beat-art${s.preset === 'sheet' || s.aspect === '1:1' ? ' is-square' : ''}">${artHtml}</div>
           <div class="scn-beat-body">
             <div>
-              <div class="field-label"><span class="k">What This Shot Shows</span></div>
-              <textarea class="textarea" data-scn-field="prompt" data-idx="${i}" placeholder="Leave blank or click Auto-Write Shots…">${escapeHtml(b.prompt || '')}</textarea>
+              <div class="field-label"><span class="k">Camera Angle / Shot</span></div>
+              <textarea class="textarea" data-scn-field="prompt" data-idx="${i}" placeholder="Leave blank or click Write Shots…">${escapeHtml(b.prompt || '')}</textarea>
             </div>
             <div>
-              <div class="field-label"><span class="k">How It Moves Into Next Shot</span></div>
-              <textarea class="textarea" style="min-height:34px;" data-scn-field="relay" data-idx="${i}" placeholder="Camera and subject motion bridge…">${escapeHtml(b.relay || '')}</textarea>
+              <div class="field-label"><span class="k">Move to Next Shot</span></div>
+              <textarea class="textarea" style="min-height:34px;" data-scn-field="relay" data-idx="${i}" placeholder="How the camera moves…">${escapeHtml(b.relay || '')}</textarea>
             </div>
           </div>
           <div class="scn-beat-foot">
             <div class="flex-row">
-              <button class="btn btn-sm" type="button" data-scn-act="regen" data-idx="${i}">${b.imageUrl ? 'Regen' : 'Generate'}</button>
+              <button class="btn btn-sm" type="button" data-scn-act="regen" data-idx="${i}">${b.imageUrl ? 'Redo' : 'Create'}</button>
               <button class="btn btn-sm" type="button" data-scn-act="upload" data-idx="${i}">Upload</button>
-              <button class="btn btn-sm" type="button" data-scn-act="strength" data-idx="${i}">Str ${Number(b.strength || 0.75).toFixed(2)}</button>
             </div>
             <div class="flex-row">
               <button class="btn btn-sm" type="button" data-scn-act="left" data-idx="${i}" ${i === 0 ? 'disabled' : ''}>&lt;</button>
@@ -2251,18 +2541,17 @@
     const s = state.scene;
     const n = s.beats.length;
     const secs = ((s.frames - 1) / 24).toFixed(1);
-    $('scn-stage-badge').textContent = `${n} SHOTS · ${s.frames}F`;
-    $('scn-tl-summary').textContent = `TIMELINE · ${s.frames}f @ 24fps · ${secs}s`;
+    $('scn-stage-badge').textContent = `${n} Shots · ${secs}s`;
+    $('scn-tl-summary').textContent = `Scene Flow · ${secs} seconds`;
     $('scn-tl-note').textContent = s.mode === 'cuts'
-      ? 'Scene Cuts · pairwise I2V auto-stitched with bundled ffmpeg'
-      : 'Smooth Single Shot · start strong, middle soft, end anchored';
+      ? 'Quick Cuts · stitched together automatically'
+      : 'Smooth Shot · blends continuously between shots';
 
     $('scn-tl-segments').innerHTML = s.beats.map((b) => `<div class="scn-tl-seg"><span class="truncate">${escapeHtml(b.relay || b.shot || '')}</span></div>`).join('');
     $('scn-tl-pins').innerHTML = s.beats.map((b, i) => {
       const pct = n <= 1 ? 0 : (i / (n - 1)) * 100;
       const isEnd = i === n - 1;
-      const fIdx = scnFrameIndex(i, n, s.frames);
-      const label = i === 0 ? 'S1 · F0' : (isEnd ? `S${i + 1} · LAST` : `S${i + 1} · F${fIdx}`);
+      const label = `Shot ${i + 1}`;
       return `<div class="scn-tl-pin ${isEnd ? 'is-end' : ''}" data-scn-pin="${i}" style="left:calc(${pct}% ${isEnd ? '- 2px' : ''});"><span class="scn-tl-pin-label">${label}</span></div>`;
     }).join('');
     $('scn-tl-pins').querySelectorAll('[data-scn-pin]').forEach((p) => {
@@ -2417,16 +2706,55 @@
   }
 
   async function queueSingleSceneBeat(idx) {
-    const model = pickBestSceneImageModel();
+    const model = pickBestSceneImageModel(true);
     if (!model) { toast('Download an image model first.', 'danger'); return; }
     const beat = state.scene.beats[idx];
     if (!beat) return;
-    const prompt = (beat.prompt || '').trim() || $('scn-brief').value.trim();
-    if (!prompt) { toast(`Add a prompt for Shot ${idx + 1} or Scene Brief.`, 'danger'); return; }
+    const beatPrompt = (beat.prompt || '').trim();
+    const brief = (state.scene.subjectSummary || $('scn-brief').value || state.scene.brief || '').trim();
+    const shotKey = String(beat.shot || '').toUpperCase().trim();
     const refs = [];
     if (state.scene.anchorPath) refs.push(state.scene.anchorPath);
     if (state.scene.locPath) refs.push(state.scene.locPath);
-    const [w, h] = getSceneDims(false);
+
+    const modelIdLow = String(model.id || '').toLowerCase();
+    const isBase = /-base-|base-9b|base_/.test(modelIdLow);
+    const isEdit = /qwen.*image.*edit|image-edit/.test(modelIdLow);
+    const isQwenEdit2511 = /qwen[-_ ]?image[-_ ]?edit[-_ ]?2511/i.test(modelIdLow);
+    const maLora = isQwenEdit2511 && state.scene.useMultiAngleLora !== false ? findCachedMultiAngleLora() : null;
+    const angleCue = beat.angleCue || SCENE_ANGLE_LORA_CUES[shotKey] || '';
+
+    let prompt = '';
+    let lora = '';
+    let loraScale = 0.85;
+    if (refs.length > 0) {
+      if (maLora && angleCue) {
+        lora = maLora.id;
+        loraScale = 1.0;
+        prompt = beatPrompt.startsWith('<sks>') ? beatPrompt : angleCue;
+      } else {
+        prompt = stripScenePromptBoilerplate(beatPrompt, brief) || SCENE_ANGLE_DELTAS[shotKey] || beatPrompt;
+      }
+    } else {
+      prompt = beatPrompt || brief;
+    }
+    if (!prompt) { toast(`Add a prompt for Shot ${idx + 1} or Scene Brief.`, 'danger'); return; }
+
+    const [w, h] = await sceneBeatDims();
+    let autoSteps = isEdit ? 20 : (isBase ? 20 : 12);
+    if (state.scene.qual === 'hq') autoSteps = Math.max(autoSteps, isBase ? 28 : (isEdit ? 24 : 20));
+    const steps = Number(state.scene.steps) > 0 ? Math.floor(Number(state.scene.steps)) : autoSteps;
+    const reqGuidance = Number(state.scene.guidance) || 0;
+    const guidance = reqGuidance > 0 ? reqGuidance : (isEdit ? 4.0 : (isBase ? 3.5 : 0));
+    const baseSeed = Number.isFinite(Number(state.scene.seed)) && Number(state.scene.seed) >= 0
+      ? Math.floor(Number(state.scene.seed))
+      : 424242;
+    const seed = state.scene.lockSeed !== false ? baseSeed : (baseSeed + idx);
+    const quantize = state.scene.quantize === '' || state.scene.quantize === undefined || state.scene.quantize === null
+      ? null
+      : Number(state.scene.quantize);
+    const strength = Number(beat.strength || state.scene.strength || 0.65);
+
     try {
       const res = await api('/api/scene/beat-image', {
         method: 'POST',
@@ -2434,10 +2762,20 @@
         body: JSON.stringify({
           prompt,
           model: model.id,
+          lora,
+          lora_scale: loraScale,
           reference_images: refs,
-          draft_preview: state.scene.qual !== 'hq',
+          draft_preview: false,
           width: w,
-          height: h
+          height: h,
+          steps,
+          seed,
+          i2i_mode: state.scene.i2iMode || 'auto',
+          quantize,
+          image_strength: strength,
+          guidance,
+          shot: beat.shot || '',
+          subject_summary: brief
         })
       });
       state.scenePendingJobs[res.job_id] = { kind: 'beat', beatIdx: idx };
@@ -2471,7 +2809,7 @@
       $('scn-quick-angles-input').click();
       return;
     }
-    const model = pickBestSceneImageModel();
+    const model = pickBestSceneImageModel(true);
     if (!model) {
       toast('Download an image model first.', 'danger');
       return;
@@ -2489,6 +2827,7 @@
         })
       });
       state.scene.preset = 'sheet';
+      if (res.subject_summary) state.scene.subjectSummary = res.subject_summary;
       if (!$('scn-brief').value.trim() && res.subject_summary) {
         state.scene.brief = res.subject_summary;
       }
@@ -2496,8 +2835,9 @@
       state.scene.beats = list.map((b, i) => ({
         shot: b.shot || 'ANGLE',
         binding: b.binding || (i === 0 ? 'replace' : 'guide'),
-        strength: Number(b.strength || (i === 0 ? 0.95 : i === list.length - 1 ? 0.90 : 0.75)),
+        strength: Number(b.strength || (i === 0 ? 0.95 : 0.65)),
         prompt: b.prompt || '',
+        angleCue: b.angle_cue || '',
         relay: b.relay || '',
         imagePath: (b.uses_original || i === 0) ? state.scene.anchorPath : '',
         imageUrl: (b.uses_original || i === 0) ? state.scene.anchorUrl : ''
@@ -2624,6 +2964,7 @@
     const mode = state.w3dSourceMode || 'photo';
     $('w3d-photo-panel')?.classList.toggle('hidden', mode !== 'photo');
     $('w3d-room-panel')?.classList.toggle('hidden', mode !== 'room360');
+    $('w3d-panorama-panel')?.classList.toggle('hidden', mode !== 'panorama');
     $('w3d-import-panel')?.classList.toggle('hidden', mode !== 'import');
 
     const genBtn = $('w3d-gen-btn');
@@ -2634,6 +2975,15 @@
       $('w3d-engine-tag').textContent = ready ? 'METAL BRUSH · READY' : 'SETUP NEEDED';
       $('w3d-engine-tag').className = 'tag ' + (ready ? 'ok' : 'signal');
       if (genBtn) { genBtn.textContent = 'Build 360° Room'; genBtn.classList.remove('hidden'); }
+      return;
+    }
+    if (mode === 'panorama') {
+      const rt = state.runtimes?.room360;
+      const ready = !!(rt && rt.installed);
+      $('w3d-room-install-row')?.classList.toggle('hidden', ready);
+      $('w3d-engine-tag').textContent = ready ? 'METAL BRUSH · READY' : 'SETUP NEEDED';
+      $('w3d-engine-tag').className = 'tag ' + (ready ? 'ok' : 'signal');
+      if (genBtn) { genBtn.textContent = 'Build Panorama Room'; genBtn.classList.remove('hidden'); }
       return;
     }
     if (mode === 'import') {
@@ -2665,10 +3015,13 @@
     $('w3d-to-video-btn').disabled = !enabled;
     $('w3d-to-scene-btn').disabled = !enabled;
     $('w3d-export-mp4-btn').disabled = !enabled;
-    const isPly = !!(item && ((item.ply_url || item.output_url || '').toLowerCase().endsWith('.ply')));
+    const activeUrl = (item && (item.ply_url || item.spz_url || item.output_url)) || plyUrl || '';
+    const lowUrl = activeUrl.toLowerCase();
+    const isPly = !!(item && (item.ply_url || item.output_url || '').toLowerCase().endsWith('.ply'));
+    const isCleanable = lowUrl.endsWith('.ply') || lowUrl.endsWith('.spz');
     const cleanBtn = $('w3d-clean-btn');
     const spzBtn = $('w3d-export-spz-btn');
-    if (cleanBtn) cleanBtn.disabled = !enabled || !isPly;
+    if (cleanBtn) cleanBtn.disabled = !enabled || !isCleanable;
     if (spzBtn) spzBtn.disabled = !enabled || !isPly;
     const dl = $('w3d-dl-ply-link');
     if (plyUrl) {
@@ -2770,6 +3123,36 @@
   }
 
   async function runWorldGenerate() {
+    if (state.w3dSourceMode === 'panorama') {
+      if (!state.w3dPanoramaPath) {
+        toast('Drop a 360° equirectangular photo first.', 'danger');
+        return;
+      }
+      try {
+        const res = await api('/api/world/build-panorama-room', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            image_path: state.w3dPanoramaPath,
+            quality: state.w3dPanoramaQuality || 'balanced',
+            room_name: 'Panorama Room',
+            face_size: 512
+          })
+        });
+        handleJobSubmission(res, 'Building Panorama Room on Apple Metal…', () => {
+          const newest = state.history.find((h) => h.media_type === 'world_3d');
+          if (newest) {
+            state.w3dLoadedUrl = '';
+            state.w3dSelectedId = newest.id;
+            loadWorldItem(newest);
+            renderWorldStripAndAutoLoad();
+          }
+        });
+      } catch (err) {
+        toast(`Panorama room build failed: ${err.message}`, 'danger');
+      }
+      return;
+    }
     if (state.w3dSourceMode === 'room360') {
       if (!state.w3dRoomVideoPath && (!state.w3dRoomPhotoPaths || state.w3dRoomPhotoPaths.length < 6)) {
         toast('Upload a room walkthrough video or at least 6 room photos first.', 'danger');
@@ -3025,6 +3408,10 @@
 
   async function runEnhancePhoto() {
     if (!state.enhSourcePath) { toast('Upload or select a photo first.', 'danger'); return; }
+    const numOr = (v, def) => {
+      const n = parseFloat(v);
+      return Number.isFinite(n) ? n : def;
+    };
     try {
       const res = await api('/api/enhance/photo', {
         method: 'POST',
@@ -3034,10 +3421,10 @@
           mode: state.enhMode,
           scale: state.enhScale,
           preset: $('enh-preset-select').value || 'ultra_10000x',
-          detail_boost: (parseFloat($('enh-detail').value) || 75) / 100,
-          denoise_strength: (parseFloat($('enh-denoise').value) || 35) / 100,
-          color_boost: (parseFloat($('enh-color').value) || 65) / 100,
-          ai_strength: Math.max(0.10, Math.min(0.55, (parseFloat($('enh-ai').value) || 28) / 100)),
+          detail_boost: numOr($('enh-detail').value, 75) / 100,
+          denoise_strength: numOr($('enh-denoise').value, 35) / 100,
+          color_boost: numOr($('enh-color').value, 65) / 100,
+          ai_strength: Math.max(0.10, Math.min(0.55, numOr($('enh-ai').value, 28) / 100)),
           prompt: $('enh-prompt').value.trim(),
           use_qwen_vision: state.enhVision
         })
@@ -3902,8 +4289,39 @@
   }
 
   async function runSimple3dPhoto() {
+    if (state.smp3dVideoPath) {
+      const rt = state.runtimes?.room360;
+      if (rt && !rt.installed) {
+        toast('Install the 360° Room Engine first in Studio Mode -> 3D.', 'danger');
+        return;
+      }
+      try {
+        const res = await api('/api/world/build-room', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            video_path: state.smp3dVideoPath,
+            photo_paths: [],
+            quality: 'balanced',
+            room_name: state.smp3dName || 'Room'
+          })
+        });
+        handleJobSubmission(res, 'Building your 360° 3D room…', () => {
+          const newest = state.history.find((h) => h.media_type === 'world_3d');
+          if (newest) {
+            state.smp3dLoadedUrl = '';
+            loadSimple3dItem(newest);
+            $('smp-3d-result').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            toast('Your 360° 3D room is ready!', 'ok');
+          }
+        });
+      } catch (err) {
+        toast(`Could not build 360° room: ${err.message}`, 'danger');
+      }
+      return;
+    }
     if (!state.smp3dPath) {
-      toast('Choose a photo first.', 'danger');
+      toast('Choose a photo, room video, or .PLY / .SPZ file first.', 'danger');
       return;
     }
     const sharp = state.models.find((m) => m.id === 'apple/Sharp' || m.engine === 'ml-sharp');
@@ -3961,8 +4379,8 @@
   }
 
   async function runSimpleAnimatePhoto() {
-    if (!state.smpAnimPath) {
-      toast('Choose a photo first.', 'danger');
+    if (!state.smpAnimPath && !state.smpAnimVideoPath) {
+      toast('Choose a photo or video clip first.', 'danger');
       return;
     }
     const best = pickBestModel('i2v', { commercialFirst: true });
@@ -3972,21 +4390,41 @@
     }
     const prompt = $('smp-anim-prompt').value.trim() || 'Subtle natural breathing, warm gentle smile, soft natural eye blink, steady camera';
     try {
-      const res = await api('/api/generate/video', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt,
-          model: best.id,
-          sync_audio: !!state.smpAnimAudio && !!best.supports_audio,
-          draft_preview: true,
-          frames: 97,
-          strength: 0.75,
-          seed: -1,
-          image_path: state.smpAnimPath
-        })
-      });
-      handleJobSubmission(res, 'Bringing your photo to life…', () => {
+      let res;
+      let label;
+      if (state.smpAnimVideoPath) {
+        res = await api('/api/generate/video-extend', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            video_path: state.smpAnimVideoPath,
+            prompt,
+            model: best.id,
+            sync_audio: !!state.smpAnimAudio && !!best.supports_audio,
+            draft_preview: true,
+            extend_sec: 2.0,
+            seed: -1
+          })
+        });
+        label = 'Extending your video clip…';
+      } else {
+        res = await api('/api/generate/video', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt,
+            model: best.id,
+            sync_audio: !!state.smpAnimAudio && !!best.supports_audio,
+            draft_preview: true,
+            frames: 97,
+            strength: 0.75,
+            seed: -1,
+            image_path: state.smpAnimPath
+          })
+        });
+        label = 'Bringing your photo to life…';
+      }
+      handleJobSubmission(res, label, () => {
         const newest = state.history.find((h) => h.media_type === 'video');
         if (newest) {
           state.smpAnimResult = newest;
@@ -4133,6 +4571,13 @@
     if (!overlay) return;
     let dragDepth = 0;
     const hasFiles = (e) => !!(e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files'));
+    const shouldIntercept = (target) => {
+      if (state.uiMode !== 'simple') return false;
+      if (document.querySelector('.modal-backdrop:not(.hidden)')) return false;
+      if (state.smpView === 'task') return false;
+      if (target && target.closest && target.closest('.dropzone, .smp-drop, .scn-mini-drop')) return false;
+      return true;
+    };
     const hideOverlay = () => {
       dragDepth = 0;
       overlay.classList.add('hidden');
@@ -4140,24 +4585,24 @@
     };
 
     window.addEventListener('dragenter', (e) => {
-      if (!hasFiles(e)) return;
+      if (!hasFiles(e) || !shouldIntercept(e.target)) return;
       e.preventDefault();
       dragDepth += 1;
       overlay.classList.remove('hidden');
     });
     window.addEventListener('dragover', (e) => {
       if (!hasFiles(e)) return;
-      e.preventDefault();
+      if (!overlay.classList.contains('hidden')) e.preventDefault();
     });
     window.addEventListener('dragleave', (e) => {
-      if (!hasFiles(e)) return;
+      if (!hasFiles(e) || overlay.classList.contains('hidden')) return;
       dragDepth -= 1;
       if (dragDepth <= 0) hideOverlay();
     });
     window.addEventListener('drop', (e) => {
       if (!hasFiles(e)) return;
       if (!e.target.closest?.('.gdrop-zone')) {
-        e.preventDefault();
+        if (!overlay.classList.contains('hidden')) e.preventDefault();
         hideOverlay();
       }
     });
@@ -4184,12 +4629,67 @@
         const target = zone.dataset.gdrop;
         hideOverlay();
         const files = Array.from(e.dataTransfer?.files || []);
-        const file = files.find((f) => (f.type && f.type.startsWith('image/')) || /\.(png|jpe?g|webp|heic|bmp|tiff?)$/i.test(f.name || ''));
-        if (!file) {
-          toast('Drop a PNG, JPEG, or WebP photo.', 'danger');
-          return;
-        }
+        const file = files[0];
+        if (!file) return;
         try {
+          if (isSplatFile(file)) {
+            const item = await importSplatDirectly(file);
+            if (item) {
+              applyUiMode('simple');
+              state.smp3dItem = item;
+              openSimpleView('task', '3d');
+              await loadSimple3dItem(item);
+            }
+            return;
+          }
+          if (target === 'import') {
+            await importMediaFile(file);
+            applyUiMode('simple');
+            openSimpleView('creations');
+            return;
+          }
+          if (isVideoFile(file)) {
+            if (target === '3d') {
+              const fd = new FormData();
+              fd.append('files', file);
+              const d = await api('/api/upload/batch', { method: 'POST', body: fd });
+              state.smp3dVideoPath = d.video_path || '';
+              state.smp3dPath = '';
+              state.smp3dUrl = '';
+              state.smp3dName = file.name;
+              state.smp3dMeta = 'Walkthrough video · Ready for 360° 3D Room';
+              state.smp3dItem = null;
+              $('smp-3d-result')?.classList.add('hidden');
+              renderSimplePickedCard('3d', state.smp3dVideoPath, '', state.smp3dName, state.smp3dMeta);
+              applyUiMode('simple');
+              openSimpleView('task', '3d');
+              return;
+            }
+            const vr = await uploadVideoFile(file, false);
+            if (target === 'animate') {
+              state.smpAnimVideoPath = vr.video_path;
+              state.smpAnimPath = vr.last_frame_path || vr.first_frame_path;
+              state.smpAnimUrl = vr.last_frame_url || vr.first_frame_url;
+              state.smpAnimName = file.name;
+              state.smpAnimMeta = `${vr.width}×${vr.height} · ${vr.duration_sec}s · Extend video`;
+              $('smp-anim-result')?.classList.add('hidden');
+              renderSimplePickedCard('anim', state.smpAnimPath, state.smpAnimUrl, state.smpAnimName, state.smpAnimMeta);
+            } else {
+              state.smpFixPath = vr.first_frame_path; state.smpFixUrl = vr.first_frame_url;
+              state.smpFixName = `${file.name} (frame)`; state.smpFixMeta = `${vr.width}×${vr.height}`;
+              state.smpFixResult = null;
+              $('smp-fix-result')?.classList.add('hidden');
+              renderSimplePickedCard('fix', state.smpFixPath, state.smpFixUrl, state.smpFixName, state.smpFixMeta);
+            }
+            applyUiMode('simple');
+            openSimpleView('task', target);
+            return;
+          }
+          const isImg = (file.type && file.type.startsWith('image/')) || /\.(png|jpe?g|webp|heic|heif|avif|bmp|tiff?|gif)$/i.test(file.name || '');
+          if (!isImg) {
+            toast('Drop a photo (PNG/JPG/WebP/HEIC), video (MP4/MOV/WebM), or 3D (.PLY/.SPZ) file.', 'danger');
+            return;
+          }
           const d = await uploadFile(file);
           if (!d) return;
           const meta = `${d.width}×${d.height}`;
@@ -4199,11 +4699,13 @@
             $('smp-fix-result')?.classList.add('hidden');
             renderSimplePickedCard('fix', d.path, d.url, d.filename, meta);
           } else if (target === '3d') {
+            state.smp3dVideoPath = '';
             state.smp3dPath = d.path; state.smp3dUrl = d.url; state.smp3dName = d.filename; state.smp3dMeta = meta;
             state.smp3dItem = null;
             $('smp-3d-result')?.classList.add('hidden');
             renderSimplePickedCard('3d', d.path, d.url, d.filename, meta);
           } else if (target === 'animate') {
+            state.smpAnimVideoPath = '';
             state.smpAnimPath = d.path; state.smpAnimUrl = d.url; state.smpAnimName = d.filename; state.smpAnimMeta = meta;
             $('smp-anim-result')?.classList.add('hidden');
             renderSimplePickedCard('anim', d.path, d.url, d.filename, meta);
@@ -4381,15 +4883,38 @@
       });
     };
 
-    // Make a 3D Photo
+    // Make a 3D Photo (smart routing: photo, walkthrough video -> 360° room, or .PLY/.SPZ)
     wireDlBox('3d', 'apple/Sharp');
     wireDropzone($('smp-3d-drop'), $('smp-3d-input'), (d) => {
+      state.smp3dVideoPath = '';
       state.smp3dPath = d.path; state.smp3dUrl = d.url; state.smp3dName = d.filename;
       state.smp3dMeta = `${d.width}×${d.height}`;
       renderSimplePickedCard('3d', state.smp3dPath, state.smp3dUrl, state.smp3dName, state.smp3dMeta);
+    }, {
+      onSplat: async (file) => {
+        const item = await importSplatDirectly(file);
+        if (item) {
+          state.smp3dItem = item;
+          state.smp3dLoadedUrl = '';
+          await loadSimple3dItem(item);
+        }
+      },
+      onVideo: async (file) => {
+        const fd = new FormData();
+        fd.append('files', file);
+        const d = await api('/api/upload/batch', { method: 'POST', body: fd });
+        state.smp3dVideoPath = d.video_path || '';
+        state.smp3dPath = '';
+        state.smp3dUrl = '';
+        state.smp3dName = file.name;
+        state.smp3dMeta = 'Walkthrough video · Ready for 360° 3D Room';
+        renderSimplePickedCard('3d', state.smp3dVideoPath, '', state.smp3dName, state.smp3dMeta);
+        toast('Video ready — click Turn Into 3D Photo to build your 360° room.', 'ok');
+      }
     });
     $('smp-3d-replace').addEventListener('click', () => $('smp-3d-input').click());
     $('smp-3d-clear').addEventListener('click', () => {
+      state.smp3dVideoPath = '';
       state.smp3dPath = ''; state.smp3dUrl = ''; state.smp3dName = ''; state.smp3dMeta = '';
       renderSimplePickedCard('3d', '', '', '', '');
     });
@@ -4427,15 +4952,27 @@
     $('smp-3d-export').addEventListener('click', exportSimple3dVideo);
     $('smp-3d-reveal')?.addEventListener('click', () => revealInFinder(state.smp3dItem?.output_path));
 
-    // Bring a Photo to Life
+    // Bring a Photo to Life (or extend a video clip)
     wireDlBox('anim', '');
     wireDropzone($('smp-anim-drop'), $('smp-anim-input'), (d) => {
+      state.smpAnimVideoPath = '';
       state.smpAnimPath = d.path; state.smpAnimUrl = d.url; state.smpAnimName = d.filename;
       state.smpAnimMeta = `${d.width}×${d.height}`;
       renderSimplePickedCard('anim', state.smpAnimPath, state.smpAnimUrl, state.smpAnimName, state.smpAnimMeta);
+    }, {
+      onVideo: async (file) => {
+        const vr = await uploadVideoFile(file, false);
+        state.smpAnimVideoPath = vr.video_path;
+        state.smpAnimPath = vr.last_frame_path || vr.first_frame_path;
+        state.smpAnimUrl = vr.last_frame_url || vr.first_frame_url;
+        state.smpAnimName = vr.original_name || file.name;
+        state.smpAnimMeta = `${vr.width}×${vr.height}${vr.duration_sec ? ` · ${vr.duration_sec}s` : ''} · Will extend clip`;
+        renderSimplePickedCard('anim', state.smpAnimPath, state.smpAnimUrl, state.smpAnimName, state.smpAnimMeta);
+      }
     });
     $('smp-anim-replace').addEventListener('click', () => $('smp-anim-input').click());
     $('smp-anim-clear').addEventListener('click', () => {
+      state.smpAnimVideoPath = '';
       state.smpAnimPath = ''; state.smpAnimUrl = ''; state.smpAnimName = ''; state.smpAnimMeta = '';
       renderSimplePickedCard('anim', '', '', '', '');
     });
@@ -4545,6 +5082,22 @@
       state.smpPicRefUrl = '';
       $('smp-pic-ref-banner')?.classList.add('hidden');
     });
+    $('smp-pic-plus-btn')?.addEventListener('click', () => $('smp-pic-plus-input')?.click());
+    $('smp-pic-plus-input')?.addEventListener('change', async () => {
+      const f = $('smp-pic-plus-input').files?.[0];
+      $('smp-pic-plus-input').value = '';
+      if (!f) return;
+      try {
+        const d = await uploadFile(f);
+        if (!d) return;
+        state.smpPicRefPath = d.path;
+        state.smpPicRefUrl = d.url;
+        $('smp-pic-ref-thumb').src = d.url;
+        $('smp-pic-ref-banner').classList.remove('hidden');
+        toast('Reference photo attached!', 'ok');
+      } catch (err) { toast(`Upload failed: ${err.message}`, 'danger'); }
+    });
+    $('smp-import-btn')?.addEventListener('click', () => $('gallery-import-input')?.click());
     $('smp-pic-copy-img')?.addEventListener('click', () => copyImageToClipboard(state.smpPicResult?.output_url));
     $('smp-pic-copy-prompt')?.addEventListener('click', () => copyTextToClipboard(state.smpPicResult?.prompt || $('smp-pic-prompt').value, 'Prompt'));
     $('smp-pic-reveal')?.addEventListener('click', () => revealInFinder(state.smpPicResult?.output_path));
@@ -4833,6 +5386,30 @@
       state.easyFrameMeta = `${d.width}×${d.height} · ${d.file_size_mb} MB`;
       renderEasyUploadState();
     });
+    $('easy-plus-btn')?.addEventListener('click', () => $('easy-plus-input')?.click());
+    $('easy-plus-input')?.addEventListener('change', async () => {
+      const files = Array.from($('easy-plus-input').files || []);
+      $('easy-plus-input').value = '';
+      if (!files.length) return;
+      try {
+        await routeDroppedFiles(files, (d) => {
+          state.easyFramePath = d.path;
+          state.easyFrameUrl = d.url;
+          state.easyFrameName = d.filename;
+          state.easyFrameMeta = `${d.width}×${d.height} · ${d.file_size_mb} MB`;
+          setEasyMode('i2v');
+        }, {
+          onVideo: async (file) => {
+            const vr = await uploadVideoFile(file, false);
+            state.vidUploadedVideo = { ...vr, action: 'extend' };
+            renderVidUploadedVideoCard();
+            switchTab('video');
+            toast('Video loaded! Click Generate Video to extend, or pick 1st/Last Frame.', 'ok');
+          }
+        });
+      } catch (err) { toast(`Upload failed: ${err.message}`, 'danger'); }
+    });
+    $('img-plus-btn')?.addEventListener('click', () => $('img-i2i-input')?.click());
     $('easy-replace-btn').addEventListener('click', () => $('easy-file-input').click());
     $('easy-clear-btn').addEventListener('click', () => {
       state.easyFramePath = ''; state.easyFrameUrl = ''; state.easyFrameName = ''; state.easyFrameMeta = '';
@@ -4885,6 +5462,8 @@
       $('img-i2i-thumb').src = d.url;
       $('img-i2i-name').textContent = d.filename;
       $('img-i2i-meta').textContent = `${d.width}×${d.height} · ${d.file_size_mb} MB`;
+      // Ensure the Reference Image accordion is open so the user sees their attached photo even in Basic mode
+      $('img-i2i-card').closest('.acc')?.classList.add('open');
     });
     $('img-i2i-clear').addEventListener('click', () => {
       state.imgI2IPath = '';
@@ -4901,6 +5480,21 @@
     });
     $('img-gen-btn').addEventListener('click', runImageGenerate);
     $('img-stop-btn').addEventListener('click', () => killActiveJob(false));
+    const syncImgCameraFinishUi = () => {
+      const row = $('img-camera-finish-row');
+      const box = $('img-camera-finish-box');
+      if (row) row.setAttribute('aria-checked', String(!!state.imgCameraFinish));
+      if (box) {
+        box.classList.toggle('checked', !!state.imgCameraFinish);
+        box.innerHTML = state.imgCameraFinish ? '<svg class="ico ico-sm" viewBox="0 0 12 12"><path d="M2 6l3 3 5-6" stroke-width="1.8"/></svg>' : '';
+      }
+    };
+    const toggleImgCameraFinish = () => {
+      state.imgCameraFinish = !state.imgCameraFinish;
+      syncImgCameraFinishUi();
+    };
+    $('img-camera-finish-row').addEventListener('click', toggleImgCameraFinish);
+    $('img-camera-finish-row').addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); toggleImgCameraFinish(); } });
 
     // Video view events
     document.querySelectorAll('#vid-level-seg button').forEach((b) => {
@@ -4940,7 +5534,43 @@
     };
     $('vid-audio-row').addEventListener('click', toggleVidAudio);
     $('vid-audio-row').addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); toggleVidAudio(); } });
+    $('vid-plus-btn')?.addEventListener('click', () => $('vid-video-input')?.click());
+    $('vid-video-input')?.addEventListener('change', async () => {
+      const f = $('vid-video-input').files?.[0];
+      $('vid-video-input').value = '';
+      if (!f) return;
+      try {
+        if (isVideoFile(f)) {
+          const vr = await uploadVideoFile(f, false);
+          state.vidUploadedVideo = { ...vr, action: 'extend' };
+          renderVidUploadedVideoCard();
+          toast('Video ready — click Generate Video to extend, or choose 1st/Last Frame.', 'ok');
+        } else {
+          const d = await uploadFile(f);
+          if (!d) return;
+          state.vidUploadedVideo = null;
+          renderVidUploadedVideoCard();
+          state.vidI2VPath = d.path;
+          $('vid-i2v-drop').classList.add('hidden');
+          $('vid-i2v-card').classList.remove('hidden');
+          $('vid-i2v-thumb').src = d.url;
+          $('vid-i2v-name').textContent = d.filename;
+          $('vid-i2v-meta').textContent = `${d.width}×${d.height} · ${d.file_size_mb} MB`;
+          $('vid-i2v-card').closest('.acc')?.classList.add('open');
+          updateVideoResReadout();
+        }
+      } catch (err) { toast(`Upload failed: ${err.message}`, 'danger'); }
+    });
+    $('vid-uv-extend-btn')?.addEventListener('click', () => setVidUploadedVideoAction('extend'));
+    $('vid-uv-first-btn')?.addEventListener('click', () => setVidUploadedVideoAction('first'));
+    $('vid-uv-last-btn')?.addEventListener('click', () => setVidUploadedVideoAction('last'));
+    $('vid-uv-clear-btn')?.addEventListener('click', () => {
+      state.vidUploadedVideo = null;
+      renderVidUploadedVideoCard();
+    });
     wireDropzone($('vid-i2v-drop'), $('vid-i2v-input'), (d) => {
+      state.vidUploadedVideo = null;
+      renderVidUploadedVideoCard();
       state.vidI2VPath = d.path;
       $('vid-i2v-drop').classList.add('hidden');
       $('vid-i2v-card').classList.remove('hidden');
@@ -4948,6 +5578,13 @@
       $('vid-i2v-name').textContent = d.filename;
       $('vid-i2v-meta').textContent = `${d.width}×${d.height} · ${d.file_size_mb} MB`;
       updateVideoResReadout();
+    }, {
+      onVideo: async (file) => {
+        const vr = await uploadVideoFile(file, false);
+        state.vidUploadedVideo = { ...vr, action: 'extend' };
+        renderVidUploadedVideoCard();
+        toast('Video ready — click Generate Video to extend, or choose 1st/Last Frame.', 'ok');
+      }
     });
     $('vid-i2v-clear').addEventListener('click', () => {
       state.vidI2VPath = '';
@@ -5068,6 +5705,61 @@
     };
     $('scn-audio-row').addEventListener('click', toggleScnAudio);
     $('scn-audio-row').addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); toggleScnAudio(); } });
+    $('scn-model-select')?.addEventListener('change', (e) => {
+      state.scene.modelId = e.target.value || '';
+      saveSceneState();
+      renderSceneRail();
+    });
+    document.querySelectorAll('#scn-i2i-mode-seg button').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.scene.i2iMode = b.dataset.scnI2i || 'auto';
+        saveSceneState();
+        renderSceneRail();
+      });
+    });
+    $('scn-strength')?.addEventListener('change', (e) => {
+      const v = Number(e.target.value);
+      if (Number.isFinite(v)) state.scene.strength = Math.max(0.05, Math.min(1.0, v));
+      saveSceneState();
+    });
+    $('scn-guidance')?.addEventListener('change', (e) => {
+      const v = Number(e.target.value);
+      if (Number.isFinite(v)) state.scene.guidance = Math.max(0, Math.min(10, v));
+      saveSceneState();
+    });
+    $('scn-steps')?.addEventListener('change', (e) => {
+      const v = Number(e.target.value);
+      if (Number.isFinite(v)) state.scene.steps = Math.max(0, Math.min(50, Math.floor(v)));
+      saveSceneState();
+    });
+    $('scn-quantize-select')?.addEventListener('change', (e) => {
+      state.scene.quantize = e.target.value;
+      saveSceneState();
+    });
+    $('scn-seed')?.addEventListener('change', (e) => {
+      const v = parseInt(e.target.value, 10);
+      state.scene.seed = Number.isFinite(v) && v >= 0 ? v : 424242;
+      saveSceneState();
+    });
+    $('scn-seed-rand')?.addEventListener('click', () => {
+      state.scene.seed = Math.floor(Math.random() * 2147483647);
+      saveSceneState();
+      renderSceneRail();
+    });
+    const toggleScnSeedLock = () => {
+      state.scene.lockSeed = !(state.scene.lockSeed !== false);
+      saveSceneState();
+      renderSceneRail();
+    };
+    $('scn-seed-lock-row')?.addEventListener('click', toggleScnSeedLock);
+    $('scn-seed-lock-row')?.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); toggleScnSeedLock(); } });
+    const toggleScnAngleLora = () => {
+      state.scene.useMultiAngleLora = !(state.scene.useMultiAngleLora !== false);
+      saveSceneState();
+      renderSceneRail();
+    };
+    $('scn-angle-lora-row')?.addEventListener('click', toggleScnAngleLora);
+    $('scn-angle-lora-row')?.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); toggleScnAngleLora(); } });
     document.querySelectorAll('#scn-view-seg button').forEach((b) => {
       b.addEventListener('click', () => { state.scene.view = b.dataset.scnView; saveSceneState(); applySceneViewToggle(); });
     });
@@ -5076,8 +5768,8 @@
       state.scene.beats.splice(state.scene.beats.length - 1, 0, {
         shot: 'MEDIUM',
         binding: 'guide',
-        strength: 0.75,
-        prompt: '',
+        strength: 0.65,
+        prompt: 'Medium camera angle bridging smoothly into the next shot.',
         relay: 'Continue smoothly into the next shot',
         imagePath: '',
         imageUrl: ''
@@ -5104,6 +5796,13 @@
         document.querySelectorAll('#w3d-room-qual button').forEach((x) => x.classList.remove('active'));
         b.classList.add('active');
         state.w3dRoomQuality = b.dataset.roomQ || 'balanced';
+      });
+    });
+    document.querySelectorAll('#w3d-panorama-qual button').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('#w3d-panorama-qual button').forEach((x) => x.classList.remove('active'));
+        b.classList.add('active');
+        state.w3dPanoramaQuality = b.dataset.panoQ || 'balanced';
       });
     });
     $('w3d-room-install-btn')?.addEventListener('click', () => triggerInstallEngine('room360'));
@@ -5138,6 +5837,32 @@
       roomDrop.addEventListener('dragleave', () => roomDrop.classList.remove('dragover'));
       roomDrop.addEventListener('drop', (e) => { e.preventDefault(); roomDrop.classList.remove('dragover'); handleRoomBatchUpload(e.dataTransfer?.files); });
       roomInput.addEventListener('change', () => { handleRoomBatchUpload(roomInput.files); roomInput.value = ''; });
+    }
+
+    const handlePanoramaUpload = async (file) => {
+      if (!file) return;
+      const fd = new FormData();
+      fd.append('files', file);
+      const statusEl = $('w3d-panorama-status');
+      if (statusEl) { statusEl.textContent = `Uploading ${file.name}…`; statusEl.classList.remove('hidden'); }
+      try {
+        const d = await api('/api/upload/batch', { method: 'POST', body: fd });
+        state.w3dPanoramaPath = d.photo_paths?.[0] || '';
+        if (statusEl) { statusEl.textContent = `Panorama ready: ${file.name}`; }
+        toast('Panorama uploaded. Click Build Panorama Room.', 'ok');
+      } catch (err) {
+        if (statusEl) statusEl.textContent = `Upload failed: ${err.message}`;
+        toast(`Panorama upload failed: ${err.message}`, 'danger');
+      }
+    };
+    const panoDrop = $('w3d-panorama-drop');
+    const panoInput = $('w3d-panorama-input');
+    if (panoDrop && panoInput) {
+      panoDrop.addEventListener('click', () => panoInput.click());
+      panoDrop.addEventListener('dragover', (e) => { e.preventDefault(); panoDrop.classList.add('dragover'); });
+      panoDrop.addEventListener('dragleave', () => panoDrop.classList.remove('dragover'));
+      panoDrop.addEventListener('drop', (e) => { e.preventDefault(); panoDrop.classList.remove('dragover'); handlePanoramaUpload(e.dataTransfer?.files?.[0]); });
+      panoInput.addEventListener('change', () => { handlePanoramaUpload(panoInput.files?.[0]); panoInput.value = ''; });
     }
 
     const handleSplatImport = async (file) => {
@@ -5190,8 +5915,11 @@
 
     $('w3d-clean-btn')?.addEventListener('click', async () => {
       const item = state.history.find((h) => h.id === state.w3dSelectedId);
-      const targetUrl = item?.ply_url || item?.output_url;
-      if (!targetUrl || !targetUrl.toLowerCase().endsWith('.ply')) { toast('Select a .PLY splat to level & clean.'); return; }
+      const targetUrl = item?.output_url || item?.ply_url;
+      if (!targetUrl || (!targetUrl.toLowerCase().endsWith('.ply') && !targetUrl.toLowerCase().endsWith('.spz'))) {
+        toast('Select a .PLY or .SPZ splat to level & clean.');
+        return;
+      }
       toast('Leveling floor & pruning floaters…');
       try {
         const res = await api('/api/world/clean', {
@@ -5200,7 +5928,8 @@
           body: JSON.stringify({ splat_path: targetUrl, level_floor: true, prune_floaters: true })
         });
         state.w3dLoadedUrl = '';
-        await loadWorldItem({ ...item, meta_url: res.meta_url });
+        const cacheBustedUrl = `${res.output_url || targetUrl}?t=${Date.now()}`;
+        await loadWorldItem({ ...item, output_url: cacheBustedUrl, meta_url: res.meta_url });
         toast(`Cleaned: removed ${res.removed_floaters} floaters${res.leveled ? ', floor leveled' : ''}.`, 'ok');
       } catch (err) { toast(`Clean failed: ${err.message}`, 'danger'); }
     });
@@ -5226,10 +5955,28 @@
       } catch (err) { toast(`SPZ export failed: ${err.message}`, 'danger'); }
     });
 
+    const switchWorldSourceMode = (mode) => {
+      state.w3dSourceMode = mode;
+      document.querySelectorAll('#w3d-source-mode button').forEach((x) => x.classList.toggle('active', x.dataset.w3dSrc === mode));
+      renderWorldEngineRow();
+    };
     wireDropzone($('w3d-drop'), $('w3d-input'), (d) => {
       state.w3dSourcePath = d.path; state.w3dSourceUrl = d.url; state.w3dSourceName = d.filename;
       state.w3dSourceMeta = `${d.width}×${d.height} · ${d.file_size_mb} MB`;
       renderWorldSourceCard();
+    }, {
+      onSplat: async (file) => {
+        switchWorldSourceMode('import');
+        await handleSplatImport(file);
+      },
+      onVideo: async (file) => {
+        switchWorldSourceMode('room360');
+        await handleRoomBatchUpload([file]);
+      },
+      onMultiFiles: async (files) => {
+        switchWorldSourceMode('room360');
+        await handleRoomBatchUpload(files);
+      }
     });
     $('w3d-replace-btn').addEventListener('click', () => $('w3d-input').click());
     $('w3d-clear-btn').addEventListener('click', () => {
@@ -5471,6 +6218,23 @@
         state.galQual = b.dataset.qual;
         renderGalleryView();
       });
+    });
+    $('gallery-import-btn')?.addEventListener('click', () => $('gallery-import-input')?.click());
+    $('gallery-import-input')?.addEventListener('change', async () => {
+      const f = $('gallery-import-input').files?.[0];
+      $('gallery-import-input').value = '';
+      if (!f) return;
+      try {
+        const res = await importMediaFile(f);
+        if (state.uiMode === 'simple') renderSimpleRecentAndCreations();
+        else if (state.tab === 'gallery') renderGalleryView();
+        else if (state.tab === 'world' && res.media_type === 'world_3d' && res.item) {
+          state.w3dLoadedUrl = '';
+          state.w3dSelectedId = res.item.id;
+          await loadWorldItem(res.item);
+          renderWorldStripAndAutoLoad();
+        }
+      } catch (err) { toast(`Import failed: ${err.message}`, 'danger'); }
     });
     $('gallery-refresh-btn').addEventListener('click', async () => {
       try { await refreshHistory(); toast('Gallery refreshed.'); }

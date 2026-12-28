@@ -7,6 +7,8 @@ VERSION="${APP_VERSION:-1.5.1}"
 BUILD_NUMBER="${BUILD_NUMBER:-$(git -C "$STUDIO_DIR" rev-list --count HEAD 2>/dev/null || echo 1)}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 RELEASE_BUILD="${RELEASE_BUILD:-0}"
+# Accept RELEASE=1 as an alias for RELEASE_BUILD=1 (release gating)
+RELEASE_MODE="${RELEASE:-$RELEASE_BUILD}"
 APP_PATH="${APP_PATH:-/Applications/AI Media Studio.app}"
 CONTENTS_DIR="$APP_PATH/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
@@ -16,6 +18,18 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 echo "=== Building AI Media Studio.app (portable, zero models bundled) ==="
+
+# 0. Release gating: never silently ship ad-hoc/unnotarized release builds
+if [ "$RELEASE_MODE" = "1" ] && [ "$SIGN_IDENTITY" = "-" ]; then
+  echo "ERROR: RELEASE=1 but SIGN_IDENTITY is ad-hoc ('-')." >&2
+  echo "ERROR: Release builds require a Developer ID Application identity." >&2
+  echo "ERROR: Set SIGN_IDENTITY='Developer ID Application: ...' (see: security find-identity -v -p codesigning)." >&2
+  exit 1
+fi
+if [ "$RELEASE_MODE" != "1" ] && [ "$SIGN_IDENTITY" = "-" ]; then
+  echo "WARNING: Building with ad-hoc signature (no Developer ID). This build will trigger" >&2
+  echo "WARNING: Gatekeeper prompts on other Macs and must NOT be distributed as a release." >&2
+fi
 
 # 1. Generate sharp monochrome + signal-accent AppIcon.icns
 ICONSET_DIR="$TMP_DIR/AppIcon.iconset"
@@ -91,6 +105,14 @@ cp "$SCRIPT_DIR/update_app.sh" "$STUDIO_BUNDLE_DIR/macos_app/update_app.sh"
 chmod +x "$STUDIO_BUNDLE_DIR/macos_app/update_app.sh"
 cp "$STUDIO_DIR/backend.py" "$STUDIO_DIR/models.json" "$STUDIO_DIR/mcp_server.py" "$STUDIO_DIR/setup.sh" "$STUDIO_BUNDLE_DIR/"
 chmod +x "$STUDIO_BUNDLE_DIR/setup.sh"
+# Bundle legal notices into the .app (Contents/Resources/)
+for legal_file in LICENSE THIRD_PARTY_NOTICES.md; do
+  if [ -f "$STUDIO_DIR/$legal_file" ]; then
+    cp "$STUDIO_DIR/$legal_file" "$RESOURCES_DIR/$legal_file"
+  else
+    echo "WARNING: $legal_file not found at repo root; skipping bundle copy." >&2
+  fi
+done
 rsync -a --exclude='__pycache__' --exclude='*.pyc' --exclude='.DS_Store' "$STUDIO_DIR/web/" "$STUDIO_BUNDLE_DIR/web/"
 rsync -a --exclude='__pycache__' --exclude='*.pyc' --exclude='.DS_Store' "$STUDIO_DIR/studio_core/" "$STUDIO_BUNDLE_DIR/studio_core/"
 
@@ -112,7 +134,7 @@ swiftc -O \
 
 # 5. Write Info.plist
 DEV_CHECKOUT_PLIST=""
-if [ "$RELEASE_BUILD" != "1" ]; then
+if [ "$RELEASE_MODE" != "1" ]; then
   DEV_CHECKOUT_PLIST="  <key>StudioDevCheckoutPath</key>
   <string>${STUDIO_DIR}</string>"
 fi

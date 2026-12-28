@@ -74,8 +74,46 @@ def _sh_rest_count_for_degree(deg: int) -> int:
     return {0: 0, 1: 9, 2: 24, 3: 45}.get(deg, 0)
 
 
+def _parse_ply_header(raw_head: bytes) -> tuple[str, int, list[tuple[str, str]], int, int]:
+    """Parse PLY header. Returns (fmt, vertex_count, [(type, name), ...], stride, data_start)."""
+    end_idx = raw_head.find(b"end_header")
+    if end_idx < 0:
+        raise ValueError("Invalid PLY file: missing end_header.")
+    data_start = end_idx + len(b"end_header")
+    if raw_head[data_start : data_start + 2] == b"\r\n":
+        data_start += 2
+    elif raw_head[data_start : data_start + 1] in (b"\n", b"\r"):
+        data_start += 1
+    header_txt = raw_head[:end_idx].decode("ascii", errors="ignore")
+    fmt = ""
+    count = 0
+    in_vertex = False
+    props: list[tuple[str, str]] = []
+    stride = 0
+    for line in header_txt.splitlines():
+        parts = line.strip().split()
+        if not parts or parts[0] == "comment":
+            continue
+        if parts[0] == "format" and len(parts) >= 2:
+            fmt = parts[1]
+        elif parts[0] == "element" and len(parts) >= 3:
+            in_vertex = parts[1] == "vertex"
+            if in_vertex:
+                try:
+                    count = int(parts[2])
+                except ValueError as exc:
+                    raise ValueError(f"Invalid PLY vertex count: {parts[2]}") from exc
+        elif parts[0] == "property" and in_vertex and len(parts) >= 3 and parts[1] != "list":
+            ptype, pname = parts[1], parts[2]
+            if ptype not in _PLY_TYPE_FMT:
+                raise ValueError(f"Unsupported PLY property type '{ptype}'")
+            props.append((ptype, pname))
+            stride += _PLY_TYPE_FMT[ptype][1]
+    return fmt, count, props, stride, data_start
+
+
 def validate_splat_file(path: Path) -> dict[str, Any]:
-    """Quickly validate a .ply or .spz Gaussian Splat file and return metadata."""
+    """Quickly validate a .ply (binary LE/BE or ASCII) or .spz Gaussian Splat file and return metadata."""
     p = Path(path)
     if not p.is_file():
         raise ValueError("Splat file does not exist.")
@@ -90,18 +128,25 @@ def validate_splat_file(path: Path) -> dict[str, Any]:
         # Gzipped SPZ
         try:
             with gzip.open(p, "rb") as gz:
-                hdr = gz.read(16)
+                raw_spz = gz.read()
         except Exception as exc:
             raise ValueError(f"Invalid gzip/SPZ file: {exc}") from exc
-        if len(hdr) < 16:
+        if len(raw_spz) < 16:
             raise ValueError("Truncated SPZ header.")
-        magic, version, num_points, sh_deg, frac_bits, flags, _res = struct.unpack("<IIIBBBB", hdr)
+        magic, version, num_points, sh_deg, frac_bits, flags, _res = struct.unpack("<IIIBBBB", raw_spz[:16])
         if magic != SPZ_MAGIC:
             raise ValueError("Invalid SPZ magic header.")
         if version not in (2, 3):
             raise ValueError(f"Unsupported SPZ version: {version}")
         if num_points <= 0:
             raise ValueError("SPZ contains zero Gaussians.")
+        if version == 2:
+            rest_n = _sh_rest_count_for_degree(sh_deg)
+            expected = 16 + num_points * 19 + num_points * rest_n
+            if len(raw_spz) != expected:
+                raise ValueError(
+                    f"SPZ payload is truncated or corrupt: expected {expected} bytes, got {len(raw_spz)}."
+                )
         return {
             "format": "spz",
             "version": version,
@@ -110,83 +155,92 @@ def validate_splat_file(path: Path) -> dict[str, Any]:
             "file_size_bytes": size,
         }
 
-    # Binary little-endian PLY
+    # PLY (binary_little_endian, binary_big_endian, or ascii)
     with p.open("rb") as fh:
         raw_head = fh.read(65536)
-    end_idx = raw_head.find(b"end_header")
-    if end_idx < 0:
-        raise ValueError("Invalid PLY file: missing end_header.")
-    header_txt = raw_head[:end_idx].decode("ascii", errors="ignore")
-    fmt = ""
-    count = 0
-    in_vertex = False
-    props: list[str] = []
-    for line in header_txt.splitlines():
-        parts = line.strip().split()
-        if not parts:
-            continue
-        if parts[0] == "format" and len(parts) >= 2:
-            fmt = parts[1]
-        elif parts[0] == "element" and len(parts) >= 3:
-            in_vertex = parts[1] == "vertex"
-            if in_vertex:
-                count = int(parts[2])
-        elif parts[0] == "property" and in_vertex and len(parts) >= 3 and parts[1] != "list":
-            props.append(parts[2])
-    if fmt != "binary_little_endian":
-        raise ValueError(f"Unsupported PLY format '{fmt}' (expected binary_little_endian).")
+    fmt, count, prop_pairs, stride, data_start = _parse_ply_header(raw_head)
+    props = [name for _, name in prop_pairs]
+    if fmt not in ("binary_little_endian", "binary_big_endian", "ascii"):
+        raise ValueError(f"Unsupported PLY format '{fmt}' (expected binary_little_endian, binary_big_endian, or ascii).")
     if count <= 0 or not {"x", "y", "z"}.issubset(set(props)):
         raise ValueError("PLY missing required x, y, z vertex properties.")
+
+    if fmt in ("binary_little_endian", "binary_big_endian"):
+        needed = data_start + count * stride
+        if size < needed:
+            raise ValueError(
+                f"PLY file is truncated: header declares {count} vertices "
+                f"({stride} bytes each) but file has {size} bytes (need >= {needed})."
+            )
+    else:
+        # Strict ASCII row check: ensure count valid numeric vertex rows exist
+        ix, iy, iz = props.index("x"), props.index("y"), props.index("z")
+        min_cols = max(ix, iy, iz) + 1
+        valid_rows = 0
+        with p.open("rb") as fh:
+            fh.seek(data_start)
+            for raw_line in fh:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                parts = line.split()
+                if len(parts) < min_cols:
+                    raise ValueError(f"ASCII PLY row {valid_rows} has too few columns ({len(parts)} < {min_cols}).")
+                try:
+                    float(parts[ix]); float(parts[iy]); float(parts[iz])
+                except ValueError as exc:
+                    raise ValueError(f"ASCII PLY row {valid_rows} contains non-numeric coordinates.") from exc
+                valid_rows += 1
+                if valid_rows >= count:
+                    break
+        if valid_rows < count:
+            raise ValueError(
+                f"ASCII PLY file is truncated: header declares {count} vertices but found only {valid_rows}."
+            )
+
     rest_n = sum(1 for k in props if k.startswith("f_rest_"))
     return {
         "format": "ply",
+        "ply_encoding": fmt,
         "gaussian_count": count,
         "sh_degree": _sh_degree_for_rest_count(rest_n),
         "file_size_bytes": size,
     }
 
 
+def _adaptive_log_scale(positions: list[tuple[float, float, float]]) -> float:
+    """Estimate a visually clean isotropic Gaussian log-scale for raw point clouds."""
+    n = len(positions)
+    if n < 2:
+        return -4.2
+    step = max(1, n // 2000)
+    sample = positions[::step]
+    xs = sorted(p[0] for p in sample)
+    ys = sorted(p[1] for p in sample)
+    zs = sorted(p[2] for p in sample)
+    lo = int(len(sample) * 0.05)
+    hi = min(len(sample) - 1, int(len(sample) * 0.95))
+    span = max(
+        1e-3,
+        xs[hi] - xs[lo],
+        ys[hi] - ys[lo],
+        zs[hi] - zs[lo],
+    )
+    est_spacing = max(1e-3, span / max(10.0, (n ** 0.5) * 0.85))
+    return max(-7.5, min(-1.5, math.log(est_spacing)))
+
+
 def read_ply_gaussians(ply_path: Path) -> dict[str, Any]:
-    """Read binary little-endian 3DGS PLY into Python lists for conditioning/encoding."""
+    """Read binary (LE/BE) or ASCII 3DGS/point-cloud PLY into Python lists."""
     raw = Path(ply_path).read_bytes()
-    end_idx = raw.find(b"end_header")
-    if end_idx < 0:
-        raise ValueError("Invalid PLY: missing end_header")
-    data_start = end_idx + len(b"end_header")
-    if raw[data_start : data_start + 2] == b"\r\n":
-        data_start += 2
-    elif raw[data_start : data_start + 1] == b"\n":
-        data_start += 1
-
-    header_txt = raw[:end_idx].decode("ascii", errors="ignore")
-    fmt = ""
-    count = 0
-    in_vertex = False
-    prop_names: list[str] = []
-    struct_chars: list[str] = ["<"]
-    stride = 0
-    for line in header_txt.splitlines():
-        parts = line.strip().split()
-        if not parts or parts[0] == "comment":
-            continue
-        if parts[0] == "format" and len(parts) >= 2:
-            fmt = parts[1]
-        elif parts[0] == "element" and len(parts) >= 3:
-            in_vertex = parts[1] == "vertex"
-            if in_vertex:
-                count = int(parts[2])
-        elif parts[0] == "property" and in_vertex and len(parts) >= 3 and parts[1] != "list":
-            ch, sz = _PLY_TYPE_FMT.get(parts[1], ("f", 4))
-            struct_chars.append(ch)
-            prop_names.append(parts[2])
-            stride += sz
-
-    if fmt != "binary_little_endian":
+    fmt, count, prop_pairs, stride, data_start = _parse_ply_header(raw[:65536])
+    prop_names = [name for _, name in prop_pairs]
+    prop_types = [ptype for ptype, _ in prop_pairs]
+    if fmt not in ("binary_little_endian", "binary_big_endian", "ascii"):
         raise ValueError(f"Unsupported PLY format: {fmt}")
     if count <= 0 or stride <= 0:
         raise ValueError("PLY contains zero vertices.")
 
-    avail = min(count, (len(raw) - data_start) // stride)
     idx = {name: i for i, name in enumerate(prop_names)}
     for req in ("x", "y", "z"):
         if req not in idx:
@@ -203,8 +257,58 @@ def read_ply_gaussians(ply_path: Path) -> dict[str, Any]:
     rest_keep = _sh_rest_count_for_degree(sh_degree)
     rest_indices = rest_indices[:rest_keep]
 
-    unpacker = struct.Struct("".join(struct_chars))
-    end_bytes = data_start + avail * stride
+    has_dc = all(v is not None for v in idc)
+    has_rgb = all(v is not None for v in irgb)
+    has_sc = all(v is not None for v in isc)
+    has_rot = all(v is not None for v in irot)
+    rgb_is_float = bool(has_rgb and prop_types[irgb[0]] in ("float", "float32", "double", "float64"))
+
+    if fmt in ("binary_little_endian", "binary_big_endian"):
+        needed = data_start + count * stride
+        if len(raw) < needed:
+            raise ValueError(
+                f"PLY file is truncated: header declares {count} vertices "
+                f"({stride} bytes each) but file has {len(raw)} bytes (need >= {needed})."
+            )
+        endian = "<" if fmt == "binary_little_endian" else ">"
+        struct_chars = [endian] + [_PLY_TYPE_FMT[ptype][0] for ptype in prop_types]
+        unpacker = struct.Struct("".join(struct_chars))
+        rows_iter = list(unpacker.iter_unpack(memoryview(raw)[data_start : data_start + count * stride]))
+    else:
+        rows_iter = []
+        ncols = len(prop_names)
+        int_cols = {i for i, pt in enumerate(prop_types) if pt not in ("float", "float32", "double", "float64")}
+        for raw_line in raw[data_start:].splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            parts = line.split()
+            if len(parts) < ncols:
+                raise ValueError(f"ASCII PLY row {len(rows_iter)} has too few columns ({len(parts)} < {ncols}).")
+            try:
+                parsed_row = tuple(
+                    int(float(parts[j])) if j in int_cols else float(parts[j])
+                    for j in range(ncols)
+                )
+            except ValueError as exc:
+                raise ValueError(f"ASCII PLY row {len(rows_iter)} contains non-numeric data.") from exc
+            rows_iter.append(parsed_row)
+            if len(rows_iter) >= count:
+                break
+        if len(rows_iter) < count:
+            raise ValueError(
+                f"ASCII PLY file is truncated: header declares {count} vertices but found only {len(rows_iter)}."
+            )
+
+    rgb_norm = 255.0
+    if has_rgb and rgb_is_float and rows_iter:
+        sample_step = max(1, len(rows_iter) // 256)
+        max_c = 0.0
+        for r_idx in range(0, len(rows_iter), sample_step):
+            row = rows_iter[r_idx]
+            max_c = max(max_c, float(row[irgb[0]]), float(row[irgb[1]]), float(row[irgb[2]]))
+        if max_c <= 1.001:
+            rgb_norm = 1.0
 
     positions: list[tuple[float, float, float]] = []
     dc: list[tuple[float, float, float]] = []
@@ -213,28 +317,21 @@ def read_ply_gaussians(ply_path: Path) -> dict[str, Any]:
     rotations: list[tuple[float, float, float, float]] = []
     sh_rest: list[tuple[float, ...]] = []
 
-    has_dc = all(v is not None for v in idc)
-    has_rgb = all(v is not None for v in irgb)
-    has_sc = all(v is not None for v in isc)
-    has_rot = all(v is not None for v in irot)
-
-    for row in unpacker.iter_unpack(memoryview(raw)[data_start:end_bytes]):
+    for row in rows_iter:
         positions.append((float(row[ix]), float(row[iy]), float(row[iz])))
         if has_dc:
             dc.append((float(row[idc[0]]), float(row[idc[1]]), float(row[idc[2]])))
         elif has_rgb:
             dc.append((
-                (float(row[irgb[0]]) / 255.0 - 0.5) / SH_C0,
-                (float(row[irgb[1]]) / 255.0 - 0.5) / SH_C0,
-                (float(row[irgb[2]]) / 255.0 - 0.5) / SH_C0,
+                (float(row[irgb[0]]) / rgb_norm - 0.5) / SH_C0,
+                (float(row[irgb[1]]) / rgb_norm - 0.5) / SH_C0,
+                (float(row[irgb[2]]) / rgb_norm - 0.5) / SH_C0,
             ))
         else:
             dc.append((0.0, 0.0, 0.0))
         opacities.append(float(row[iop]) if iop is not None else 2.2)
         if has_sc:
             scales.append((float(row[isc[0]]), float(row[isc[1]]), float(row[isc[2]])))
-        else:
-            scales.append((-4.2, -4.2, -4.2))
         if has_rot:
             rotations.append((float(row[irot[0]]), float(row[irot[1]]), float(row[irot[2]]), float(row[irot[3]])))
         else:
@@ -242,8 +339,12 @@ def read_ply_gaussians(ply_path: Path) -> dict[str, Any]:
         if rest_indices:
             sh_rest.append(tuple(float(row[j]) for j in rest_indices))
 
+    if not has_sc:
+        def_s = _adaptive_log_scale(positions)
+        scales = [(def_s, def_s, def_s)] * len(positions)
+
     return {
-        "count": avail,
+        "count": len(positions),
         "sh_degree": sh_degree,
         "positions": positions,
         "dc": dc,
@@ -252,6 +353,99 @@ def read_ply_gaussians(ply_path: Path) -> dict[str, Any]:
         "rotations": rotations,
         "sh_rest": sh_rest,
     }
+
+
+def render_splat_preview_png(
+    data_or_path: dict[str, Any] | Path,
+    out_png: Path,
+    width: int = 480,
+    height: int = 320,
+    max_points: int = 6000,
+) -> Path:
+    """Fast pure-Python + PIL preview thumbnail renderer for any .ply/.spz Gaussian Splat."""
+    import tempfile
+    from PIL import Image, ImageDraw
+
+    if isinstance(data_or_path, dict):
+        data = data_or_path
+    else:
+        src = Path(data_or_path)
+        if src.suffix.lower() == ".spz":
+            with tempfile.TemporaryDirectory() as td:
+                tmp_ply = Path(td) / "tmp.ply"
+                decode_spz(src, tmp_ply)
+                data = read_ply_gaussians(tmp_ply)
+        else:
+            data = read_ply_gaussians(src)
+
+    positions = data.get("positions") or []
+    dc = data.get("dc") or []
+    opacities = data.get("opacities") or []
+    n = len(positions)
+
+    img = Image.new("RGB", (width, height), (18, 18, 21))
+    draw = ImageDraw.Draw(img)
+    if n == 0:
+        out_p = Path(out_png)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        img.save(out_p, format="PNG")
+        return out_p
+
+    step = max(1, n // max_points)
+    pts: list[tuple[float, float, float, int, int, int]] = []
+    for i in range(0, n, step):
+        x, y, z = positions[i]
+        if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+            continue
+        if i < len(opacities) and _sigmoid(opacities[i]) < 0.05:
+            continue
+        if i < len(dc):
+            d0, d1, d2 = dc[i]
+            r = _clamp_u8((0.5 + SH_C0 * d0) * 255.0)
+            g = _clamp_u8((0.5 + SH_C0 * d1) * 255.0)
+            b = _clamp_u8((0.5 + SH_C0 * d2) * 255.0)
+        else:
+            r, g, b = 185, 195, 210
+        # OpenCV -> preview camera (Y up, Z forward-away)
+        pts.append((x, -y, -z, r, g, b))
+
+    if pts:
+        xs = sorted(p[0] for p in pts)
+        ys = sorted(p[1] for p in pts)
+        zs = sorted(p[2] for p in pts)
+        lo = int(len(pts) * 0.05)
+        hi = min(len(pts) - 1, int(len(pts) * 0.95))
+        cx = xs[len(xs) // 2]
+        cy = ys[len(ys) // 2]
+        cz = zs[len(zs) // 2]
+        span = max(0.5, xs[hi] - xs[lo], ys[hi] - ys[lo], zs[hi] - zs[lo])
+        cam_dist = span * 1.45
+        yaw, pitch = 0.28, 0.16
+        cyaw, syaw = math.cos(yaw), math.sin(yaw)
+        cpitch, spitch = math.cos(pitch), math.sin(pitch)
+        focal = min(width, height) * 0.92
+        projected: list[tuple[float, float, float, int, int, int]] = []
+        for x, y, z, r, g, b in pts:
+            dx, dy, dz = x - cx, y - cy, z - cz
+            rx = dx * cyaw + dz * syaw
+            rz0 = -dx * syaw + dz * cyaw
+            ry = dy * cpitch - rz0 * spitch
+            rz = dy * spitch + rz0 * cpitch + cam_dist
+            if rz <= 0.1:
+                continue
+            sx = width * 0.5 + (rx / rz) * focal
+            sy = height * 0.5 - (ry / rz) * focal
+            if -4 <= sx <= width + 4 and -4 <= sy <= height + 4:
+                projected.append((rz, sx, sy, r, g, b))
+        projected.sort(key=lambda item: item[0], reverse=True)
+        for rz, sx, sy, r, g, b in projected:
+            rad = max(1, min(4, int(round(2.6 * (cam_dist / max(0.25, rz))))))
+            draw.ellipse((sx - rad, sy - rad, sx + rad, sy + rad), fill=(r, g, b))
+
+    out_p = Path(out_png)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    img.save(out_p, format="PNG")
+    return out_p
 
 
 def write_ply_gaussians(ply_path: Path, data: dict[str, Any]) -> Path:
@@ -404,8 +598,11 @@ def encode_spz(ply_path: Path, spz_path: Path) -> dict[str, Any]:
 
 def decode_spz(spz_path: Path, out_ply_path: Path) -> Path:
     """Decode Niantic SPZ v2 gzip back into a standard 3DGS .ply file."""
-    with gzip.open(spz_path, "rb") as gz:
-        raw = gz.read()
+    try:
+        with gzip.open(spz_path, "rb") as gz:
+            raw = gz.read()
+    except Exception as exc:
+        raise ValueError(f"Invalid SPZ file: {exc}") from exc
     if len(raw) < 16:
         raise ValueError("Invalid SPZ: truncated header.")
     magic, version, n, sh_deg, frac_bits, _flags, _res = struct.unpack("<IIIBBBB", raw[:16])
@@ -415,6 +612,12 @@ def decode_spz(spz_path: Path, out_ply_path: Path) -> Path:
         raise ValueError(f"SPZ decode currently supports v2 (got v{version}).")
 
     rest_n = _sh_rest_count_for_degree(sh_deg)
+    expected = 16 + n * 19 + n * rest_n
+    if len(raw) < expected:
+        raise ValueError(
+            f"SPZ payload is truncated: expected at least {expected} bytes, got {len(raw)}."
+        )
+
     off = 16
     pos_b = raw[off : off + n * 9]; off += n * 9
     alp_b = raw[off : off + n]; off += n

@@ -30,8 +30,16 @@ jobs:
       - name: Python compile & JS/Shell syntax checks
         run: |
           python -m py_compile backend.py studio_core/*.py tests/*.py
-          node --check web/theme.js web/splat_viewer.js web/app.js
+          node --check web/theme.js web/tooltips.js web/splat_viewer.js web/splat_sort_worker.js web/app.js
           bash -n setup.sh macos_app/update_app.sh macos_app/build_app.sh macos_app/build_dmg.sh
+
+      - name: Enforce 0px sharp-corner design invariant
+        run: |
+          if grep -nE "border-radius:[[:space:]]*[^0[:space:];]" web/styles.css; then
+            echo "ERROR: non-zero border-radius found (project invariant: strictly 0px corners)" >&2
+            exit 1
+          fi
+          echo "ZERO_NONZERO_BORDER_RADIUS_OK"
 
       - name: Run offline unittest suite
         run: python -W default -m unittest discover -s tests -v
