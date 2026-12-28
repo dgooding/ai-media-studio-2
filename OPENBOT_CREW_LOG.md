@@ -31,4 +31,12 @@
 ```
 
 ## Cycles
-_(No crew cycles executed yet — pending OpenBot onboarding tap / planner decision on Cycle 1.)_
+
+### Cycle 001 — 2026-12-27 19:54 MST
+- **Transport / Model:** Builder & Reviewer via local oMLX `Qwen4-35B-A3B-oQ6e-mtp` (`http://127.0.0.1:8000/v1`, `local-llm` MCP — same engine configured in OpenCode `opencode.json` for `builder`/`tester`/`reviewer`); Tester via `.openbot-crew/run_tester.sh` + headless Chrome CDP `.openbot-crew/capture_ui.mjs`. OpenBot v0.96.9 left untouched on first-launch onboarding awaiting Daniel's tap.
+- **Finding / Goal:** At `880x900` narrow viewport in Easy Mode, `.smp-topbar`'s right-side `Commands ⌘K` button overlapped and clipped the green `■ Private · On-Device` (`.smp-privacy`) pill because `@media (max-width: 820px)` hid it too late. Also hardened `capture_ui.mjs` to assert zero bounding-box overlap between `.smp-brand > *` and `.smp-top-actions` and zero horizontal overflow.
+- **Files changed:** `web/styles.css`, `.openbot-crew/capture_ui.mjs` (identity-lock untouched; 0px corners preserved)
+- **Commit:** `f516988` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `py_compile` OK / `node --check` OK / `bash -n` OK / `ZERO_NONZERO_BORDER_RADIUS_OK` / `78/78` unittest OK (4.619s)
+- **Screenshots:** `.openbot-crew/screenshots/cycle-001-desktop-1440.png` (248,965 B, `overflow: false`, `topbarOverlaps: []`), `.openbot-crew/screenshots/cycle-001-narrow-880.png` (205,093 B, `overflow: false`, `topbarOverlaps: []`); HTTP 200, console errors: 0, page errors: 0.
+- **Reviewer:** `APPROVED` (0 blocking, 0 major; 1 minor non-blocking follow-up: `headerHeight: 0` because `querySelector('.smp-topbar, header, .topbar')` matched hidden Studio `<header class="topbar">` first in DOM order)
