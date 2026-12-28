@@ -8,13 +8,14 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
 import uuid
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 # Strict offline & zero-telemetry process defaults (set before importing huggingface_hub/mlx callers)
 os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
@@ -181,11 +182,18 @@ async def _cache_outputs_headers(request: Request, call_next: Any) -> Response:
     path = request.url.path
     if path.startswith("/outputs/"):
         rel = path[len("/outputs/") :]
-        parts = [p for p in rel.split("/") if p]
+        decoded = unquote(rel)
+        raw_parts = [p for p in decoded.split("/") if p]
+        # Normalize duplicate/dot/encoded segments so bypasses like
+        # /outputs//history.json or /outputs/history.json/ cannot slip past the
+        # deny-list. Compare case-insensitively because macOS APFS (and Windows)
+        # resolve files case-insensitively, so /outputs/HISTORY.JSON would
+        # otherwise serve history.json and uppercase *.LOG would serve logs.
+        norm = posixpath.normpath(decoded.lstrip("/")).lower()
         if (
-            rel == "history.json"
-            or path.endswith(".log")
-            or any(p.startswith(".") for p in parts)
+            norm == "history.json"
+            or norm.endswith(".log")
+            or any(p.startswith(".") for p in raw_parts)
         ):
             return Response(status_code=404)
     response = await call_next(request)
