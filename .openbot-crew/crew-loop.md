@@ -9,6 +9,6 @@ Old loop (audit→Builder sole-writer→Tester→Reviewer→commit) serialized e
 5. **Commit locally per lane** on `openbot-crew-20261227`; push only with Daniel's explicit authorization for that push.
 
 ## Constraints
-- Builder/Tester local Qwen4 (NOT NemoChonk); Reviewer/Orchestrator Gemini Neon High; overflow free DeepSeek/Nemotron writers in-lane. NVIDIA/Gemini API entries env-var keys only, Daniel enters keys on Mac.
+- Builder/Tester local Qwen4 (NOT NemoChonk, concurrency 2 full); Reviewer/Orchestrator Gemini Neon High (full); DeepSeek=backend, Nemotron=UI, Security=Ember free, Docs/UX=MiMo free, Perf/Tests=Hy4 free — separate free pools, disjoint files. NVIDIA/Gemini API entries env-var keys only, Daniel enters keys on Mac.
 - No paid signups/APIs, no private/personal/health/financial data or secrets to free cloud, no `muse-mcp`.
 - Never touch/resume identity-lock; preserve backup tags + `*.bak-20261227-*`; 0px border-radius invariant.

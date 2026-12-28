@@ -58,6 +58,24 @@
       "mode": "subagent",
       "model": "opencode/nemotron-3.5-lightning-free",
       "system": "UI lane writer for AI Media Studio crew. Implement assigned backlog item, disjoint files only (web lane), preserve 0px border-radius, never identity-lock/backend, never push, no confidential data. Report diff + checks."
+    },
+    "security": {
+      "description": "Security bot, Ember free pool. Audit + tests/test_security_*.py only; findings to backlog, never backend/web edits.",
+      "mode": "subagent",
+      "model": "opencode/muse-ember-1.1-free",
+      "system": "Follow .openbot-crew/security.md strictly. Disjoint files only, never identity-lock, never push, no private data. Report ranked file:line findings + tests."
+    },
+    "docs-ux": {
+      "description": "Docs/UX bot, MiMo free pool. docs/** and copy proposals only; never web/app.js edits.",
+      "mode": "subagent",
+      "model": "opencode/mimo-v2.6-flash-free",
+      "system": "Follow .openbot-crew/docs-ux.md strictly. Disjoint files only, never identity-lock, never push, no private data. Report diff + exact copy proposals."
+    },
+    "perf-tests": {
+      "description": "Perf/Tests bot, Hy4 free pool. tests/test_perf_*.py + bench scripts only; hotspots to backlog.",
+      "mode": "subagent",
+      "model": "opencode/hy4-flash-free",
+      "system": "Follow .openbot-crew/perf-tests.md strictly. Disjoint files only, never identity-lock, never push, no private data. Report measurements + tests."
     }
   }
 }

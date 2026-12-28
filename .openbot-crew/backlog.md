@@ -24,7 +24,7 @@ Orchestrator: assign top item per lane immediately; refill on completion. Status
 
 ## Cycle 006 Backend backlog (DeepSeek audit of room360/splat_post/config)
 1. DONE `1c30ecd`: `studio_core/room360.py` + `tests/test_room360_safety.py` (`sfm_ready = bool(sfm_py)`, isolated temp `_raw_frames` cleaned in `finally`, `find_ffmpeg_bin()`; 6/6 OK, Reviewer APPROVED).
-2. REVIEW: `studio_core/splat_post.py` + `tests/test_splat_spz_safety.py` (bounded gzip read against gzip bombs + unified SPZ v2 validation; 18/18 + 4/4 targeted + 169/169 full suite OK, awaiting Reviewer).
+2. DONE `60874fb`: `studio_core/splat_post.py` + `tests/test_splat_spz_safety.py` (bounded gzip read against gzip bombs + unified SPZ v2 validation; 5/5 new + 18/18 + 4/4 targeted + 169/169 full suite OK, Reviewer APPROVED).
 3. DONE `428c921`: `studio_core/config.py` + `tests/test_config_corrupt_safety.py` (read-only defaults on corrupt/symlink/unreadable `load_config`, atomic `0600` `.corrupt.<ts>.<rand>.bak` on `save_config`; 7/7 new + 12/12 targeted + 169/169 full suite OK, Reviewer APPROVED).
 
 ## Cycle 007 Backend backlog (DeepSeek read-only audit of photo_finish/sharp_predict/photo_enhance)
@@ -32,6 +32,18 @@ Orchestrator: assign top item per lane immediately; refill on completion. Status
 2. PRE-CLEARANCE: `studio_core/sharp_predict.py:73,85` (`--device` default `"mps"` bypassing `"default"` CPU fallback; late `output_ply.parent.mkdir` and input/checkpoint validation after multi-minute inference).
 3. PRE-CLEARANCE: `studio_core/photo_enhance.py:310-328` (`sharpness_gain_pct` inflation on blank/flat inputs; missing `metrics_json` parent dir + non-atomic writes).
 4. TODO: Test artifact cleanup in `tests/test_uploads_video_ply_and_plus.py` and `tests/test_v150_3dgs_room.py` for new versioned `/api/world/clean` outputs.
+
+## Security lane — Ember free writer (added 2026-12-27, Daniel: more bots)
+1. DOING: audit backend.py + studio_core/ for path traversal/containment, secrets in responses/logs, upload validation; write tests/test_security_*.py only, findings ranked file:line to backlog. No backend/web edits.
+
+## Docs/UX lane — MiMo free writer (added 2026-12-27)
+1. DOING: audit docs/** + README vs current behavior (Cycles 003-007 fixes), fix stale docs, propose exact UX copy changes for Nemotron. No web/app.js edits.
+
+## Perf/Tests lane — Hy4 free writer (added 2026-12-27)
+1. DOING: profile/benchmark repeatable hot paths + add tests/test_perf_*.py / coverage gaps for DONE backlog items. No backend/web edits; hotspots to backlog.
+
+## Capacity rule (2026-12-27)
+- Local Qwen4 concurrency 2 = Builder+Tester only; no new local bots. Gemini = Orchestrator+Reviewer only (41% left in 5h window at 21:52). CORRECTION 21:52: ALL OpenCode free models SHARE one usage limit (not per-model pools) — hit 2026-12-27 ~21:52, resets ~61 min later. Security/Docs-UX/Perf-Tests launched then capped; queue their tasks after reset, stagger free lanes (max 2 concurrent free writers) to avoid re-hitting cap. Flint/Iceman/Super-VL do NOT add capacity.
 
 ## Integrator — Builder
 - Integrate/commit each lane on Reviewer APPROVED; log cycle; never gate lanes on each other.
