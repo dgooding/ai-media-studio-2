@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
 import subprocess
 import sys
@@ -227,42 +228,74 @@ def promote_to_hq(history_id: str) -> dict[str, Any]:
     return JOB_MANAGER.wait_for_job(job_id)
 
 
+def _ui_is_serving(url: str) -> bool:
+    """True when the studio HTTP API answers 200 at url."""
+    try:
+        return httpx.get(f"{url}/api/status", timeout=1.5).status_code == 200
+    except Exception:
+        return False
+
+
+def _spawn_uvicorn(host: str, port: int, url: str) -> int:
+    """Spawn an isolated uvicorn server (start_new_session so idle RAM returns to 0)
+    and wait, bounded, until it serves. Returns the child pid.
+
+    The lock is held by the caller through this wait so a concurrent launch_studio_ui
+    call blocks, re-checks liveness, and reports already_running instead of spawning
+    a duplicate uvicorn on the same port.
+    """
+    outputs_dir = STUDIO_HOME / "outputs"
+    outputs_dir.mkdir(parents=True, exist_ok=True)
+    with (outputs_dir / "studio_server.log").open("a", encoding="utf-8") as log_file:
+        proc = subprocess.Popen(
+            [str(STUDIO_PYTHON), "-m", "uvicorn", "backend:app", "--host", host, "--port", str(port)],
+            cwd=str(STUDIO_HOME),
+            stdout=log_file,
+            stderr=log_file,
+            start_new_session=True,
+        )
+    for _ in range(25):
+        if proc.poll() is not None:
+            break  # exited immediately (e.g. port already bound elsewhere) — stop waiting
+        try:
+            if httpx.get(f"{url}/api/status", timeout=1.0).status_code == 200:
+                break
+        except Exception:
+            pass
+        time.sleep(0.3)
+    return proc.pid
+
+
 @mcp.tool()
 def launch_studio_ui() -> dict[str, Any]:
     """Start the local AI Media Studio web UI at http://127.0.0.1:7860 if not running and open it in the browser."""
     cfg = load_config()
-    host = cfg.get("host", "127.0.0.1")
-    port = int(cfg.get("port", 7860))
+    host = str(cfg.get("host") or "127.0.0.1")
+    # config.json is user-editable: a non-integer or out-of-range port must fall
+    # back to the default instead of crashing the MCP tool with an uncaught
+    # ValueError/TypeError from int().
+    try:
+        port = int(cfg.get("port", 7860))
+    except (TypeError, ValueError):
+        port = 7860
+    if not 1 <= port <= 65535:
+        port = 7860
     url = f"http://{host}:{port}"
 
-    already_running = False
-    try:
-        r = httpx.get(f"{url}/api/status", timeout=1.5)
-        already_running = r.status_code == 200
-    except Exception:
-        already_running = False
-
-    pid = None
-    if not already_running:
-        outputs_dir = STUDIO_HOME / "outputs"
-        outputs_dir.mkdir(parents=True, exist_ok=True)
-        with (outputs_dir / "studio_server.log").open("a", encoding="utf-8") as log_file:
-            proc = subprocess.Popen(
-                [str(STUDIO_PYTHON), "-m", "uvicorn", "backend:app", "--host", host, "--port", str(port)],
-                cwd=str(STUDIO_HOME),
-                stdout=log_file,
-                stderr=log_file,
-                start_new_session=True,
-            )
-            pid = proc.pid
-        for _ in range(25):
-            try:
-                r = httpx.get(f"{url}/api/status", timeout=1.0)
-                if r.status_code == 200:
-                    break
-            except Exception:
-                pass
-            time.sleep(0.3)
+    # Serialize check-then-spawn across processes and threads with an flock so
+    # concurrent MCP clients cannot each see a dead port and double-spawn uvicorn.
+    outputs_dir = STUDIO_HOME / "outputs"
+    outputs_dir.mkdir(parents=True, exist_ok=True)
+    with (outputs_dir / ".studio_ui.lock").open("a+", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        try:
+            if _ui_is_serving(url):
+                already_running, pid = True, None
+            else:
+                already_running = False
+                pid = _spawn_uvicorn(host, port, url)
+        finally:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
 
     subprocess.run(["open", url], check=False)
     return {"url": url, "already_running": already_running, "pid": pid}
