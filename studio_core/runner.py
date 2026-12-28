@@ -7,6 +7,7 @@ import codecs
 import glob
 import io
 import json
+import math
 import os
 import random
 import re
@@ -313,15 +314,49 @@ def _load_trash_index() -> list[dict[str, Any]]:
         return []
 
 
+def _resolve_trash_file(raw_path: str) -> Path | None:
+    """Resolve a trash entry path only if it stays strictly inside TRASH_DIR."""
+    raw_path = (raw_path or "").strip()
+    if not raw_path:
+        return None
+    try:
+        raw_p = Path(raw_path).expanduser()
+        if raw_p.is_symlink():
+            return None
+        tp = raw_p.resolve()
+        trash_root = TRASH_DIR.resolve()
+        if tp == _trash_index_path().resolve():
+            return None
+    except Exception:
+        return None
+    if trash_root not in tp.parents:
+        return None
+    return tp
+
+
 def _prune_old_trash(items: list[dict[str, Any]], max_age_days: int = 30) -> list[dict[str, Any]]:
     cutoff = time.time() - max_age_days * 86400
     kept: list[dict[str, Any]] = []
     for entry in items:
-        deleted_ts = float(entry.get("deleted_ts") or time.time())
-        if deleted_ts < cutoff:
-            tp = Path(str(entry.get("trash_path") or ""))
-            if tp.is_file():
-                tp.unlink(missing_ok=True)
+        raw_ts = entry.get("deleted_ts")
+        if raw_ts is None:
+            ts = time.time()
+        else:
+            try:
+                ts = float(raw_ts)
+            except (TypeError, ValueError):
+                kept.append(entry)
+                continue
+            if not math.isfinite(ts):
+                kept.append(entry)
+                continue
+        if ts < cutoff:
+            tp = _resolve_trash_file(str(entry.get("trash_path") or ""))
+            if tp is not None and tp.is_file():
+                try:
+                    tp.unlink(missing_ok=True)
+                except OSError:
+                    pass
         else:
             kept.append(entry)
     return kept
@@ -425,8 +460,12 @@ def clone_history_item(history_id: str) -> dict[str, Any]:
 
 
 def list_trash_items() -> list[dict[str, Any]]:
-    items = _prune_old_trash(_load_trash_index())
-    return items
+    with _HISTORY_LOCK:
+        loaded = _load_trash_index()
+        kept = _prune_old_trash(loaded)
+        if len(kept) != len(loaded):
+            atomic_write_json(_trash_index_path(), kept)
+        return kept
 
 
 def restore_history_item(history_id: str) -> dict[str, Any]:
@@ -437,11 +476,38 @@ def restore_history_item(history_id: str) -> dict[str, Any]:
         if not entry:
             raise ValueError(f"Trash item not found: {history_id}")
         item = dict(entry.get("item") or {})
-        trash_path = Path(str(entry.get("trash_path") or ""))
-        orig_path = Path(str(item.get("output_path") or ""))
-        if trash_path.is_file() and orig_path:
-            orig_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(trash_path), str(orig_path))
+        trash_path = _resolve_trash_file(str(entry.get("trash_path") or ""))
+        raw_orig = str(item.get("output_path") or "").strip()
+        if trash_path is None or not trash_path.is_file() or not raw_orig:
+            remaining_trash = [x for x in trash if x.get("id") != history_id]
+            atomic_write_json(_trash_index_path(), remaining_trash)
+            raise ValueError(f"Trash file missing: {history_id}")
+        raw_orig_p = Path(raw_orig).expanduser()
+        outputs_root = OUTPUTS_DIR.resolve()
+        protected = {
+            HISTORY_PATH.resolve(),
+            (outputs_root / "studio_server.log").resolve(),
+        }
+        try:
+            orig_resolved = raw_orig_p.resolve()
+        except Exception:
+            orig_resolved = None
+        invalid_target = (
+            orig_resolved is None
+            or raw_orig_p.is_symlink()
+            or raw_orig_p.is_dir()
+            or orig_resolved in protected
+            or outputs_root not in orig_resolved.parents
+            or TRASH_DIR.resolve() in orig_resolved.parents
+            or THUMBS_DIR.resolve() in orig_resolved.parents
+        )
+        if invalid_target:
+            remaining_trash = [x for x in trash if x.get("id") != history_id]
+            atomic_write_json(_trash_index_path(), remaining_trash)
+            raise ValueError(f"Invalid restore target: {history_id}")
+        orig_path = raw_orig_p
+        orig_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(trash_path), str(orig_path))
         remaining_trash = [x for x in trash if x.get("id") != history_id]
         atomic_write_json(_trash_index_path(), remaining_trash)
     save_history_item(item)
@@ -522,17 +588,32 @@ def delete_history_item(history_id: str) -> dict[str, Any]:
             trash_dest = TRASH_DIR / f"{history_id}_{sanitize_filename(p.name)}"
             shutil.move(str(p), str(trash_dest))
             _license_sidecar_path(p).unlink(missing_ok=True)
-            trash_idx = _prune_old_trash(_load_trash_index())
-            trash_idx.insert(
-                0,
-                {
-                    "id": history_id,
-                    "trash_path": str(trash_dest),
-                    "deleted_ts": time.time(),
-                    "item": target,
-                },
-            )
-            atomic_write_json(_trash_index_path(), trash_idx[:100])
+            with _HISTORY_LOCK:
+                trash_idx = _prune_old_trash(_load_trash_index())
+                trash_idx.insert(
+                    0,
+                    {
+                        "id": history_id,
+                        "trash_path": str(trash_dest),
+                        "deleted_ts": time.time(),
+                        "item": target,
+                    },
+                )
+                kept_paths = {
+                    _resolve_trash_file(str(e.get("trash_path") or "")) for e in trash_idx[:100]
+                }
+                for dropped in trash_idx[100:]:
+                    dropped_path = _resolve_trash_file(str(dropped.get("trash_path") or ""))
+                    if (
+                        dropped_path is not None
+                        and dropped_path.is_file()
+                        and dropped_path not in kept_paths
+                    ):
+                        try:
+                            dropped_path.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                atomic_write_json(_trash_index_path(), trash_idx[:100])
             deleted_file = str(p)
             if THUMBS_DIR.is_dir():
                 for ext in ("jpg", "webp"):
