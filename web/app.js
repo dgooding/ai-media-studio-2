@@ -4056,7 +4056,7 @@
         return `
           <div class="smp-mini-card" tabindex="0" role="button" data-smp-open="${escapeHtml(item.id)}">
             <div class="smp-mini-art">
-              ${src ? `<img src="${escapeHtml(src)}" loading="lazy" alt="" />` : `<span class="mono muted">${kind}</span>`}
+              ${src ? `<img src="${escapeHtml(src)}" loading="lazy" alt="${escapeHtml(item.prompt || (kind === '3D' ? '3D World' : (kind === 'VIDEO' ? 'Generated video' : 'Generated image')))}" />` : `<span class="mono muted">${kind}</span>`}
               <span class="smp-mini-kind">${kind}</span>
               <div class="smp-mini-quickbar">
                 <button class="smp-mini-qbtn is-primary" type="button" data-smp-qopen="${escapeHtml(item.id)}">Open</button>
@@ -4148,7 +4148,7 @@
               <input type="checkbox" class="smp-card-sel" data-smp-sel="${escapeHtml(item.id)}"${isSel ? ' checked' : ''} aria-label="Select creation" />
               <button class="smp-fav-btn${isFav ? ' is-fav' : ''}" type="button" data-smp-fav="${escapeHtml(item.id)}" title="Toggle favorite" aria-label="Toggle favorite">${isFav ? '&#9733;' : '&#9734;'}</button>
             </div>
-            ${src ? `<img src="${escapeHtml(src)}" loading="lazy" alt="" />` : `<span class="mono muted">${kind}</span>`}
+            ${src ? `<img src="${escapeHtml(src)}" loading="lazy" alt="${escapeHtml(item.prompt || (kind === '3D' ? '3D World' : (kind === 'VIDEO' ? 'Generated video' : 'Generated image')))}" />` : `<span class="mono muted">${kind}</span>`}
             <span class="smp-mini-kind">${kind}</span>
           </div>
           <div class="smp-creation-body">
