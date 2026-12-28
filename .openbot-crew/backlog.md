@@ -47,7 +47,7 @@ Orchestrator: assign top item per lane immediately; refill on completion. Status
 
 ## Docs/UX lane — MiMo free writer (added 2026-12-27)
 1. DONE `c62e3c1` (rerouted to local Qwen4 Builder during opencode 429 provider.free-limit cooldown through ~00:14 MST per cb3a51a fallback): `README.md` (`v1.5.1`, `639 KB`, `25 MB` standard / `500 MB` video & 3D splat upload caps) + `docs/RELEASE_SIGNING.md` (`APP_VERSION=1.5.1`, `.sha256` sidecar), Reviewer APPROVED.
-2. TODO (proposed UX copy for future UI/Backend review, not applied — verify existing test assertions first): clearer upload error messages at `backend.py:1345` (list accepted video/photo formats), `backend.py:1358` (state 25 MB photo / 500 MB video limits), and `backend.py:1361` (actionable empty-file message).
+2. DONE `8383559`: clearer upload error messages — batch unsupported-type lists accepted video+photo formats, all 3 size-limit errors derive MB label from the configured constant via `_limit_mb_label` (25 MB photo / 500 MB video), empty-file errors actionable on batch/video/single endpoints; `backend.py` + `tests/test_upload_error_messages.py` (11 new, pins strings + status codes, closes exceeds-size/Empty-upload coverage gap) + `tests/test_security_endpoints.py` (2 strengthened); targeted `73/73` OK, full suite `307/308` OK (1 pre-existing env error `test_video_engine_allowlist_and_default`, reproduces on clean tree), local only, NOT pushed.
 
 ## Perf/Tests lane — Hy4 free writer (added 2026-12-27)
 1. DONE `64eb430` (rerouted to local Qwen4 Builder during opencode 429 provider.free-limit cooldown per cb3a51a fallback): `tests/test_perf_hotpaths.py` — 19 tests (db sync/dedupe O(1)-connection, 5k-splat SPZ v2 encode/decode + corrupt-gzip fast-reject, catalog load/inspect, 1k-call backend helper benchmarks, presets coverage). No hotspots found (all paths linear, >=100x under 5.0s bound; heaviest ~58us/item `db.sync_history_to_db`, ~4.5us/splat `splat_post.encode_spz`). Evidence: `py_compile` OK / `19/19` + `298/298` full suite OK (`9.089s`) / zero tracked-state edits. No backend/web edits; no hotspots to backlog.
@@ -65,3 +65,8 @@ Orchestrator: assign top item per lane immediately; refill on completion. Status
 
 ## Integrator — Builder
 - Integrate/commit each lane on Reviewer APPROVED; log cycle; never gate lanes on each other.
+
+
+## Solo mode (Daniel 2026-12-28, A/B test)
+- Solo OpenCode Qwen4 builder won A/B (22% faster, 20% fewer tokens, broader fix). Phoenix orchestrates; standing bot crew FROZEN/standby, bots on-demand for parallel audits only. Never Muse tokens. Local commits only, no push, identity-lock untouched.
+- Next: solo builder audits for next highest-value bug/improvement, fixes one item with tests, commits locally, reports to Phoenix.

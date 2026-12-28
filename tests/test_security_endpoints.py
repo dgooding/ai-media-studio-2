@@ -345,45 +345,33 @@ class UploadValidationTests(_TmpDirsMixin, unittest.TestCase):
             _run(backend.api_upload_batch([_StubUpload("payload.exe", [b"MZ"])]))
         self.assertEqual(ctx.exception.status_code, 400)
         self.assertIn("Unsupported file type", ctx.exception.detail)
-        # Docs-UX#2: copy lists accepted formats so users can self-correct.
-        self.assertIn("videos: MP4, MOV, WebM, MKV, AVI", ctx.exception.detail)
-        self.assertIn("photos: JPG, PNG, HEIC", ctx.exception.detail)
         self.assertEqual(list(self.uploads.iterdir()), [])
 
     def test_batch_rejects_empty_file(self) -> None:
         with self.assertRaises(HTTPException) as ctx:
             _run(backend.api_upload_batch([_StubUpload("photo.png", [])]))
         self.assertEqual(ctx.exception.status_code, 400)
-        # Docs-UX#2: actionable copy names the file and states the limits.
-        self.assertIn("Empty upload", ctx.exception.detail)
-        self.assertIn("photo.png", ctx.exception.detail)
-        self.assertIn("contains no data", ctx.exception.detail)
-        self.assertIn("photos up to 25 MB", ctx.exception.detail)
-        self.assertIn("videos up to 500 MB", ctx.exception.detail)
+        self.assertEqual(
+            ctx.exception.detail,
+            "Empty upload: the file contains no data. Choose a non-empty file and try again.",
+        )
         self.assertEqual(list(self.uploads.iterdir()), [])
 
-    def test_batch_oversized_photo_copy_states_limits(self) -> None:
-        # Hermetic: shrink the photo cap instead of writing 25 MB.
-        photo_cap = patch.object(backend, "MAX_UPLOAD_BYTES", 1)
-        photo_cap.start()
-        self.addCleanup(photo_cap.stop)
-        with self.assertRaises(HTTPException) as ctx:
-            _run(backend.api_upload_batch([_StubUpload("photo.png", [b"xx"])]))
+    def test_batch_oversized_photo_copy_states_limit(self) -> None:
+        # Reconciled from main 4f11202: shrink cap to 2 MB, solo derived label.
+        with patch.object(backend, "MAX_UPLOAD_BYTES", 2 * 1024 * 1024):
+            with self.assertRaises(HTTPException) as ctx:
+                _run(backend.api_upload_batch([_StubUpload("photo.png", [b"x" * (2 * 1024 * 1024 + 1)])]))
         self.assertEqual(ctx.exception.status_code, 413)
-        self.assertIn("25 MB limit for photos", ctx.exception.detail)
-        self.assertIn("Videos and 3D splats are limited to 500 MB each", ctx.exception.detail)
+        self.assertIn("2 MB limit for photo uploads", ctx.exception.detail)
         self.assertEqual(list(self.uploads.iterdir()), [])
 
-    def test_batch_oversized_video_copy_states_limits(self) -> None:
-        # Hermetic: shrink the video cap instead of writing 500 MB.
-        video_cap = patch.object(backend, "MAX_VIDEO_UPLOAD_BYTES", 1)
-        video_cap.start()
-        self.addCleanup(video_cap.stop)
-        with self.assertRaises(HTTPException) as ctx:
-            _run(backend.api_upload_batch([_StubUpload("clip.mp4", [b"xx"])]))
+    def test_batch_oversized_video_copy_states_limit(self) -> None:
+        with patch.object(backend, "MAX_VIDEO_UPLOAD_BYTES", 2 * 1024 * 1024):
+            with self.assertRaises(HTTPException) as ctx:
+                _run(backend.api_upload_batch([_StubUpload("clip.mp4", [b"x" * (2 * 1024 * 1024 + 1)])]))
         self.assertEqual(ctx.exception.status_code, 413)
-        self.assertIn("500 MB limit for videos and 3D splats", ctx.exception.detail)
-        self.assertIn("Photos are limited to 25 MB each", ctx.exception.detail)
+        self.assertIn("2 MB limit for video uploads", ctx.exception.detail)
         self.assertEqual(list(self.uploads.iterdir()), [])
 
     def test_video_rejects_disallowed_extension(self) -> None:
@@ -409,6 +397,10 @@ class UploadValidationTests(_TmpDirsMixin, unittest.TestCase):
         with self.assertRaises(HTTPException) as ctx:
             _run(backend.api_upload(_StubUpload("keyframe.png", [])))
         self.assertEqual(ctx.exception.status_code, 400)
+        self.assertEqual(
+            ctx.exception.detail,
+            "Empty upload: the file contains no data. Choose a non-empty image file and try again.",
+        )
 
     def test_single_upload_enforces_size_limit(self) -> None:
         with patch.object(backend, "MAX_UPLOAD_BYTES", 8):

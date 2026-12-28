@@ -310,3 +310,14 @@
 - **Tests:** `py_compile` OK / `19/19` perf tests OK / `298/298` full unittest OK (`9.089s`) / zero leaks in `outputs/`, `models.json`, `config.json`, `studio_index.db`
 - **Reviewer:** Skipped (test-only lane, Orchestrator-verified in streamlined local mode; Reviewer Gemini resets `12:46`)
 - **Active / Next work:** All Cycle 009 lanes closed. Free lanes (Security/Docs-UX/Perf-Tests on OpenCode) stay paused with zero retries until after `~12:14`; Reviewer idle until `12:46`. Next backlog item: TODO UX copy proposals (`backend.py:1345,1358,1361`) pending Reviewer pre-clearance.
+
+### SOLO A/B — 2026-12-28 (Docs-UX backlog #2, worktree ab-solo-20261228)
+- **Task:** clearer upload error messages in `backend.py` — unsupported-type lists accepted formats, size-limit errors state the actual MB limit per endpoint, empty-file errors actionable. Backend + tests only, local Qwen4 solo, no Muse, not pushed, identity-lock untouched.
+- **Files changed:** `backend.py` (new `_limit_mb_label` helper; 7 error messages across `/api/upload/batch`, `/api/upload/video`, `/api/upload`), `tests/test_upload_error_messages.py` (new, 11 tests pinning exact strings + status codes), `tests/test_security_endpoints.py` (2 empty-upload tests strengthened), `.openbot-crew/backlog.md` (#2 → DONE), this log.
+- **Commit:** `8383559` (local only; NOT pushed).
+- **Tests:** import smoke OK / targeted `73/73` OK / full suite `307/308` OK + 1 skipped — sole error `test_omlx_and_routing.test_video_engine_allowlist_and_default` is pre-existing environmental (mlx-gen runtime not installed on this host; reproduces identically on clean tree via `git stash`).
+
+
+## 2026-12-28 — Solo A/B winner merged, crew frozen
+- Phoenix merged ab-solo-20261228 into openbot-crew-20261227, reconciled main 4f11202 (kept its oversized-copy tests, adapted to solo derived-limit copy), adopted bots' derived format list (_format_ext_list from _VIDEO_EXTS/_IMAGE_EXTS) over solo hardcoded list.
+- Standing bot crew frozen/standby per Daniel; solo OpenCode Qwen4 builder continues under Phoenix orchestration. No push, identity-lock untouched, never Muse.
