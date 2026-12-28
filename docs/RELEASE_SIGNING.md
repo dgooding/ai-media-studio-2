@@ -24,19 +24,19 @@ security find-identity -v -p codesigning
 `macos_app/build_dmg.sh` strips the local `StudioDevCheckoutPath` key from the staged `.app`, signs with hardened runtime + timestamp, checks that no personal developer paths leaked into the bundle, notarizes, and staples the DMG in one command:
 
 ```bash
-APP_VERSION=1.1.0 \
+APP_VERSION=1.5.1 \
 SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
 NOTARY_PROFILE="ai-media-studio-notary" \
 /bin/bash macos_app/build_dmg.sh
 ```
 
-Output: `dist/AI-Media-Studio-1.1.0-arm64.dmg` (with SHA-256 printed at the end).
+Output: `dist/AI-Media-Studio-1.5.1-arm64.dmg` (with SHA-256 printed at the end, plus a `.sha256` sidecar file).
 
 ## 3. Verify Gatekeeper Acceptance
 
 ```bash
-xcrun stapler validate dist/AI-Media-Studio-1.1.0-arm64.dmg
-hdiutil attach dist/AI-Media-Studio-1.1.0-arm64.dmg -nobrowse -readonly -mountpoint /tmp/ams_verify
+xcrun stapler validate dist/AI-Media-Studio-1.5.1-arm64.dmg
+hdiutil attach dist/AI-Media-Studio-1.5.1-arm64.dmg -nobrowse -readonly -mountpoint /tmp/ams_verify
 spctl -a -vvv -t exec "/tmp/ams_verify/AI Media Studio.app"
 hdiutil detach /tmp/ams_verify
 ```

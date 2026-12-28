@@ -9,15 +9,15 @@ A 100% local, offline-first native macOS app for Apple Silicon. Generate images,
 <p>
   <img src="https://img.shields.io/badge/macOS-Apple%20Silicon%20(arm64)-111317?style=flat-square&logo=apple&logoColor=white" alt="macOS Apple Silicon" />
   <img src="https://img.shields.io/badge/Offline-Air--Gap%20Locked-1f6f4a?style=flat-square" alt="100% Offline" />
-  <img src="https://img.shields.io/badge/Installer-515%20KB%20DMG-E05A2B?style=flat-square" alt="515 KB DMG" />
+  <img src="https://img.shields.io/badge/Installer-639%20KB%20DMG-E05A2B?style=flat-square" alt="639 KB DMG" />
   <img src="https://img.shields.io/badge/Telemetry-Zero-24292f?style=flat-square" alt="Zero Telemetry" />
   <img src="https://img.shields.io/badge/License-MIT-444?style=flat-square" alt="MIT License" />
 </p>
 
-### [**Download AI Media Studio v1.1.0 for Apple Silicon (.dmg · 515 KB)**](https://github.com/dgooding/ai-media-studio-2/releases/download/v1.1.0/AI-Media-Studio-1.1.0-arm64.dmg)
+### [**Download AI Media Studio v1.5.1 for Apple Silicon (.dmg · 639 KB)**](https://github.com/dgooding/ai-media-studio-2/releases/download/v1.5.1/AI-Media-Studio-1.5.1-arm64.dmg)
 
 <sub>
-  <a href="https://github.com/dgooding/ai-media-studio-2/releases/tag/v1.1.0">Release Notes</a> ·
+  <a href="https://github.com/dgooding/ai-media-studio-2/releases/tag/v1.5.1">Release Notes</a> ·
   No Homebrew required · Zero bundled weights · Downloads models only when you approve · Built-in updater
 </sub>
 
@@ -109,7 +109,7 @@ See exactly what fits in your Mac's unified memory (`64GB FIT`, `CACHED`, `REMOT
 ## Install & Quick Start
 
 ### Option 1 — Download the Native macOS App (Recommended)
-1. Download [**`AI-Media-Studio-1.1.0-arm64.dmg`** (515 KB)](https://github.com/dgooding/ai-media-studio-2/releases/download/v1.1.0/AI-Media-Studio-1.1.0-arm64.dmg).
+1. Download [**`AI-Media-Studio-1.5.1-arm64.dmg`** (639 KB)](https://github.com/dgooding/ai-media-studio-2/releases/download/v1.5.1/AI-Media-Studio-1.5.1-arm64.dmg).
 2. Open the DMG and drag **AI Media Studio** into **Applications**.
 3. Launch the app — no terminal or Homebrew required. First time you pick a task, the app asks once before downloading the local open-weight model you choose.
 
@@ -179,7 +179,7 @@ Exposed tools: `enhance_prompt_local`, `suggest_i2v_motion_local`, `inspect_outp
 <summary><b>Runtime Notes & Verification</b></summary>
 
 - Local UI/API binds to `127.0.0.1:7860`; optional oMLX VLM binds to `127.0.0.1:8000`.
-- FIFO job queue safely serializes heavy Apple Silicon renders; uploads are capped at 25 MB.
+- FIFO job queue safely serializes heavy Apple Silicon renders; standard uploads are capped at 25 MB (video and 3D splat imports up to 500 MB).
 - Built-in updater lives at `macos_app/update_app.sh` and requires explicit user confirmation.
 - End-to-end test script: `.venv/bin/python test_workflow.py`.
 - Contributor/model handoff notes: [HANDOFF.md](HANDOFF.md).
