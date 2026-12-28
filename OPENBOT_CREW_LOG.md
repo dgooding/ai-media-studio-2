@@ -237,3 +237,13 @@
 - **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
 - **Reviewer:** `APPROVED` (0 blocking, 0 major, 0 nits)
 - **Free pool status:** All OpenCode free lanes held with zero retries through `22:52-23:03 MST` reset window.
+
+### Cycle 008 — Backend #1 (catalog.py) — 2026-12-27 22:55 MST
+- **Transport / Model:** Local Qwen4 Builder (`Qwen4-35B-A3B-oQ6e-mtp`) while OpenCode free pool cools down; Reviewer Gemini Neon High (`APPROVED`); Orchestrator local commit on `openbot-crew-20261227`.
+- **Finding / Goal:** Prevent corrupt/non-list/symlink `models.json` overwrite data loss (read-only defaults on load, unique `0o600` `.corrupt.<ts>.<rand>.bak` on save), serialize RMW with `_CATALOG_LOCK`, protect missing `repo_id` and null HF metadata (`_safe_int`), guard `delete_model_cache` with `_DELETE_CACHE_LOCK` + symlink check + all-targets `_has_fresh_incomplete` + pre-rmtree active-job re-check, and handle `OSError` during snapshot `stat()`.
+- **Files changed:** `studio_core/catalog.py`, `tests/test_catalog_safety.py`, `tests/test_catalog_cleanup_safety.py` (identity-lock untouched)
+- **Commit:** `6dd78ee` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `py_compile` OK / `30/30` catalog tests (20 new) + `217/217` full unittest OK / `ZERO_OUTPUT_LEAKS_OK` / `MODELS_JSON_UNTOUCHED_OK`
+- **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
+- **Reviewer:** `APPROVED` (0 blocking, 0 major; 3 non-blocking low nits: `snaps: list[Path]` annotation at `:1377`, `isinstance(eid, str) and eid.strip()` guard at `:1081`, and two test-setup nits in `test_catalog_safety.py:246-252,:288`)
+- **Free pool status:** Holding all OpenCode free lanes through `23:03 MST` latest reset estimate before probing one queued lane.
