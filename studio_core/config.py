@@ -13,6 +13,7 @@ import re
 import shutil
 import socket
 import subprocess
+import time
 import unicodedata
 import uuid
 from pathlib import Path
@@ -221,20 +222,30 @@ def default_config() -> dict[str, Any]:
 
 
 def load_config() -> dict[str, Any]:
-    """Load config.json, creating it with hardware-tuned defaults if absent."""
+    """Load config.json, creating it with hardware-tuned defaults only on fresh install.
+
+    Corrupt, unreadable, non-dict, or symlinked config files are never overwritten
+    here (read-only fallback to defaults) so user settings and tokens survive.
+    """
     defaults = default_config()
+    if CONFIG_PATH.is_symlink():
+        return defaults
     if not CONFIG_PATH.exists():
-        save_config(defaults)
+        try:
+            save_config(defaults)
+        except OSError:
+            pass
         return defaults
     try:
         data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-        cleaned = {k: v for k, v in data.items() if v is not None} if isinstance(data, dict) else {}
-        merged = {**defaults, **cleaned}
-        merged["total_ram_gb"] = defaults["total_ram_gb"]
-        return merged
-    except Exception:
-        save_config(defaults)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return defaults
+    if not isinstance(data, dict):
+        return defaults
+    cleaned = {k: v for k, v in data.items() if v is not None}
+    merged = {**defaults, **cleaned}
+    merged["total_ram_gb"] = defaults["total_ram_gb"]
+    return merged
 
 
 def atomic_write_json(path: Path, data: Any, *, mode: int | None = None) -> None:
@@ -260,8 +271,45 @@ def atomic_write_json(path: Path, data: Any, *, mode: int | None = None) -> None
             fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
 
 
+def _backup_corrupt_config() -> Path | None:
+    """Copy corrupt config.json raw bytes to a unique 0600 sibling backup before overwrite."""
+    if CONFIG_PATH.is_symlink() or not CONFIG_PATH.is_file():
+        return None
+    try:
+        raw = CONFIG_PATH.read_bytes()
+    except OSError:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        pass
+    else:
+        if isinstance(data, dict):
+            return None
+    ts = time.strftime("%Y%m%d-%H%M%S")
+    for _ in range(16):
+        backup = CONFIG_PATH.with_name(f"{CONFIG_PATH.name}.corrupt.{ts}.{uuid.uuid4().hex[:8]}.bak")
+        try:
+            fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            continue
+        except OSError:
+            return None
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(raw)
+                fh.flush()
+                os.fsync(fh.fileno())
+        except OSError:
+            backup.unlink(missing_ok=True)
+            return None
+        return backup
+    return None
+
+
 def save_config(cfg: dict[str, Any]) -> dict[str, Any]:
     """Persist config.json atomically with owner-only permissions (0600)."""
+    _backup_corrupt_config()
     atomic_write_json(CONFIG_PATH, cfg, mode=0o600)
     return cfg
 
