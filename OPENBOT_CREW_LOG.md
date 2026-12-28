@@ -321,3 +321,10 @@
 ## 2026-12-28 — Solo A/B winner merged, crew frozen
 - Phoenix merged ab-solo-20261228 into openbot-crew-20261227, reconciled main 4f11202 (kept its oversized-copy tests, adapted to solo derived-limit copy), adopted bots' derived format list (_format_ext_list from _VIDEO_EXTS/_IMAGE_EXTS) over solo hardcoded list.
 - Standing bot crew frozen/standby per Daniel; solo OpenCode Qwen4 builder continues under Phoenix orchestration. No push, identity-lock untouched, never Muse.
+
+### Solo Cycle 010 — 2026-12-28 (MCP media-path containment, openbot-crew-20261227)
+- **Task:** highest-value solo audit item — `mcp_server.py` tools `suggest_i2v_motion_local`, `inspect_output_local`, `image_to_video` forwarded arbitrary filesystem paths to the local VLM / render subprocess with no containment, bypassing the studio-owned-media invariant the HTTP API enforces (`backend._resolve_studio_media_path`). Backend/MCP only, local Qwen4 solo, no Muse, not pushed, identity-lock untouched.
+- **Files changed:** `mcp_server.py` (additive `_resolve_media_path()` helper mirroring backend resolver — allowed roots OUTPUTS_DIR+MODELS_DIR, `/outputs/` URL form, symlink-safe resolve, ValueError; applied to the 3 media-path tools; no renames/removals/signature changes, 10-tool surface unchanged), `tests/test_mcp_media_paths.py` (new, 14 hermetic tests), `.openbot-crew/backlog.md` (#1 DOING→DONE), this log.
+- **Commit:** `f7ae31f` (local only; NOT pushed).
+- **Tests:** import smoke OK (backend, runner, omlx, mcp_server) / `/api/status` 200 + `/api/enhance` OK via temporary server (launchd `com.user.ai-media-studio` not registered on this host — pre-existing, unrelated) / targeted `14/14` OK / full suite `324/324` OK (`9.076s`) = 310 baseline + 14 new.
+- **Audit notes logged out-of-scope in backlog:** `list_models` direct-key indexing KeyError-prone (mcp_server.py:86-97); `launch_studio_ui` counts only HTTP 200 as running + uncaught `int(cfg port)`; `wait_for_job` no timeout.
