@@ -183,3 +183,21 @@
 - **Tests:** `py_compile` OK / `5/5` new + `18/18` + `4/4` targeted + `169/169` full unittest OK
 - **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
 - **Reviewer:** `APPROVED` (0 blocking, 0 major; 1 harmless nit: `_read_gzip_bounded` assumes `max_bytes > 0`)
+
+### Cycle 006 — Backend Lane #3 (world endpoints) — 2026-12-27 21:56 MST
+- **Transport / Model:** DeepSeek (`opencode/deepseek-v4.1-flash-free`) backend writer + Orchestrator test-cleanup fix; Reviewer Gemini Neon High (`APPROVED`); Orchestrator local commit on `openbot-crew-20261227`.
+- **Finding / Goal:** World export/convert/clean needed concurrency guards, strict frame/base64 payload caps, `OUTPUTS_DIR` containment, and non-destructive versioned outputs while keeping synchronous UI contracts. Added `JOB_MANAGER` + `_WORLD_OP_LOCK` 409 guards, `asyncio.to_thread` offload, 6..180 frame / 4MB+128MB pre-decode 413 caps, strict data URL + `validate=True`, versioned atomic `clean_splat_file`/`convert_splat_to_spz` outputs, and versioned-artifact cleanup in `test_v150_3dgs_room.py` and `test_uploads_video_ply_and_plus.py`.
+- **Files changed:** `backend.py`, `studio_core/runner.py`, `tests/test_world_endpoints_safety.py`, `tests/test_v150_3dgs_room.py`, `tests/test_uploads_video_ply_and_plus.py` (identity-lock untouched; 0px corners preserved)
+- **Commit:** `e5c3187` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `py_compile` OK / `8/8` new + `169/169` full unittest OK / `ZERO_OUTPUT_LEAKS_OK`
+- **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
+- **Reviewer:** `APPROVED` (0 blocking, 0 major)
+
+### Cycle 006 — UI Lane #4 (splat_viewer.js) — 2026-12-27 21:56 MST
+- **Transport / Model:** Nemotron (`opencode/nemotron-3.5-lightning-free`) draft + Orchestrator 4-bug fix; Reviewer Gemini Neon High (`APPROVED`); Orchestrator local commit on `openbot-crew-20261227`.
+- **Finding / Goal:** Align viewer SPZ validation with backend v2-only decoder and protect async `loadUrl` from mid-fetch `dispose()` or stale races. Enforced `version === 2`, `count > 0`, `shDegree in (0..3)`, `fracBits <= 24`, exact byte length, shared `parsed.restN`, HTTP `!resp.ok` throw, post-parse state assignment, and `disposed || seq !== this._loadSeq` guards after each `await`.
+- **Files changed:** `web/splat_viewer.js` (identity-lock untouched; 0px corners preserved)
+- **Commit:** `525e0d2` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `node --check web/splat_viewer.js` OK / inline Node VM functional checks OK (12 valid + 10 invalid + 3 `loadUrl` guards) / `TESTER_ALL_OK cycle=006` (`169/169` unittest OK)
+- **Screenshots:** `.openbot-crew/screenshots/cycle-006-desktop-1440.png` (248,965 B, `headerHeight: 56`, `overflow: false`, `topbarOverlaps: []`), `.openbot-crew/screenshots/cycle-006-narrow-880.png` (205,093 B, `headerHeight: 56`, `overflow: false`, `topbarOverlaps: []`); HTTP 200, console errors: 0, page errors: 0.
+- **Reviewer:** `APPROVED` (0 blocking, 0 major)

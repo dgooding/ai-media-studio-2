@@ -5,7 +5,7 @@ Orchestrator: assign top item per lane immediately; refill on completion. Status
 ## Backend lane — DeepSeek writer
 1. DONE `5b62c9b`: **history.json leak** — `backend.py:181-208` + `tests/test_outputs_denylist.py` (10/10 targeted, 106/106 full suite, Reviewer APPROVED).
 2. DONE `4aad70c`: upload cleanup protects all history + trash references, fails closed on corrupt `history.json`, reclaims `upload_*`/`room_*`/`video_*`/`_first`/`_last`/`splat_*` (`backend.py`, `studio_core/runner.py`, `tests/test_wave3_storage_and_safety.py`, 10/10 OK, Reviewer APPROVED).
-3. REVIEW: world export/convert/clean keep synchronous UI contract, add `JOB_MANAGER` + `_WORLD_OP_LOCK` 409 guard, 400/413 base64 caps, `OUTPUTS_DIR` containment + versioned outputs (`backend.py`, `studio_core/runner.py`, `tests/test_world_endpoints_safety.py`, 13/13 targeted + 169/169 full suite OK, awaiting Reviewer).
+3. DONE `e5c3187`: world export/convert/clean keep synchronous UI contract, add `JOB_MANAGER` + `_WORLD_OP_LOCK` 409 guard, 400/413 base64 caps, `OUTPUTS_DIR` containment + versioned outputs, test artifact cleanup (`backend.py`, `studio_core/runner.py`, `tests/test_world_endpoints_safety.py`, `tests/test_v150_3dgs_room.py`, `tests/test_uploads_video_ply_and_plus.py`; `169/169` OK, `ZERO_OUTPUT_LEAKS_OK`, Reviewer APPROVED).
 4. DONE `6997695`: trash pruning persistence, `orig_path` containment, `_HISTORY_LOCK` in `delete_history_item`, symlink/`index.json` guard, safe `deleted_ts` parsing (`studio_core/runner.py`, `tests/test_trash_persistence.py`, 13/13 OK, Reviewer APPROVED).
 5. DONE `38fba6c`: SSE job stream terminal replay on reconnect, strict `Last-Event-ID` header validation, `Cache-Control: no-cache, no-transform` + `backend.py:926` `RuntimeError -> 409` + `backend.py:1267` `not f.is_file()` (`backend.py`, `studio_core/runner.py`, `tests/test_sse_events.py`, 7/7 new + 149/149 full suite OK, Reviewer APPROVED).
 
@@ -20,7 +20,7 @@ Orchestrator: assign top item per lane immediately; refill on completion. Status
 1. DONE `5fec172`: **a11y fixes** — media-aware `alt` text (`web/app.js:1066,3081,3637`), WCAG 2.5.3 `aria-label`s (`web/index.html:68,132-133`), 1440/880 screenshots clean, 0 console errors, Reviewer APPROVED.
 2. DONE `9fe0910`: studio-mode overlap check in `.openbot-crew/capture_ui.mjs` (verified `TESTER_ALL_OK cycle=004`, Reviewer APPROVED).
 3. DONE `dcf7eab`: remaining `alt=""` thumbnails at `web/app.js:4059,4151` (`kind === 'VIDEO'` fix, `TESTER_ALL_OK cycle=005`, Reviewer APPROVED).
-4. REVIEW: `web/splat_viewer.js` strict SPZ v2 validation, shared `restN`, and `_loadSeq`/`disposed` guards (fixed Nemotron draft; Node functional checks + `TESTER_ALL_OK cycle=006`, awaiting Reviewer).
+4. DONE `525e0d2`: `web/splat_viewer.js` strict SPZ v2 validation, shared `restN`, and `_loadSeq`/`disposed` guards (Node functional checks + `TESTER_ALL_OK cycle=006`, Reviewer APPROVED).
 
 ## Cycle 006 Backend backlog (DeepSeek audit of room360/splat_post/config)
 1. DONE `1c30ecd`: `studio_core/room360.py` + `tests/test_room360_safety.py` (`sfm_ready = bool(sfm_py)`, isolated temp `_raw_frames` cleaned in `finally`, `find_ffmpeg_bin()`; 6/6 OK, Reviewer APPROVED).
@@ -31,7 +31,7 @@ Orchestrator: assign top item per lane immediately; refill on completion. Status
 1. DOING: PRE-CLEARED — assigned to local Qwen4 Builder while OpenCode free pool cools down (`studio_core/photo_finish.py` + `tests/test_photo_finish_safety.py`).
 2. PRE-CLEARED: `studio_core/sharp_predict.py:18-92` (`--device` default `"default"` CPU fallback; upfront input/checkpoint/output-dir validation before `torch.load`; atomic PLY write).
 3. PRE-CLEARED: `studio_core/photo_enhance.py:308-332` (`sharpness_gain_pct` guard on blank/flat inputs; `metrics_json` parent dir + atomic PNG/JSON writes).
-4. REVIEW: Test artifact cleanup fixed in `tests/test_uploads_video_ply_and_plus.py` and `tests/test_v150_3dgs_room.py` (0 leaked `outputs/` across `run_tester.sh 006`, awaiting Reviewer with Backend #3).
+4. DONE `e5c3187`: Test artifact cleanup landed with Backend #3 (`tests/test_uploads_video_ply_and_plus.py`, `tests/test_v150_3dgs_room.py`; `ZERO_OUTPUT_LEAKS_OK`).
 
 ## Security lane — Ember free writer (added 2026-12-27, Daniel: more bots)
 1. DOING: audit backend.py + studio_core/ for path traversal/containment, secrets in responses/logs, upload validation; write tests/test_security_*.py only, findings ranked file:line to backlog. No backend/web edits.
