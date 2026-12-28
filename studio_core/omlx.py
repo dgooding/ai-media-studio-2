@@ -14,7 +14,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import httpx
 from PIL import Image
@@ -241,6 +241,10 @@ def offload_omlx_if_needed(required_gb: float, force: bool = False, keep_small_l
     token = (cfg.get("omlx_admin_token") or os.environ.get("OMLX_API_KEY") or "").strip()
     root = _root_url()
     admin_error = ""
+    admin_unloaded: list[str] = []
+    admin_failed: list[str] = []
+    kept: list[str] = []
+    sizes: dict[str, float] = {}
     if token:
         headers = {"Authorization": f"Bearer {token}"}
         try:
@@ -248,8 +252,6 @@ def offload_omlx_if_needed(required_gb: float, force: bool = False, keep_small_l
                 loaded = status.get("loaded_models") or ([status["model_id"]] if status.get("model_id") else [])
                 # Keep small LLMs resident next to renders: unload only models
                 # larger than small_max (big 35B/95B checkpoints).
-                kept: list[str] = []
-                sizes: dict[str, float] = {}
                 try:
                     models_resp = client.get(f"{root}/admin/api/models")
                     models_resp.raise_for_status()
@@ -260,37 +262,62 @@ def offload_omlx_if_needed(required_gb: float, force: bool = False, keep_small_l
                     }
                 except Exception:
                     sizes = {}
-                unloaded: list[str] = []
                 for mid in loaded:
                     if keep_small_llm and sizes and sizes.get(mid, 0.0) <= small_max:
                         kept.append(mid)
                         continue
-                    r = client.post(f"{root}/admin/api/models/{mid}/unload")
-                    r.raise_for_status()
-                    unloaded.append(mid)
-                if not unloaded:
+                    try:
+                        r = client.post(f"{root}/admin/api/models/{quote(str(mid), safe='')}/unload")
+                        r.raise_for_status()
+                    except Exception as exc:
+                        admin_failed.append(f"{mid}: {exc}")
+                        continue
+                    admin_unloaded.append(mid)
+                if not admin_unloaded and (kept or not admin_failed):
+                    reason = f"Kept small local LLM ({', '.join(kept)})"
+                    if admin_failed:
+                        reason += f" · unload failed: {'; '.join(admin_failed)}"
                     return {
                         "offloaded": False,
                         "needs_restore": had_pending_restore,
                         "available_gb": avail_gb,
-                        "reason": f"Kept small local LLM ({', '.join(kept)})",
+                        "reason": reason,
                     }
-                client.post(f"{root}/admin/api/hot-cache/clear")
-            time.sleep(0.6)
-            ram_after = get_memory_telemetry()
-            freed_gb = round(mem_gb - sum(sizes.get(mid, 0.0) for mid in kept), 1) if sizes else mem_gb
-            reason = f"Unloaded oMLX LLM (~{freed_gb:.1f} GB) via admin API"
-            if kept:
-                reason += f" · kept small LLM: {', '.join(kept)}"
-            return {
-                "offloaded": True,
-                "method": "admin_api",
-                "freed_gb": freed_gb,
-                "available_gb": ram_after["available_gb"],
-                "reason": reason,
-            }
+                if not admin_unloaded and admin_failed:
+                    # Every admin unload failed and nothing was kept: surface the error
+                    # and fall through to the launchctl bootout / `omlx stop` fallback.
+                    admin_error = "; ".join(admin_failed)
+                try:
+                    client.post(f"{root}/admin/api/hot-cache/clear")
+                except Exception as exc:
+                    admin_failed.append(f"hot-cache clear: {exc}")
         except Exception as exc:
             admin_error = str(exc)
+
+    # If at least one model already unloaded via the admin API, never fall through
+    # to launchctl bootout / `omlx stop`: that would hard-restart the shared server.
+    if admin_unloaded:
+        time.sleep(0.6)
+        try:
+            ram_after = get_memory_telemetry()
+            avail_after = ram_after["available_gb"]
+        except Exception:
+            avail_after = avail_gb
+        freed_gb = round(mem_gb - sum(sizes.get(mid, 0.0) for mid in kept), 1) if sizes else mem_gb
+        reason = f"Unloaded oMLX LLM (~{freed_gb:.1f} GB) via admin API"
+        if kept:
+            reason += f" · kept small LLM: {', '.join(kept)}"
+        if admin_failed:
+            reason += f" · partial errors: {'; '.join(admin_failed)}"
+        elif admin_error:
+            reason += f" · {admin_error}"
+        return {
+            "offloaded": True,
+            "method": "admin_api",
+            "freed_gb": freed_gb,
+            "available_gb": avail_after,
+            "reason": reason,
+        }
 
     # `omlx stop` refuses for a custom LaunchAgent, and KeepAlive would restart it
     # anyway. bootout unloads the agent so the RAM actually stays free until restore.
