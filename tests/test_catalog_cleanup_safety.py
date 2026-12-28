@@ -152,7 +152,8 @@ class DeleteModelCacheSafetyTests(unittest.TestCase):
                 self.assertEqual(len(res["removed"]), 2)
                 self.assertFalse(repo_dir.exists())
                 self.assertFalse(local_dir.exists())
-                self.assertEqual(fake.calls, 1)
+                # One check up front plus one re-check per removed target (TOCTOU guard).
+                self.assertEqual(fake.calls, 1 + len(res["removed"]))
 
     def test_succeeds_when_idle_and_no_incomplete(self) -> None:
         with tempfile.TemporaryDirectory() as td:

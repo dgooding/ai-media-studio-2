@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import struct
+import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -1020,65 +1023,141 @@ _LLM_SKIP_TOKENS = (
 
 _UNFILTERED_KEYWORDS = ("abliterated", "uncensored", "nsfw", "10eros", "heretic", "unfiltered")
 
+# Serializes read-modify-write cycles over models.json so concurrent add/import
+# calls cannot drop each other's entries.
+_CATALOG_LOCK = threading.RLock()
+
+# Serializes cache deletion so two concurrent deletes cannot race on the same tree.
+_DELETE_CACHE_LOCK = threading.Lock()
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+    """Best-effort int coercion for untrusted API values (None, str, bool, float, junk)."""
+    if isinstance(val, bool):
+        return int(val)
+    if isinstance(val, int):
+        return val
+    if isinstance(val, float):
+        return int(val)
+    if isinstance(val, str):
+        try:
+            return int(val.strip())
+        except (TypeError, ValueError):
+            return default
+    return default
+
 
 def load_catalog() -> list[dict[str, Any]]:
-    """Load models.json, non-destructively merging new defaults while keeping custom entries."""
-    defaults_by_id = {d["id"]: d for d in DEFAULT_CATALOG}
-    if not MODELS_JSON_PATH.exists():
-        save_catalog(DEFAULT_CATALOG)
-        return [dict(item) for item in DEFAULT_CATALOG]
-    try:
-        existing = json.loads(MODELS_JSON_PATH.read_text(encoding="utf-8"))
+    """Load models.json, non-destructively merging new defaults while keeping custom entries.
+
+    A missing file is seeded with defaults. A corrupt, unreadable, non-list, or
+    symlinked models.json is never overwritten: the caller gets read-only defaults
+    instead so user data and tokens survive until the file is repaired by hand.
+    """
+    with _CATALOG_LOCK:
+        defaults_by_id = {d["id"]: d for d in DEFAULT_CATALOG}
+        if MODELS_JSON_PATH.is_symlink():
+            return [dict(item) for item in DEFAULT_CATALOG]
+        if not MODELS_JSON_PATH.exists():
+            try:
+                save_catalog(DEFAULT_CATALOG)
+            except OSError:
+                pass
+            return [dict(item) for item in DEFAULT_CATALOG]
+        try:
+            existing = json.loads(MODELS_JSON_PATH.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            return [dict(item) for item in DEFAULT_CATALOG]
         if not isinstance(existing, list):
-            raise ValueError("Invalid catalog")
-    except Exception:
-        save_catalog(DEFAULT_CATALOG)
-        return [dict(item) for item in DEFAULT_CATALOG]
+            return [dict(item) for item in DEFAULT_CATALOG]
 
-    merged: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
-    changed = False
+        merged: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        changed = False
 
-    for entry in existing:
-        eid = entry.get("id")
-        if not eid:
-            continue
-        seen_ids.add(eid)
-        if eid in defaults_by_id and not entry.get("custom"):
-            # Backfill newly introduced metadata (est_ram_gb, unfiltered, description updates)
-            updated = {**defaults_by_id[eid], **entry}
-            for k in ("est_ram_gb", "unfiltered", "category", "role", "supports_audio", "base_model", "quantize", "description", "default_guidance", "distilled_only", "default_lora", "default_lora_scale"):
-                if k in defaults_by_id[eid] and (k not in entry or entry.get(k) != defaults_by_id[eid].get(k)):
-                    updated[k] = defaults_by_id[eid][k]
+        for entry in existing:
+            if not isinstance(entry, dict):
+                continue
+            eid = entry.get("id")
+            if not eid:
+                continue
+            seen_ids.add(eid)
+            if eid in defaults_by_id and not entry.get("custom"):
+                # Backfill newly introduced metadata (est_ram_gb, unfiltered, description updates)
+                updated = {**defaults_by_id[eid], **entry}
+                for k in ("est_ram_gb", "unfiltered", "category", "role", "supports_audio", "base_model", "quantize", "description", "default_guidance", "distilled_only", "default_lora", "default_lora_scale"):
+                    if k in defaults_by_id[eid] and (k not in entry or entry.get(k) != defaults_by_id[eid].get(k)):
+                        updated[k] = defaults_by_id[eid][k]
+                        changed = True
+                merged.append(updated)
+            else:
+                if "est_ram_gb" not in entry:
+                    entry["est_ram_gb"] = _estimate_ram_gb(
+                        entry.get("repo_id", eid),
+                        entry.get("role", "checkpoint"),
+                        entry.get("family", "z-image"),
+                    )
                     changed = True
-            merged.append(updated)
-        else:
-            if "est_ram_gb" not in entry:
-                entry["est_ram_gb"] = _estimate_ram_gb(
-                    entry.get("repo_id", eid),
-                    entry.get("role", "checkpoint"),
-                    entry.get("family", "z-image"),
-                )
-                changed = True
-            if "unfiltered" not in entry:
-                entry["unfiltered"] = any(kw in eid.lower() for kw in _UNFILTERED_KEYWORDS)
-                changed = True
-            merged.append(entry)
+                if "unfiltered" not in entry:
+                    entry["unfiltered"] = any(kw in eid.lower() for kw in _UNFILTERED_KEYWORDS)
+                    changed = True
+                merged.append(entry)
 
-    for d in DEFAULT_CATALOG:
-        if d["id"] not in seen_ids:
-            merged.append(dict(d))
-            changed = True
+        for d in DEFAULT_CATALOG:
+            if d["id"] not in seen_ids:
+                merged.append(dict(d))
+                changed = True
 
-    if changed:
-        save_catalog(merged)
-    return merged
+        if changed:
+            try:
+                save_catalog(merged)
+            except OSError:
+                pass
+        return merged
+
+
+def _backup_corrupt_catalog() -> Path | None:
+    """Copy corrupt/non-list models.json raw bytes to a unique 0600 sibling backup before overwrite."""
+    if MODELS_JSON_PATH.is_symlink() or not MODELS_JSON_PATH.is_file():
+        return None
+    try:
+        raw = MODELS_JSON_PATH.read_bytes()
+    except OSError:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        pass
+    else:
+        if isinstance(data, list):
+            return None
+    ts = time.strftime("%Y%m%d-%H%M%S")
+    for _ in range(16):
+        backup = MODELS_JSON_PATH.with_name(f"{MODELS_JSON_PATH.name}.corrupt.{ts}.{uuid.uuid4().hex[:8]}.bak")
+        try:
+            fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            continue
+        except OSError:
+            return None
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(raw)
+                fh.flush()
+                os.fsync(fh.fileno())
+        except OSError:
+            backup.unlink(missing_ok=True)
+            return None
+        return backup
+    return None
 
 
 def save_catalog(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Persist models.json atomically with locking."""
-    atomic_write_json(MODELS_JSON_PATH, items)
-    return items
+    with _CATALOG_LOCK:
+        _backup_corrupt_catalog()
+        atomic_write_json(MODELS_JSON_PATH, items)
+        return items
 
 
 def _estimate_ram_gb(repo_id: str, role: str, family: str) -> int:
@@ -1291,12 +1370,21 @@ def _inspect_repo_cache(repo_id: str, is_lora: bool = False, preferred_file: str
         }
     snapshots_dir = hf_repo_dir / "snapshots"
     if snapshots_dir.is_dir():
-        snaps = sorted(
-            [p for p in snapshots_dir.iterdir() if p.is_dir()],
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        )
-        candidates.extend(snaps)
+        try:
+            snap_entries = list(snapshots_dir.iterdir())
+        except OSError:
+            snap_entries = []
+        snaps: list[Path] = []
+        for p in snap_entries:
+            try:
+                if not p.is_dir():
+                    continue
+                mtime = p.stat().st_mtime
+            except OSError:
+                continue
+            snaps.append((mtime, p))
+        snaps.sort(key=lambda pair: pair[0], reverse=True)
+        candidates.extend(p for _, p in snaps)
 
     repo_leaf = repo_id.split("/")[-1]
     for local_cand in (MODELS_DIR / repo_leaf, MODELS_DIR / repo_id.replace("/", "--")):
@@ -1407,50 +1495,71 @@ def delete_model_cache(repo_id: str) -> dict[str, Any]:
 
     from .runner import JOB_MANAGER
 
-    active = JOB_MANAGER.get_active_job()
-    if active:
-        detail = active.get("summary") or active.get("id") or "job"
-        raise RuntimeError(
-            f"Cannot delete cache for '{rid}' while a job is active ({active.get('kind', 'job')}: {detail}). "
-            "Stop the active render or download first."
-        )
+    with _DELETE_CACHE_LOCK:
+        active = JOB_MANAGER.get_active_job()
+        if active:
+            detail = active.get("summary") or active.get("id") or "job"
+            raise RuntimeError(
+                f"Cannot delete cache for '{rid}' while a job is active ({active.get('kind', 'job')}: {detail}). "
+                "Stop the active render or download first."
+            )
 
-    hf_root = HF_HUB_CACHE.resolve()
-    models_root = MODELS_DIR.resolve()
-    targets: list[Path] = []
+        hf_root = HF_HUB_CACHE.resolve()
+        models_root = MODELS_DIR.resolve()
+        targets: list[Path] = []
 
-    hf_target = _hf_cache_dir_for_repo(rid).resolve()
-    if hf_target.parent == hf_root and hf_target.name.startswith("models--") and hf_target.exists():
-        targets.append(hf_target)
+        hf_raw = _hf_cache_dir_for_repo(rid)
+        hf_target = hf_raw.resolve()
+        if hf_raw.is_symlink():
+            raise RuntimeError(f"Refusing to delete '{rid}': cache path is a symlink ({hf_raw}).")
+        if hf_target.parent == hf_root and hf_target.name.startswith("models--") and hf_target.exists():
+            targets.append(hf_target)
 
-    for leaf in (rid.split("/")[-1], rid.replace("/", "--")):
-        local_target = (MODELS_DIR / leaf).resolve()
-        if local_target.parent == models_root and local_target.exists() and local_target.is_dir():
-            targets.append(local_target)
+        for leaf in (rid.split("/")[-1], rid.replace("/", "--")):
+            local_raw = MODELS_DIR / leaf
+            local_target = local_raw.resolve()
+            if local_raw.is_symlink():
+                raise RuntimeError(f"Refusing to delete '{rid}': local model path is a symlink ({local_raw}).")
+            if local_target.parent == models_root and local_target.exists() and local_target.is_dir():
+                targets.append(local_target)
 
-    if not targets:
-        raise FileNotFoundError(f"No cached files found for {rid}")
+        if not targets:
+            raise FileNotFoundError(f"No cached files found for {rid}")
 
-    if _has_fresh_incomplete(hf_target):
-        raise RuntimeError(
-            f"Cannot delete cache for '{rid}': a Hugging Face download appears to be in progress "
-            f"(*.incomplete modified within the last {int(_INCOMPLETE_ACTIVE_GRACE_SEC // 60)} minutes). "
-            "Wait for the download to finish or stop it first."
-        )
+        if any(_has_fresh_incomplete(t) for t in targets):
+            raise RuntimeError(
+                f"Cannot delete cache for '{rid}': a Hugging Face download appears to be in progress "
+                f"(*.incomplete modified within the last {int(_INCOMPLETE_ACTIVE_GRACE_SEC // 60)} minutes). "
+                "Wait for the download to finish or stop it first."
+            )
 
-    freed = 0
-    removed: list[str] = []
-    for t in targets:
-        freed += _calc_dir_bytes(t)
-        shutil.rmtree(t)
-        removed.append(str(t))
+        freed = 0
+        removed: list[str] = []
+        for t in targets:
+            # Re-check right before the destructive call: a download may have started
+            # between the check above and the removal.
+            if _has_fresh_incomplete(t):
+                raise RuntimeError(
+                    f"Cannot delete cache for '{rid}': a download became active during cleanup. "
+                    "Wait for it to finish or stop it first."
+                )
+            active = JOB_MANAGER.get_active_job()
+            if active:
+                detail = active.get("summary") or active.get("id") or "job"
+                raise RuntimeError(
+                    f"Cannot delete cache for '{rid}' while a job is active ({active.get('kind', 'job')}: {detail}). "
+                    "Stop the active render or download first."
+                )
+            freed += _calc_dir_bytes(t)
+            shutil.rmtree(t)
+            removed.append(str(t))
 
-    return {
-        "repo_id": rid,
-        "freed_bytes": freed,
-        "freed_human": _human_size(freed),
-        "removed": removed,
-    }
+        return {
+            "repo_id": rid,
+            "freed_bytes": freed,
+            "freed_human": _human_size(freed),
+            "removed": removed,
+        }
 
 
 def _snapshot_is_lora(snap_dir: Path | None) -> bool:
@@ -1707,16 +1816,20 @@ def scan_hf_cache(omlx_online: bool = True) -> list[dict[str, Any]]:
     seen_repos: set[str] = set()
 
     for entry in catalog:
-        seen_repos.add(entry["repo_id"])
+        repo_id = (entry.get("repo_id") or entry.get("id") or "").strip()
+        if not repo_id:
+            continue
+        seen_repos.add(repo_id)
         is_lora = entry.get("role") == "lora" or entry.get("category") == "lora"
         cache_info = _inspect_repo_cache(
-            entry["repo_id"],
+            repo_id,
             is_lora=is_lora,
             preferred_file=entry.get("filename"),
         )
         fit = compute_hardware_fit(entry, total_ram_gb=total_ram_gb, omlx_online=omlx_online)
         lic_label, comm_ok = _infer_model_license(entry)
         item = dict(entry)
+        item.setdefault("repo_id", repo_id)
         item.update(cache_info)
         item.update(fit)
         item["est_disk_gb"] = _estimate_disk_gb(entry)
@@ -1743,8 +1856,11 @@ def scan_hf_cache(omlx_online: bool = True) -> list[dict[str, Any]]:
 
 def get_model_entry(model_id_or_repo: str) -> dict[str, Any] | None:
     """Return enriched entry by id or repo_id."""
+    wanted = (model_id_or_repo or "").strip()
+    if not wanted:
+        return None
     for item in scan_hf_cache():
-        if item["id"] == model_id_or_repo or item["repo_id"] == model_id_or_repo:
+        if item.get("id") == wanted or item.get("repo_id") == wanted:
             copy = dict(item)
             copy["est_disk_gb"] = _estimate_disk_gb(copy)
             return copy
@@ -1925,10 +2041,11 @@ def add_custom_model(
         "custom": True,
     }
 
-    catalog = load_catalog()
-    catalog = [c for c in catalog if c.get("id") != entry_id]
-    catalog.append(new_entry)
-    save_catalog(catalog)
+    with _CATALOG_LOCK:
+        catalog = load_catalog()
+        catalog = [c for c in catalog if c.get("id") != entry_id]
+        catalog.append(new_entry)
+        save_catalog(catalog)
     return get_model_entry(entry_id) or new_entry
 
 
@@ -1960,10 +2077,11 @@ def import_discovered_model(entry: dict[str, Any]) -> dict[str, Any]:
         "default_steps_hq": int(entry.get("default_steps_hq") or (15 if entry.get("supports_t2v") else 12)),
         "custom": True,
     }
-    catalog = load_catalog()
-    catalog = [c for c in catalog if c.get("id") != record["id"]]
-    catalog.append(record)
-    save_catalog(catalog)
+    with _CATALOG_LOCK:
+        catalog = load_catalog()
+        catalog = [c for c in catalog if c.get("id") != record["id"]]
+        catalog.append(record)
+        save_catalog(catalog)
     return get_model_entry(record["id"]) or record
 
 
@@ -1974,7 +2092,11 @@ def discover_hf_models(
     omlx_online: bool = True,
 ) -> list[dict[str, Any]]:
     """Explicit on-demand Hugging Face Hub scanner (only runs when user clicks Scan HF Hub)."""
-    existing_ids = {m["repo_id"] for m in load_catalog()}
+    existing_ids = {
+        repo_id
+        for repo_id in ((m.get("repo_id") or m.get("id") or "").strip() for m in load_catalog())
+        if repo_id
+    }
     total_ram_gb = detect_system_memory_gb()
     preset = (preset or "all").strip().lower()
     q = (query or "").strip()
@@ -2027,7 +2149,12 @@ def discover_hf_models(
             try:
                 resp = client.get(url)
                 resp.raise_for_status()
-                for m in resp.json():
+                payload = resp.json()
+                if not isinstance(payload, list):
+                    continue
+                for m in payload:
+                    if not isinstance(m, dict):
+                        continue
                     rid = m.get("id")
                     if rid and rid not in seen:
                         seen.add(rid)
@@ -2047,6 +2174,8 @@ def discover_hf_models(
         # For LTX packs from random authors, prefer MLX-compatible packs unless LoRA
         if meta["engine"] == "ltx-2-mlx" and meta["role"] == "checkpoint" and "mlx" not in rid.lower():
             continue
+        downloads = _safe_int(m.get("downloads"), 0)
+        likes = _safe_int(m.get("likes"), 0)
         entry: dict[str, Any] = {
             "id": rid,
             "repo_id": rid,
@@ -2054,10 +2183,10 @@ def discover_hf_models(
             **meta,
             "gated": bool(m.get("gated", False)),
             "est_ram_gb": _estimate_ram_gb(rid, meta["role"], meta["family"]),
-            "downloads": int(m.get("downloads", 0)),
-            "likes": int(m.get("likes", 0)),
+            "downloads": downloads,
+            "likes": likes,
             "already_in_catalog": rid in existing_ids,
-            "description": f"HF Hub ({m.get('downloads', 0):,} downloads) · {meta['family']} · {'Audio+Video' if meta['supports_audio'] else meta['role']}",
+            "description": f"HF Hub ({downloads:,} downloads) · {meta['family']} · {'Audio+Video' if meta['supports_audio'] else meta['role']}",
         }
         entry.update(compute_hardware_fit(entry, total_ram_gb=total_ram_gb, omlx_online=omlx_online))
         results.append(entry)
