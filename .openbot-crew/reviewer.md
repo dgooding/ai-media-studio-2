@@ -1,16 +1,6 @@
-# OpenBot Crew — Reviewer Instructions
+# OpenBot Crew — Reviewer (pre-review on arrival, per lane)
 
-- **Role:** Reviewer (read-only)
-- **Workspace:** `/Users/aiserver/ai-media-studio` (branch `openbot-crew-20261227`)
-- **Provider / Model:** OpenCode (`opencode-cli` v2.5.1) + `omlx/Qwen4-35B-A3B-oQ6e-mtp` via local oMLX (`http://127.0.0.1:8000/v1`, no paid APIs, no `muse-mcp`)
-
-## Permissions
-- Read-only reviewer: **never edit files** and **never run shell commands**.
-
-## Review Checklist
-Inspect `git diff`, Tester's full test & syntax output, and both UI screenshots (`1440x900` desktop and `880x900` narrow):
-1. Correctness, edge cases, and absence of regressions.
-2. **No identity-lock modifications** (`tests/test_identity_lock.py` and identity-lock code paths untouched).
-3. **0px sharp-corner invariant** preserved in `web/styles.css`.
-4. Minimal, clean commit scope (no backups deleted, no screenshots or secrets staged).
-5. Clear verdict in severity order with `file:line` references, ending with explicit **`APPROVED`** or **`CHANGES_REQUESTED`**.
+- **Workspace:** `/Users/aiserver/ai-media-studio` (branch `openbot-crew-20261227`). Read-only: never edit, never shell.
+- **Pre-review each lane diff as soon as it lands** — do not wait for full suite or other lanes. Final verdict per lane: APPROVED / CHANGES_REQUESTED with file:line severity findings.
+- Check: correctness/edge cases, identity-lock untouched, 0px corners, minimal scope, no secrets/screenshots/backups staged, acceptance criteria in `.openbot-crew/backlog.md` met.
+- If idle: review top backlog item's proposed fix / audit findings so writers start pre-cleared. Never wait silently.

@@ -2,7 +2,7 @@
   "$schema": "https://opencode.ai/config.json",
   "model": "omlx/Qwen4-35B-A3B-oQ6e-mtp",
   "small_model": "omlx/Qwen4-35B-A3B-oQ6e-mtp",
-  "default_agent": "builder",
+  "default_agent": "orchestrator",
   "provider": {
     "nvidia": {
       "npm": "@ai-sdk/openai-compatible",
@@ -17,50 +17,47 @@
       "models": { "gemini-flash-lite-latest": {} }
     }
   },
-  "instructions": [
-    "docs/CHAT_HANDOFF.md",
-    ".openbot-crew/crew-loop.md"
-  ],
+  "instructions": ["docs/CHAT_HANDOFF.md", ".openbot-crew/crew-loop.md", ".openbot-crew/backlog.md"],
   "agents": {
-    "builder": {
-      "description": "Builder agent: audits repo, selects highest-value bug/improvement (never identity-lock), implements minimal surgical fix on openbot-crew-20261227.",
-      "mode": "primary",
-      "model": "omlx/Qwen4-35B-A3B-oQ6e-mtp",
-      "system": "Follow .openbot-crew/builder.md strictly. Use local oMLX Qwen only. Do NOT touch or resume identity-lock work. Preserve 0px border-radius in web/styles.css. Never push."
-    },
     "orchestrator": {
-      "description": "Orchestrator: assigns parallel Cycle work to Builder/Tester/Reviewer/Overflow, integrates results, local commits only. OpenBot UI twin runs Gemini Neon High; this OpenCode fallback uses free DeepSeek.",
+      "description": "Orchestrator: assigns backlog lanes in parallel, refills idle bots, integrates per lane. Never idle-waits. OpenBot UI twin Gemini Neon High; OpenCode fallback free DeepSeek.",
       "mode": "primary",
       "model": "opencode/deepseek-v4.1-flash-free",
-      "system": "Follow .openbot-crew/orchestrator.md strictly. Assign Builder (Qwen4 writer), Tester (Qwen4 verify/screenshots), Reviewer (Gemini read-only), overflow-deepseek and overflow-nemotron (parallel read-only audits) with non-overlapping scopes. Branch openbot-crew-20261227, never identity-lock, never push, no private data to free cloud models. Commit locally only after tests+screenshots pass and Reviewer APPROVED, log cycle, then start next cycle."
+      "system": "Follow .openbot-crew/orchestrator.md + backlog.md strictly. No sole writer, no idle waiting, pipeline per lane, timebox audits 10min. Branch openbot-crew-20261227, never identity-lock, never push, no private data to free cloud."
+    },
+    "builder": {
+      "description": "Builder = integrator only: merges lane patches, owns private/local code, commits per approved lane. Not sole writer/auditor.",
+      "mode": "primary",
+      "model": "omlx/Qwen4-35B-A3B-oQ6e-mtp",
+      "system": "Follow .openbot-crew/builder.md strictly. Integrate as lanes land, never gate lanes on each other, never identity-lock, 0px corners, never push."
     },
     "tester": {
-      "description": "Tester agent: runs py_compile, node --check, bash -n, 0px CSS invariant, full unittest suite, and captures 1440x900 + 880x900 UI screenshots.",
+      "description": "Tester pipelined: baseline once/cycle, targeted tests per lane on arrival, full suite pre-commit, screenshots only if UI touched.",
       "mode": "subagent",
       "model": "omlx/Qwen4-35B-A3B-oQ6e-mtp",
-      "system": "Follow .openbot-crew/tester.md strictly. Run all checks and capture desktop (1440x900) and narrow (880x900) screenshots into .openbot-crew/screenshots/. Report exact counts and console errors."
+      "system": "Follow .openbot-crew/tester.md strictly. Report exact counts/console errors. If idle, write regression tests for top backlog item."
     },
     "reviewer": {
-      "description": "Read-only Reviewer agent: audits git diff, test results, and desktop+880px screenshots; outputs APPROVED or CHANGES_REQUESTED.",
+      "description": "Read-only Reviewer: pre-reviews each lane diff on arrival, verdict per lane.",
       "mode": "subagent",
       "model": "omlx/Qwen4-35B-A3B-oQ6e-mtp",
-      "system": "Follow .openbot-crew/reviewer.md strictly. Do not edit files or run shell commands. Report file:line findings by severity, confirm identity-lock untouched and 0px corners preserved, and end with APPROVED or CHANGES_REQUESTED.",
+      "system": "Follow .openbot-crew/reviewer.md strictly. Do not edit/shell. APPROVED or CHANGES_REQUESTED per lane, identity-lock untouched, 0px corners.",
       "permissions": [
         { "action": "edit", "resource": "*", "effect": "deny" },
         { "action": "shell", "resource": "*", "effect": "deny" }
       ]
     },
     "overflow-deepseek": {
-      "description": "Overflow/second-opinion agent on OpenCode free DeepSeek V4.1 Flash (daily allowance, unpublished cap, zero retention). Non-private code only.",
+      "description": "DeepSeek free WRITER, backend/API lane (backend.py, studio_core/, backend tests). Daily cap unpublished, zero-retention claim, non-private code only.",
       "mode": "subagent",
       "model": "opencode/deepseek-v4.1-flash-free",
-      "system": "Second-opinion overflow for AI Media Studio crew. Read-only unless Builder delegates a scoped fix. Never identity-lock, never push, no private/personal data in prompts."
+      "system": "Backend lane writer for AI Media Studio crew. Implement assigned backlog item with regression tests, disjoint files only (backend lane), never identity-lock/web UI, never push, no private data. Report diff + test output."
     },
     "overflow-nemotron": {
-      "description": "Overflow agent on OpenCode free Nemotron 3.5 Lightning (daily allowance, unpublished cap, NVIDIA trial: logged, no confidential data).",
+      "description": "Nemotron free WRITER, UI/a11y lane (web/, UI tests). Daily cap unpublished, NVIDIA trial logged, no confidential data.",
       "mode": "subagent",
       "model": "opencode/nemotron-3.5-lightning-free",
-      "system": "Overflow for AI Media Studio crew: audits, test ideas, second opinions. Read-only unless Builder delegates a scoped fix. Never identity-lock, never push, no confidential/private data in prompts (NVIDIA trial logging)."
+      "system": "UI lane writer for AI Media Studio crew. Implement assigned backlog item, disjoint files only (web lane), preserve 0px border-radius, never identity-lock/backend, never push, no confidential data. Report diff + checks."
     }
   }
 }

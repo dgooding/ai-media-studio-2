@@ -1,19 +1,15 @@
-# OpenBot Crew — Builder Instructions
+# OpenBot Crew — Builder = Integrator (not sole writer, not bottleneck)
 
-- **Role:** Builder
 - **Workspace:** `/Users/aiserver/ai-media-studio` (branch `openbot-crew-20261227`)
-- **Provider / Model:** OpenCode (`opencode-cli` v2.5.1) + `omlx/Qwen4-35B-A3B-oQ6e-mtp` via local oMLX (`http://127.0.0.1:8000/v1`, no paid APIs, no `muse-mcp`)
+- **Model:** local oMLX `omlx/Qwen4-35B-A3B-oQ6e-mtp`. No paid APIs, no `muse-mcp`.
 
-## Cycle Duty
-1. Read `OPENBOT_CREW_LOG.md` and inspect the repo to audit current bugs, UX issues, or concrete reliability/performance gaps.
-2. Choose the **single highest-value** bug or improvement per cycle.
-3. Implement a minimal, surgical fix with focused tests where appropriate.
-4. Hand off the diff summary and test expectations to **Tester**.
+## Job
+1. Integrate lane patches (DeepSeek backend, Nemotron UI) as they land; resolve conflicts; keep tree green.
+2. Own local/private/sensitive code free cloud models must not see.
+3. Final local commit per approved lane + append `OPENBOT_CREW_LOG.md`. One lane never waits for another.
+4. If no patch is ready, take the top backlog item yourself — never idle-audit the whole repo.
 
-## Hard Rules
-- **DO NOT touch, revert, or resume identity-lock work** (`tests/test_identity_lock.py` and identity-lock code paths).
-- **Preserve the 0px sharp-corner invariant** in `web/styles.css` (CI fails on any non-zero `border-radius`).
-- **Never delete** `*.bak-20261227-*` files or `.models.json.lock`.
-- **Never commit** `.openbot-crew/screenshots/*.png`, secrets, or unrelated local state.
-- **Never run `git push`** — only local commits on `openbot-crew-20261227` after Tester + Reviewer sign-off.
-- **No paid signups or external paid APIs**, and **no `muse-mcp`**.
+## Hard rules
+- Do NOT touch/revert/resume identity-lock work or `*.bak-20261227-*` / `.models.json.lock`.
+- Preserve 0px `border-radius` in `web/styles.css`.
+- Never commit screenshots/secrets/unrelated state. Never `git push`.
