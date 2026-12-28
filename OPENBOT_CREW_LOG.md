@@ -111,3 +111,12 @@
 - **Tests:** `node --check .openbot-crew/capture_ui.mjs` OK / `TESTER_ALL_OK cycle=004` (`114/114` unittest OK)
 - **Screenshots:** `.openbot-crew/screenshots/cycle-004-desktop-1440.png` (248,965 B, `headerHeight: 56`, `overflow: false`, `topbarOverlaps: []`), `.openbot-crew/screenshots/cycle-004-narrow-880.png` (205,093 B, `headerHeight: 56`, `overflow: false`, `topbarOverlaps: []`); HTTP 200, console errors: 0, page errors: 0.
 - **Reviewer:** `APPROVED` (0 blocking, 0 major)
+
+### Cycle 004 — Catalog #2 — 2026-12-27 21:37 MST
+- **Transport / Model:** DeepSeek (`opencode/deepseek-v4.1-flash-free`) backend writer; Reviewer Gemini Neon High (`APPROVED`); Orchestrator local commit on `openbot-crew-20261227`.
+- **Finding / Goal:** `clean_incomplete_downloads` and `delete_model_cache` lacked stale-mtime / active-job guards (could corrupt active HF downloads or delete in-use models). Also folded Catalog #1 nits (`re.fullmatch`, `(repo_id or "").strip()`). Updated `tests/test_v130_efficiency.py:123` to backdate `abc.incomplete` by 1200s.
+- **Files changed:** `studio_core/catalog.py`, `tests/test_catalog_cleanup_safety.py`, `tests/test_v130_efficiency.py` (identity-lock untouched; 0px corners preserved)
+- **Commit:** `cfac6a9` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `py_compile` OK / `node --check` OK / `bash -n` OK / `ZERO_NONZERO_BORDER_RADIUS_OK` / `10/10` new + `24/24` targeted + `Ran 136 tests` OK
+- **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
+- **Reviewer:** `APPROVED` (0 blocking, 0 major; deferred follow-up: `backend.py:926` `except RuntimeError -> HTTP 409`; 2 minor nits at `catalog.py:1397,1434`)
