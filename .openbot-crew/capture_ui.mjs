@@ -147,7 +147,11 @@ async function main() {
       const metrics = await cdp.send("Runtime.evaluate", {
         expression: `(() => {
           const actions = document.querySelector('.smp-top-actions');
-          const topbar = document.querySelector('.smp-topbar, header, .topbar');
+          // Pick the first VISIBLE topbar: the Studio <header class="topbar">
+          // precedes .smp-topbar in DOM order and is hidden in Simple mode,
+          // so a plain querySelector would measure height 0 (Cycle 001 follow-up).
+          const topbar = [...document.querySelectorAll('.smp-topbar, header, .topbar')]
+            .find((el) => el.getBoundingClientRect().height > 0);
           const overlaps = [];
           if (actions) {
             const a = actions.getBoundingClientRect();
@@ -210,6 +214,8 @@ async function main() {
         pageErrors.length === 0 &&
         !desktop.overflow &&
         !narrow.overflow &&
+        desktop.headerHeight > 0 &&
+        narrow.headerHeight > 0 &&
         !hasOverlaps,
     };
     console.log(JSON.stringify(summary, null, 2));
