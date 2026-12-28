@@ -42,6 +42,15 @@ class _StubUpload:
         return self._chunks.pop(0)
 
 
+class _FakeRedirectResp:
+    """Minimal httpx.Response stand-in for the redirect event hook."""
+
+    def __init__(self, url: str, location: str | None, is_redirect: bool = True) -> None:
+        self.url = url
+        self.is_redirect = is_redirect
+        self.headers = {} if location is None else {"location": location}
+
+
 def _run(coro):
     return asyncio.run(coro)
 
@@ -197,9 +206,70 @@ class ReleaseUrlSsrfTests(unittest.TestCase):
         url = "https://github.com/dgooding/ai-media-studio-2/releases/download/v2.0/app.dmg"
         self.assertEqual(backend._validate_release_url(url), url)
 
-    def test_allowed_cdn_host_accepted(self) -> None:
-        url = "https://objects.githubusercontent.com/abc/app.dmg"
-        self.assertEqual(backend._validate_release_url(url), url)
+    def test_cdn_host_rejected_without_cdn_flag(self) -> None:
+        for host in ("objects.githubusercontent.com", "release-assets.githubusercontent.com"):
+            with self.assertRaises(ValueError):
+                backend._validate_release_url(f"https://{host}/abc/app.dmg")
+
+    def test_cdn_host_accepted_with_cdn_flag(self) -> None:
+        for host in ("objects.githubusercontent.com", "release-assets.githubusercontent.com"):
+            url = f"https://{host}/abc/app.dmg"
+            self.assertEqual(backend._validate_release_url(url, allow_cdn=True), url)
+
+    def test_path_traversal_rejected(self) -> None:
+        for path in (
+            "https://github.com/dgooding/ai-media-studio-2/releases/../../etc/passwd",
+            "https://github.com/dgooding/ai-media-studio-2/releases/%2e%2e/%2e%2e/etc/passwd",
+        ):
+            with self.assertRaises(ValueError):
+                backend._validate_release_url(path)
+
+    def test_userinfo_rejected(self) -> None:
+        for url in (
+            "https://user@github.com/dgooding/ai-media-studio-2/releases/x.dmg",
+            "https://user:pass@github.com/dgooding/ai-media-studio-2/releases/x.dmg",
+        ):
+            with self.assertRaises(ValueError):
+                backend._validate_release_url(url)
+
+    def test_redirect_hook_allows_cdn_target(self) -> None:
+        resp = _FakeRedirectResp(
+            "https://github.com/dgooding/ai-media-studio-2/releases/download/v1/app.dmg",
+            "https://objects.githubusercontent.com/abc/app.dmg",
+        )
+        backend._check_release_redirect(resp)
+
+    def test_redirect_hook_rejects_evil_target(self) -> None:
+        resp = _FakeRedirectResp(
+            "https://github.com/dgooding/ai-media-studio-2/releases/download/v1/app.dmg",
+            "https://evil.example/app.dmg",
+        )
+        with self.assertRaises(ValueError):
+            backend._check_release_redirect(resp)
+
+    def test_redirect_hook_rejects_http_target(self) -> None:
+        resp = _FakeRedirectResp(
+            "https://github.com/dgooding/ai-media-studio-2/releases/download/v1/app.dmg",
+            "http://objects.githubusercontent.com/abc/app.dmg",
+        )
+        with self.assertRaises(ValueError):
+            backend._check_release_redirect(resp)
+
+    def test_redirect_hook_rejects_missing_location(self) -> None:
+        resp = _FakeRedirectResp(
+            "https://github.com/dgooding/ai-media-studio-2/releases/download/v1/app.dmg",
+            None,
+        )
+        with self.assertRaises(ValueError):
+            backend._check_release_redirect(resp)
+
+    def test_redirect_hook_ignores_non_redirect(self) -> None:
+        resp = _FakeRedirectResp(
+            "https://github.com/dgooding/ai-media-studio-2/releases/download/v1/app.dmg",
+            None,
+            is_redirect=False,
+        )
+        backend._check_release_redirect(resp)
 
 
 class DiagnosticsScrubTests(_TmpDirsMixin, unittest.TestCase):
@@ -287,6 +357,20 @@ class UploadValidationTests(_TmpDirsMixin, unittest.TestCase):
         with self.assertRaises(HTTPException) as ctx:
             _run(backend.api_upload_video(_StubUpload("payload.exe", [b"MZ"])))
         self.assertEqual(ctx.exception.status_code, 400)
+
+    def test_video_upload_probe_failure_detail_is_static(self) -> None:
+        def _boom(_path):
+            raise RuntimeError("boom at /Users/secret/x hf_secretTOKEN123")
+
+        with patch.object(backend, "_probe_and_extract_video_frames", _boom):
+            with self.assertRaises(HTTPException) as ctx:
+                _run(backend.api_upload_video(_StubUpload("clip.mp4", [b"fake"])))
+        detail = ctx.exception.detail
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertEqual(detail, "Video upload failed.")
+        for leak in ("/Users/secret", "hf_secretTOKEN123", "boom"):
+            self.assertNotIn(leak, detail)
+        self.assertEqual(list(self.uploads.iterdir()), [])
 
     def test_single_upload_rejects_empty(self) -> None:
         with self.assertRaises(HTTPException) as ctx:

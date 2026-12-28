@@ -16,7 +16,7 @@ import threading
 import uuid
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urljoin, urlparse
 
 # Strict offline & zero-telemetry process defaults (set before importing huggingface_hub/mlx callers)
 os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
@@ -681,23 +681,44 @@ def _parse_semver_tuple(version: str) -> tuple[int, ...]:
     return tuple(nums) or (0,)
 
 
-_ALLOWED_RELEASE_HOSTS = {
-    "github.com",
+_ALLOWED_RELEASE_CDN_HOSTS = {
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
 }
+_ALLOWED_RELEASE_HOSTS = {"github.com"} | _ALLOWED_RELEASE_CDN_HOSTS
+_RELEASE_PATH_PREFIX = "/dgooding/ai-media-studio-2/releases/"
 
 
-def _validate_release_url(url: str) -> str:
+def _validate_release_url(url: str, *, allow_cdn: bool = False) -> str:
     parsed = urlparse((url or "").strip())
     if parsed.scheme != "https":
         raise ValueError("Release URL must use https://")
+    if parsed.username or parsed.password:
+        raise ValueError("Release URL must not contain credentials.")
     host = (parsed.hostname or "").lower()
     if host not in _ALLOWED_RELEASE_HOSTS:
         raise ValueError(f"Untrusted release host: {host}")
-    if host == "github.com" and not parsed.path.startswith("/dgooding/ai-media-studio-2/releases/"):
-        raise ValueError("GitHub release URL must belong to dgooding/ai-media-studio-2.")
+    if ".." in unquote(parsed.path).split("/"):
+        raise ValueError("Release URL path must not contain traversal segments.")
+    pinned_repo = host == "github.com" and parsed.path.startswith(_RELEASE_PATH_PREFIX)
+    if allow_cdn:
+        if not (pinned_repo or host in _ALLOWED_RELEASE_CDN_HOSTS):
+            raise ValueError(f"Untrusted release host: {host}")
+    elif not pinned_repo:
+        if host == "github.com":
+            raise ValueError("GitHub release URL must belong to dgooding/ai-media-studio-2.")
+        raise ValueError(f"Untrusted release host: {host}")
     return parsed.geturl()
+
+
+def _check_release_redirect(resp: httpx.Response) -> None:
+    """Validate every redirect target before httpx follows it (event hook)."""
+    if resp.is_redirect:
+        loc = resp.headers.get("location", "")
+        if not loc:
+            raise ValueError("Release redirect is missing a Location header.")
+        target = urljoin(str(resp.url), loc)
+        _validate_release_url(target, allow_cdn=True)
 
 
 def _scrub_diagnostics_text(text: str) -> str:
@@ -809,7 +830,13 @@ def api_app_download_release(req: DownloadReleaseReq) -> dict[str, Any]:
     size_bytes = 0
     verified = False
     try:
-        with httpx.Client(timeout=60.0, follow_redirects=True, trust_env=False) as client:
+        with httpx.Client(
+            timeout=60.0,
+            follow_redirects=True,
+            max_redirects=5,
+            trust_env=False,
+            event_hooks={"response": [_check_release_redirect]},
+        ) as client:
             expected_sha = ""
             if sha_url:
                 sr = client.get(sha_url)
@@ -1434,7 +1461,7 @@ async def api_upload_video(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         dest.unlink(missing_ok=True)
-        raise HTTPException(status_code=400, detail=f"Video upload failed: {exc}") from exc
+        raise HTTPException(status_code=400, detail="Video upload failed.") from exc
 
     history_item: dict[str, Any] | None = None
     if import_to_library:
