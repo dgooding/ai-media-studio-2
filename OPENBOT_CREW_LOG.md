@@ -147,3 +147,21 @@
 - **Tests:** `node --check web/app.js` OK / `TESTER_ALL_OK cycle=005` (`136/136` unittest OK)
 - **Screenshots:** `.openbot-crew/screenshots/cycle-005-desktop-1440.png` (248,965 B, `headerHeight: 56`, `overflow: false`, `topbarOverlaps: []`), `.openbot-crew/screenshots/cycle-005-narrow-880.png` (205,093 B, `headerHeight: 56`, `overflow: false`, `topbarOverlaps: []`); HTTP 200, console errors: 0, page errors: 0.
 - **Reviewer:** `APPROVED` (0 blocking, 0 major)
+
+### Cycle 005 — Backend Lane #5 — 2026-12-27 21:44 MST
+- **Transport / Model:** DeepSeek (`opencode/deepseek-v4.1-flash-free`) backend writer; Reviewer Gemini Neon High (`APPROVED`); Orchestrator local commit on `openbot-crew-20261227`.
+- **Finding / Goal:** SSE stream reconnects at/past terminal `_seq` or for missing jobs hung open, oversized/non-ASCII `Last-Event-ID` headers risked 500s, `delete_model_cache` needed HTTP 409 mapping on `RuntimeError`, and `_prune_old_uploads` needed `not f.is_file()` guard. Hardened `runner.py` subscribe/unsubscribe, `backend.py` SSE validation/headers + `disconnect` check, `backend.py:927-928`, and `backend.py:1269`.
+- **Files changed:** `backend.py`, `studio_core/runner.py`, `tests/test_sse_events.py` (identity-lock untouched; 0px corners preserved)
+- **Commit:** `38fba6c` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `py_compile` OK / `node --check` OK / `bash -n` OK / `ZERO_NONZERO_BORDER_RADIUS_OK` / `7/7` new + `149/149` full unittest OK
+- **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
+- **Reviewer:** `APPROVED` (0 blocking, 0 major; 1 harmless nit at `runner.py:1269-1276` omitting `seq` on terminal `last_event_id == 0` branch)
+
+### Cycle 006 — Room360 #1 — 2026-12-27 21:44 MST
+- **Transport / Model:** DeepSeek (`opencode/deepseek-v4.1-flash-free`) backend writer; Reviewer Gemini Neon High (`APPROVED`); Orchestrator local commit on `openbot-crew-20261227`.
+- **Finding / Goal:** Hardened Room360 frame extraction/SfM readiness: `find_ffmpeg_bin()` fallback, `sfm_ready = bool(sfm_py)`, and per-call `mkdtemp` `_raw_frames` cleaned up in `finally`.
+- **Files changed:** `studio_core/room360.py`, `tests/test_room360_safety.py` (identity-lock untouched; 0px corners preserved)
+- **Commit:** `1c30ecd` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `py_compile` OK / `6/6` new + `149/149` full unittest OK
+- **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
+- **Reviewer:** `APPROVED` (0 blocking, 0 major; 1 non-blocking nit: `subprocess.run` at `room360.py:484,509` has no timeout)
