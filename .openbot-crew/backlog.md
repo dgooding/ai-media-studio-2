@@ -45,5 +45,10 @@ Orchestrator: assign top item per lane immediately; refill on completion. Status
 ## Capacity rule (2026-12-27)
 - Local Qwen4 concurrency 2 = Builder+Tester only; no new local bots. Gemini = Orchestrator+Reviewer only (41% left in 5h window at 21:52). CORRECTION 21:52: ALL OpenCode free models SHARE one usage limit (not per-model pools) — hit 2026-12-27 ~21:52, resets ~61 min later. Security/Docs-UX/Perf-Tests launched then capped; queue their tasks after reset, stagger free lanes (max 2 concurrent free writers) to avoid re-hitting cap. Flint/Iceman/Super-VL do NOT add capacity.
 
+## Fallback queue rule (Daniel 2026-12-27)
+- On cap/outage: mark lane QUEUED here with provider + time + reset ETA; reroute per orchestrator.md (non-shared pool → Gemini quota → Qwen4 max 2 → queue + local test/doc work). Never stall, never retry-loop capped provider. After reset: resume queued lanes in backlog order, stagger max 2 free writers, verify real reply before launching next. Log tokens used if known.
+
+- Streamlined local mode: Qwen bail = 3 active max (Builder/Tester/Orchestrator-or-Reviewer rotating, max 2 concurrent), all other lanes QUEUED here paused, priority only.
+
 ## Integrator — Builder
 - Integrate/commit each lane on Reviewer APPROVED; log cycle; never gate lanes on each other.
