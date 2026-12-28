@@ -3262,12 +3262,38 @@ def _resolve_sharp_checkpoint() -> Path | None:
     return None
 
 
+_PLY_HEADER_SCAN_LIMIT = 1 << 20  # 1 MiB hard cap; real 3DGS headers are ~1.5 KB
+
+
 def _parse_ply_vertex_count(ply_path: Path) -> int:
+    """Return the PLY vertex count, or 0 when absent/unreadable (fail-soft).
+
+    Audit 2026-12-28 (Cycle 014): the previous fixed 4096-byte window silently
+    returned 0 for headers larger than 4 KB (many-property 3DGS exports), so
+    history could record gaussian_count 0 for a valid splat. Scan line-by-line
+    until ``end_header`` (or the vertex element) with a 1 MiB cap instead,
+    keeping the same 0-on-failure contract.
+    """
     try:
         with ply_path.open("rb") as fh:
-            head = fh.read(4096).decode("ascii", errors="ignore")
-        m = re.search(r"^element\s+vertex\s+(\d+)", head, re.M)
-        return int(m.group(1)) if m else 0
+            magic = fh.readline(16)
+            if magic.rstrip(b"\r\n") != b"ply":
+                return 0
+            scanned = len(magic)
+            count = 0
+            while scanned < _PLY_HEADER_SCAN_LIMIT:
+                line = fh.readline(min(_PLY_HEADER_SCAN_LIMIT - scanned, 4096))
+                if not line:
+                    break  # EOF before end_header
+                scanned += len(line)
+                stripped = line.strip()
+                if stripped == b"end_header":
+                    break
+                m = re.match(rb"^element\s+vertex\s+(\d+)", stripped)
+                if m:
+                    count = int(m.group(1))
+                    break
+            return count
     except Exception:
         return 0
 
