@@ -1224,6 +1224,15 @@ def _dir_size_and_validity(path: Path, is_lora: bool = False) -> tuple[bool, int
     return valid, total_bytes, sorted(safetensors_files)
 
 
+def _is_valid_repo_id(repo_id: str) -> bool:
+    """Validate a Hugging Face 'owner/repo' id; reject path-traversal segments and bad chars."""
+    if not isinstance(repo_id, str):
+        return False
+    if not re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", repo_id):
+        return False
+    return not any(seg in {".", ".."} for seg in repo_id.split("/"))
+
+
 def _hf_cache_dir_for_repo(repo_id: str) -> Path:
     slug = repo_id.replace("/", "--")
     return HF_HUB_CACHE / f"models--{slug}"
@@ -1231,9 +1240,26 @@ def _hf_cache_dir_for_repo(repo_id: str) -> Path:
 
 def _inspect_repo_cache(repo_id: str, is_lora: bool = False, preferred_file: str | None = None) -> dict[str, Any]:
     """Check HF hub cache and ~/ai-media-studio/models offline for a repo."""
+    if not _is_valid_repo_id(repo_id):
+        return {
+            "downloaded": False,
+            "incomplete": False,
+            "partial_size_bytes": 0,
+            "partial_size_human": "0 B",
+            "disk_size_bytes": 0,
+            "disk_size_human": "0 B",
+            "local_path": None,
+            "lora_file_path": None,
+        }
+
+    hf_root = HF_HUB_CACHE.resolve()
+    models_root = MODELS_DIR.resolve()
     candidates: list[Path] = []
 
     hf_repo_dir = _hf_cache_dir_for_repo(repo_id)
+    hf_repo_resolved = hf_repo_dir.resolve()
+    if not hf_repo_resolved.is_relative_to(hf_root) or hf_repo_resolved == hf_root:
+        hf_repo_dir = hf_root / "__invalid__"
     blobs_dir = hf_repo_dir / "blobs"
     if blobs_dir.is_dir() and any(blobs_dir.glob("*.incomplete")):
         # Download in progress/aborted: never advertise a partial snapshot as ready.
@@ -1272,10 +1298,17 @@ def _inspect_repo_cache(repo_id: str, is_lora: bool = False, preferred_file: str
         candidates.extend(snaps)
 
     repo_leaf = repo_id.split("/")[-1]
-    candidates.append(MODELS_DIR / repo_leaf)
-    candidates.append(MODELS_DIR / repo_id.replace("/", "--"))
+    for local_cand in (MODELS_DIR / repo_leaf, MODELS_DIR / repo_id.replace("/", "--")):
+        resolved_cand = local_cand.resolve()
+        if resolved_cand != models_root and resolved_cand.is_relative_to(models_root):
+            candidates.append(local_cand)
 
     for cand in candidates:
+        resolved_cand = cand.resolve()
+        if resolved_cand == hf_root or resolved_cand == models_root:
+            continue
+        if not resolved_cand.is_relative_to(hf_root) and not resolved_cand.is_relative_to(models_root):
+            continue
         valid, total_bytes, safetensors_files = _dir_size_and_validity(cand, is_lora=is_lora)
         if valid:
             chosen_lora_file = None
@@ -1350,7 +1383,7 @@ def get_cache_summary(models: list[dict[str, Any]]) -> dict[str, Any]:
 def delete_model_cache(repo_id: str) -> dict[str, Any]:
     """Safely remove a model's HF Hub cache and/or studio-local weights directory."""
     rid = (repo_id or "").strip()
-    if not re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", rid) or ".." in rid.split("/"):
+    if not _is_valid_repo_id(rid):
         raise ValueError("Invalid repo_id format; expected 'owner/repo'.")
 
     hf_root = HF_HUB_CACHE.resolve()
@@ -1786,7 +1819,7 @@ def add_custom_model(
 ) -> dict[str, Any]:
     """Validate and permanently append/update a custom HF repo or LoRA in models.json."""
     repo_id = repo_id.strip()
-    if not re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", repo_id):
+    if not _is_valid_repo_id(repo_id):
         raise ValueError("repo_id must be in 'owner/repo' Hugging Face format.")
 
     norm_family = family.strip().lower()
@@ -1851,7 +1884,7 @@ def add_custom_model(
 def import_discovered_model(entry: dict[str, Any]) -> dict[str, Any]:
     """Persist a model entry discovered by the HF Hub scanner into models.json."""
     repo_id = (entry.get("repo_id") or entry.get("id") or "").strip()
-    if not re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", repo_id):
+    if not _is_valid_repo_id(repo_id):
         raise ValueError("Invalid repo_id")
 
     record = {
