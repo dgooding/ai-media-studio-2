@@ -12,8 +12,31 @@ self.onmessage = (e) => {
   const msg = e.data;
   if (!msg) return;
   if (msg.type === 'init') {
-    positions = new Float32Array(msg.positions);
-    count = msg.count | 0;
+    let floats = null;
+    const p = msg.positions;
+    if (p instanceof ArrayBuffer || Object.prototype.toString.call(p) === '[object ArrayBuffer]') {
+      const len = Math.floor(p.byteLength / 4);
+      if (len > 0) floats = new Float32Array(p, 0, len);
+    } else if (ArrayBuffer.isView(p)) {
+      const aligned = p.byteLength - (p.byteLength % 4);
+      if (aligned >= 4) {
+        floats = (p.byteOffset % 4 === 0)
+          ? new Float32Array(p.buffer, p.byteOffset, aligned / 4)
+          : new Float32Array(p.buffer.slice(p.byteOffset, p.byteOffset + aligned));
+      }
+    }
+    const safeCount = floats
+      ? Math.max(0, Math.min(Number.isFinite(msg.count) ? Math.floor(msg.count) : 0, Math.floor(floats.length / 3)))
+      : 0;
+    if (!floats || safeCount <= 0) {
+      positions = null;
+      count = 0;
+      dists = null;
+      keys = null;
+      return;
+    }
+    positions = floats;
+    count = safeCount;
     dists = new Float32Array(count);
     keys = new Uint16Array(count);
     return;
@@ -22,13 +45,14 @@ self.onmessage = (e) => {
     if (!positions || count <= 0) return;
     const ex = msg.ex, ey = msg.ey, ez = msg.ez;
     const vx = msg.vx, vy = msg.vy, vz = msg.vz;
-    const order = msg.order ? new Uint32Array(msg.order) : new Uint32Array(count);
+    const order = new Uint32Array(count);
 
     let minD = Infinity;
     let maxD = -Infinity;
     for (let i = 0; i < count; i++) {
       const i3 = i * 3;
-      const d = (positions[i3] - ex) * vx + (positions[i3 + 1] - ey) * vy + (positions[i3 + 2] - ez) * vz;
+      const dRaw = (positions[i3] - ex) * vx + (positions[i3 + 1] - ey) * vy + (positions[i3 + 2] - ez) * vz;
+      const d = Number.isFinite(dRaw) ? dRaw : 0;
       dists[i] = d;
       if (d < minD) minD = d;
       if (d > maxD) maxD = d;
