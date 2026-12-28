@@ -924,6 +924,8 @@ def api_delete_model_cache(repo_id: str = Query(...)) -> dict[str, Any]:
         deleted = delete_model_cache(repo_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     omlx_up = get_omlx_status(timeout=0.6).get("online", True)
@@ -1264,7 +1266,7 @@ def _prune_old_uploads(prefix: str = "upload_", keep: int = 50) -> None:
     candidates: list[tuple[float, Path]] = []
     for f in UPLOADS_DIR.glob(f"{prefix}*"):
         try:
-            if f.is_symlink():
+            if f.is_symlink() or not f.is_file():
                 continue
             rp = f.resolve()
             if uploads_root not in rp.parents:
@@ -2019,15 +2021,18 @@ def api_get_job(job_id: str) -> dict[str, Any]:
 async def api_job_events(
     job_id: str,
     request: Request,
-    last_event_id: int = Query(default=0, ge=0),
+    last_event_id: int = Query(default=0, ge=0, le=10**12),
 ) -> StreamingResponse:
     if not JOB_MANAGER.get_job(job_id):
         raise HTTPException(status_code=404, detail="Job not found")
 
     hdr = (request.headers.get("last-event-id") or "").strip()
     effective_last = last_event_id
-    if hdr.isdigit():
-        effective_last = max(effective_last, int(hdr))
+    if len(hdr) <= 18 and hdr.isascii() and hdr.isdigit():
+        try:
+            effective_last = max(effective_last, int(hdr))
+        except ValueError:
+            pass
 
     q = JOB_MANAGER.subscribe(job_id, last_event_id=effective_last)
 
@@ -2042,11 +2047,17 @@ async def api_job_events(
                     if ev.get("type") in ("done", "error", "killed"):
                         break
                 except asyncio.TimeoutError:
+                    if await request.is_disconnected():
+                        break
                     yield ": keepalive\n\n"
         finally:
             JOB_MANAGER.unsubscribe(job_id, q)
 
-    return StreamingResponse(event_stream(), media_type="text/event-stream")
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+    )
 
 
 class HistoryRatingReq(BaseModel):

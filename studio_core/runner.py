@@ -1231,44 +1231,71 @@ class JobManager:
         q: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         with self._lock:
             job = self._jobs.get(job_id)
-            if job:
-                if last_event_id > 0 and job.get("events"):
-                    for ev in job["events"]:
-                        if int(ev.get("seq") or 0) > last_event_id:
-                            q.put_nowait(ev)
-                else:
-                    for line in job["logs"][-100:]:
-                        q.put_nowait({"type": "log", "job_id": job_id, "line": line})
-                    if job["status"] in ("running", "queued"):
-                        q.put_nowait(
-                            {
-                                "type": "progress",
-                                "job_id": job_id,
-                                "progress": job.get("progress", 0),
-                                "phase": job.get("phase") or job.get("summary") or "Working…",
-                                "rate": job.get("rate", ""),
-                                "eta_sec": job.get("eta_sec"),
-                                "step": job.get("step"),
-                                "total_steps": job.get("total_steps"),
-                                "started_at": job.get("started_at"),
-                            }
-                        )
-                    elif job["status"] in ("done", "error", "killed"):
-                        q.put_nowait(
-                            {
-                                "type": job["status"],
-                                "job_id": job_id,
-                                "result": job.get("result"),
-                                "error": job.get("error"),
-                            }
-                        )
-            self._subscribers.setdefault(job_id, []).append((loop, q))
+            if job is None:
+                q.put_nowait(
+                    {
+                        "type": "error",
+                        "job_id": job_id,
+                        "error": "Job not found",
+                    }
+                )
+                return q
+            terminal_enqueued = False
+            if last_event_id > 0 and job.get("events"):
+                for ev in job["events"]:
+                    if int(ev.get("seq") or 0) > last_event_id:
+                        q.put_nowait(ev)
+                        if ev.get("type") in ("done", "error", "killed"):
+                            terminal_enqueued = True
+            else:
+                for line in job["logs"][-100:]:
+                    q.put_nowait({"type": "log", "job_id": job_id, "line": line})
+                if job["status"] in ("running", "queued"):
+                    q.put_nowait(
+                        {
+                            "type": "progress",
+                            "job_id": job_id,
+                            "progress": job.get("progress", 0),
+                            "phase": job.get("phase") or job.get("summary") or "Working…",
+                            "rate": job.get("rate", ""),
+                            "eta_sec": job.get("eta_sec"),
+                            "step": job.get("step"),
+                            "total_steps": job.get("total_steps"),
+                            "started_at": job.get("started_at"),
+                        }
+                    )
+                elif job["status"] in ("done", "error", "killed"):
+                    terminal_enqueued = True
+                    q.put_nowait(
+                        {
+                            "type": job["status"],
+                            "job_id": job_id,
+                            "result": job.get("result"),
+                            "error": job.get("error"),
+                        }
+                    )
+            if job.get("status") in ("done", "error", "killed") and not terminal_enqueued:
+                q.put_nowait(
+                    {
+                        "type": job["status"],
+                        "job_id": job_id,
+                        "seq": job.get("_seq"),
+                        "result": job.get("result"),
+                        "error": job.get("error"),
+                    }
+                )
+            if job.get("status") not in ("done", "error", "killed"):
+                self._subscribers.setdefault(job_id, []).append((loop, q))
         return q
 
     def unsubscribe(self, job_id: str, q: asyncio.Queue[dict[str, Any]]) -> None:
         with self._lock:
             subs = self._subscribers.get(job_id, [])
-            self._subscribers[job_id] = [(lp, qq) for (lp, qq) in subs if qq is not q]
+            remaining = [(lp, qq) for (lp, qq) in subs if qq is not q]
+            if remaining:
+                self._subscribers[job_id] = remaining
+            else:
+                self._subscribers.pop(job_id, None)
 
     def get_active_job(self) -> dict[str, Any] | None:
         with self._lock:
