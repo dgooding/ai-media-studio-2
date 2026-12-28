@@ -17,3 +17,6 @@ Streamlined local mode: bail to Qwen4 = spin down to 3 active (Builder, Tester, 
 - Builder/Tester local Qwen4 (NOT NemoChonk, concurrency 2 full); Reviewer/Orchestrator Gemini Neon High (full); DeepSeek=backend, Nemotron=UI, Security=Ember free, Docs/UX=MiMo free, Perf/Tests=Hy4 free — ALL OpenCode free models share ONE usage limit, disjoint files, stagger max 2 concurrent free writers. NVIDIA/Gemini API entries env-var keys only, Daniel enters keys on Mac.
 - No paid signups/APIs, no private/personal/health/financial data or secrets to free cloud, no `muse-mcp`.
 - Never touch/resume identity-lock; preserve backup tags + `*.bak-20261227-*`; 0px border-radius invariant.
+
+## Local-mode efficiency (Daniel 2026-12-28)
+Compact at ~50%/cycle-end (status+HEAD+files+tests+next only); cache-friendly stable-prefix prompts, reuse session/prefill; batch 2-3 disjoint backlog items per assignment; max 2 concurrent Qwen; targeted tests per lane, full suite once pre-commit per batch; no re-auditing DONE modules — audit untouched only.

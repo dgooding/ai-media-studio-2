@@ -17,12 +17,13 @@
       "models": { "gemini-flash-lite-latest": {} }
     }
   },
-  "instructions": ["docs/CHAT_HANDOFF.md", ".openbot-crew/crew-loop.md", ".openbot-crew/backlog.md"],
+  "instructions": [".openbot-crew/crew-loop.md"],
+  "compaction": { "auto": true, "prune": true },
   "agents": {
     "orchestrator": {
-      "description": "Orchestrator: assigns backlog lanes in parallel, refills idle bots, integrates per lane. Never idle-waits. OpenBot UI twin Gemini Neon High; OpenCode fallback free DeepSeek.",
+      "description": "Orchestrator: assigns backlog lanes, refills idle bots, integrates per lane. Local mode Qwen4 (Daniel 2026-12-28); NEVER Muse.",
       "mode": "primary",
-      "model": "opencode/deepseek-v4.1-flash-free",
+      "model": "omlx/Qwen4-35B-A3B-oQ6e-mtp",
       "system": "Follow .openbot-crew/orchestrator.md + backlog.md strictly. No sole writer, no idle waiting, pipeline per lane, timebox audits 10min. Branch openbot-crew-20261227, never identity-lock, never push, no private data to free cloud."
     },
     "builder": {

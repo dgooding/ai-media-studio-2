@@ -44,3 +44,11 @@ Daniel approved 2026-12-27: free models + Orchestrator; deep-review bottleneck c
 - **Never touch/resume identity-lock** or `*.bak-20261227-identity` backups.
 - 0px `border-radius` invariant in `web/styles.css`. No paid signups, no `muse-mcp`, no secrets/personal/health/financial data to free cloud models.
 - Stage only intended files; lock/backup/screenshot files untracked, untouched.
+
+## Local-mode efficiency (Daniel 2026-12-28)
+- **Small context:** compact/summarize at ~50% context or cycle end; carry forward only backlog status, HEAD, files touched, test result, next task. Never paste whole logs/files into prompts — file:line + diffstat + targeted excerpts.
+- **Cache-friendly prompts:** stable charter/backlog prefix first, variable task last; reuse same session/prefix per bot so oMLX prefix cache/prefill is reused; don't re-send repo tours.
+- **Batch backlog:** assign 2-3 disjoint priority items per cycle in one message per bot; refill only on completion, no per-item chatter.
+- **Max 2 concurrent Qwen calls** (Builder+Tester); Orchestrator/Reviewer rotates in only when a slot frees. Queue, don't parallel-spawn.
+- **No re-auditing:** trust DONE backlog + crew log; audit only untouched modules, timeboxed, findings to backlog. Re-verify only changed files.
+- **Targeted tests** per lane; full suite once pre-commit per cycle/batch (see tester.md), not per patch.
