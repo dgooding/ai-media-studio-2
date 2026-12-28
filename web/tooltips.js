@@ -537,11 +537,17 @@
 
   document.addEventListener('pointerover', (e) => {
     if (!enabled || e.pointerType === 'touch') return;
-    suppressNativeTitles(e.target);
     lastX = e.clientX;
     lastY = e.clientY;
     const resolved = resolveTip(e.target);
     if (!resolved) return;
+    // Only strip native title attributes once a custom tip actually replaces
+    // them. resolveTip's universal fallback reads data-native-title OR title,
+    // so resolving first still honors the native text. Suppressing before the
+    // resolve permanently destroyed native tooltips for elements whose title
+    // sat beyond the fallback's 3-level read window, or that resolved to null
+    // (audit 2026-12-28, solo cycle 016).
+    suppressNativeTitles(e.target);
     clearTimeout(hideTimer);
     if (resolved.el === currentTarget && visible) {
       return;
