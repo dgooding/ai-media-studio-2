@@ -271,3 +271,13 @@
 - **Provider / Error:** Single post-reset probe to Security (`opencode/muse-ember-1.1-free`) hit OpenCode shared `provider.free-limit` ("resets in about 61 minutes").
 - **New reset ETA:** `~00:14 MST` (2026-12-28). Zero retries on all OpenCode free lanes (`Security`, `Docs-UX`, `Perf-Tests`, `DeepSeek`, `Nemotron`) through reset.
 - **Routing applied (`cb3a51a`):** Rerouted Security lane audit + passing regression tests (`tests/test_security_endpoints.py` only, no backend/web edits) to local Qwen4 Builder; Gemini Reviewer stays idle conserving quota.
+
+### Security Audit & Cycle 009 Pre-Clearance — 2026-12-27 23:31 MST
+- **Transport / Model:** Local Qwen4 Builder (`Qwen4-35B-A3B-oQ6e-mtp`) audit + regression tests; Reviewer Gemini Neon High (`APPROVED` test suite + `PRE-CLEARED` Cycle 009 Security #1 & #2); Orchestrator local commit on `openbot-crew-20261227`.
+- **Finding / Goal:** Rerouted Security lane audit added 44 hermetic tests (`tests/test_security_endpoints.py`) covering path traversal/containment, diagnostics scrubbing, HF token exposure, upload validation, and release URL checks, and surfaced 2 real LOW/LOW-MED backend findings (`backend.py:1435-1437` raw exception echo in `api_upload_video`; `backend.py:684-700,812` direct CDN allowlist and unvalidated redirects in `_validate_release_url` / `api_app_download_release`), both pre-cleared for Cycle 009 with zero identity-lock overlap and UI contracts preserved.
+- **Files changed:** `tests/test_security_endpoints.py` (new, 44 tests; backend/web/identity-lock untouched)
+- **Commit:** `0ac6643` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `py_compile` OK / `44/44` security tests (`0.041s`) + `270/270` full unittest OK (`9.045s`) / `ZERO_OUTPUT_LEAKS_OK` / `STATE_FILES_UNTOUCHED_OK`
+- **Screenshots:** Skipped (tests-only lane per `.openbot-crew/crew-loop.md`)
+- **Reviewer:** `APPROVED` (`tests/test_security_endpoints.py`, 0 blocking, 0 nits) + `PRE-CLEARED` (Cycle 009 Security #1 & #2)
+- **Active / Next work:** Local Qwen4 Builder is executing the rerouted Docs/UX lane (`README.md`, `docs/RELEASE_SIGNING.md`); Cycle 009 Security #1 & #2 are queued next for Builder once Docs/UX returns. Reviewer stays idle conserving quota; OpenCode free lanes remain paused with zero retries until after `~00:14 MST`.
