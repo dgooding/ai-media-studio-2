@@ -351,6 +351,10 @@ class UploadValidationTests(_TmpDirsMixin, unittest.TestCase):
         with self.assertRaises(HTTPException) as ctx:
             _run(backend.api_upload_batch([_StubUpload("photo.png", [])]))
         self.assertEqual(ctx.exception.status_code, 400)
+        self.assertEqual(
+            ctx.exception.detail,
+            "Empty upload: the file contains no data. Choose a non-empty file and try again.",
+        )
         self.assertEqual(list(self.uploads.iterdir()), [])
 
     def test_video_rejects_disallowed_extension(self) -> None:
@@ -376,6 +380,10 @@ class UploadValidationTests(_TmpDirsMixin, unittest.TestCase):
         with self.assertRaises(HTTPException) as ctx:
             _run(backend.api_upload(_StubUpload("keyframe.png", [])))
         self.assertEqual(ctx.exception.status_code, 400)
+        self.assertEqual(
+            ctx.exception.detail,
+            "Empty upload: the file contains no data. Choose a non-empty image file and try again.",
+        )
 
     def test_single_upload_enforces_size_limit(self) -> None:
         with patch.object(backend, "MAX_UPLOAD_BYTES", 8):

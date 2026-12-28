@@ -487,6 +487,12 @@ MAX_VIDEO_UPLOAD_BYTES = 500 * 1024 * 1024
 _WORLD_OP_LOCK = threading.Lock()
 
 
+def _limit_mb_label(num_bytes: int) -> str:
+    """Human-readable MB label for an upload size limit, derived from the
+    configured byte constant so error messages never drift from the real cap."""
+    return f"{num_bytes // (1024 * 1024)} MB"
+
+
 def _acquire_world_op_lock() -> None:
     if JOB_MANAGER.get_active_job():
         raise HTTPException(status_code=409, detail="Stop the active job before running 3D world operations.")
@@ -1370,7 +1376,14 @@ async def api_upload_batch(files: list[UploadFile] = File(...)) -> dict[str, Any
             is_video = ext in _VIDEO_EXTS
             is_img = ext in _IMAGE_EXTS
             if not (is_video or is_img):
-                raise HTTPException(status_code=400, detail=f"Unsupported file type: {ext or '(none)'}")
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Unsupported file type: {ext or '(none)'}. Accepted formats: "
+                        "videos (MP4, MOV, M4V, WebM, MKV, AVI) and photos "
+                        "(JPG, PNG, WebP, HEIC, HEIF, AVIF, BMP, TIFF, GIF)."
+                    ),
+                )
             limit = MAX_VIDEO_UPLOAD_BYTES if is_video else MAX_UPLOAD_BYTES
             dest = UPLOADS_DIR / f"room_{uuid.uuid4().hex[:10]}{ext}"
             total = 0
@@ -1382,10 +1395,19 @@ async def api_upload_batch(files: list[UploadFile] = File(...)) -> dict[str, Any
                             break
                         total += len(chunk)
                         if total > limit:
-                            raise HTTPException(status_code=413, detail="Uploaded file exceeds size limit.")
+                            raise HTTPException(
+                                status_code=413,
+                                detail=(
+                                    f"Uploaded file exceeds the {_limit_mb_label(limit)} limit for "
+                                    f"{'video' if is_video else 'photo'} uploads."
+                                ),
+                            )
                         out_fh.write(chunk)
                 if total == 0:
-                    raise HTTPException(status_code=400, detail="Empty upload.")
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Empty upload: the file contains no data. Choose a non-empty file and try again.",
+                    )
             except Exception:
                 dest.unlink(missing_ok=True)
                 raise
@@ -1447,12 +1469,18 @@ async def api_upload_video(
             written += len(chunk)
             if written > MAX_VIDEO_UPLOAD_BYTES:
                 dest.unlink(missing_ok=True)
-                raise HTTPException(status_code=413, detail="Video exceeds 500 MB limit.")
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Video exceeds the {_limit_mb_label(MAX_VIDEO_UPLOAD_BYTES)} limit.",
+                )
             await asyncio.to_thread(_write_upload_chunk, dest, chunk, "wb" if first else "ab")
             first = False
         if first:
             dest.unlink(missing_ok=True)
-            raise HTTPException(status_code=400, detail="Empty video upload.")
+            raise HTTPException(
+                status_code=400,
+                detail="Empty video upload: the file contains no data. Choose a non-empty video file and try again.",
+            )
         probe = await asyncio.to_thread(_probe_and_extract_video_frames, dest)
     except HTTPException:
         raise
@@ -1875,12 +1903,18 @@ async def api_upload(file: UploadFile = File(...)) -> dict[str, Any]:
             written += len(chunk)
             if written > MAX_UPLOAD_BYTES:
                 dest.unlink(missing_ok=True)
-                raise HTTPException(status_code=413, detail="Upload exceeds 25 MB limit")
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Upload exceeds the {_limit_mb_label(MAX_UPLOAD_BYTES)} limit.",
+                )
             await asyncio.to_thread(_write_upload_chunk, dest, chunk, "wb" if first else "ab")
             first = False
         if first:
             dest.unlink(missing_ok=True)
-            raise HTTPException(status_code=400, detail="Empty upload.")
+            raise HTTPException(
+                status_code=400,
+                detail="Empty upload: the file contains no data. Choose a non-empty image file and try again.",
+            )
         final_dest, size_bytes, width, height = await asyncio.to_thread(_validate_and_prune_upload, dest)
     except HTTPException:
         raise
