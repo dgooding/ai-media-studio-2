@@ -207,3 +207,13 @@
 - **Reset ETA:** `22:51:47` to `23:02:57 MST` (per `.openbot-crew/usage-cap.json`). After reset, verify 1 real reply before launching a 2nd free writer (max 2 concurrent free writers).
 - **Observed usage (`usage.py`):** `11,687,970` total (`1,436,590` no-cache) across 336 OpenCode msgs in the 1h prior to first hit. Evening totals: DeepSeek `9,028,824`, Nemotron `2,973,930`, oMLX Qwen4 `6,289,779`.
 - **Routing applied (`cb3a51a`):** DeepSeek, Nemotron, Security, Docs-UX, and Perf-Tests marked `QUEUED`/held with zero retry loops. Local Qwen4 Builder actively running top PRE-CLEARED item Cycle 007 #1 (`studio_core/photo_finish.py` + `tests/test_photo_finish_safety.py`), Tester reserved on Qwen4 slot 2, Gemini Reviewer idle conserving quota; streamlined 3-bot local mode ready if Gemini caps.
+
+### Cycle 007 — Backend #1 (photo_finish.py) — 2026-12-27 22:08 MST
+- **Transport / Model:** Local Qwen4 Builder (`Qwen4-35B-A3B-oQ6e-mtp`) while OpenCode free pool cools down; Reviewer Gemini Neon High (`APPROVED`); Orchestrator local commit on `openbot-crew-20261227`.
+- **Finding / Goal:** Harden `photo_finish.py` against RGBA/LA-to-JPEG crashes, lost ICC/alpha/EXIF orientation, and non-atomic overwrites. Captured `icc_profile` before `exif_transpose`, extracted alpha for RGBA/LA/PA and palette-P `transparency` (re-attached only for `.png`/`.webp`/`.tif`/`.tiff`), preserved `icc_profile` and JPEG `quality=95`, closed `Image.open` before atomic sibling `.tmp` + `os.replace` with cleanup on failure, and kept `strength=0` no-op.
+- **Files changed:** `studio_core/photo_finish.py`, `tests/test_photo_finish_safety.py` (identity-lock untouched)
+- **Commit:** `d72b617` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `py_compile` OK / `10/10` new + `2/2` regression + `179/179` full unittest OK / `ZERO_OUTPUT_LEAKS_OK`
+- **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
+- **Reviewer:** `APPROVED` (0 blocking, 0 major; 2 non-blocking low nits: fixed `<name>.tmp` sibling instead of unique temp file, and suffix check runs after filter chain)
+- **Free pool status:** All OpenCode free lanes held with zero retries through `22:52-23:03 MST` reset window.

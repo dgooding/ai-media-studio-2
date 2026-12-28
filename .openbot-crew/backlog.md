@@ -28,8 +28,8 @@ Orchestrator: assign top item per lane immediately; refill on completion. Status
 3. DONE `428c921`: `studio_core/config.py` + `tests/test_config_corrupt_safety.py` (read-only defaults on corrupt/symlink/unreadable `load_config`, atomic `0600` `.corrupt.<ts>.<rand>.bak` on `save_config`; 7/7 new + 12/12 targeted + 169/169 full suite OK, Reviewer APPROVED).
 
 ## Cycle 007 Backend backlog (DeepSeek read-only audit of photo_finish/sharp_predict/photo_enhance)
-1. DOING: PRE-CLEARED — assigned to local Qwen4 Builder while OpenCode free pool cools down (`studio_core/photo_finish.py` + `tests/test_photo_finish_safety.py`).
-2. PRE-CLEARED: `studio_core/sharp_predict.py:18-92` (`--device` default `"default"` CPU fallback; upfront input/checkpoint/output-dir validation before `torch.load`; atomic PLY write).
+1. DONE `d72b617`: `studio_core/photo_finish.py` + `tests/test_photo_finish_safety.py` (pre-transpose ICC, RGBA/LA/PA + palette-P alpha kept only for alpha-capable formats, JPEG `quality=95`, atomic sibling `.tmp` + `os.replace`; 10/10 new + 2/2 regression + 179/179 full suite OK, `ZERO_OUTPUT_LEAKS_OK`, Reviewer APPROVED).
+2. DOING: PRE-CLEARED — assigned to local Qwen4 Builder while OpenCode free pool cools down (`studio_core/sharp_predict.py:18-92`, `--device` default `"default"` CPU fallback; upfront input/checkpoint/output-dir validation before `torch.load`; atomic PLY write).
 3. PRE-CLEARED: `studio_core/photo_enhance.py:308-332` (`sharpness_gain_pct` guard on blank/flat inputs; `metrics_json` parent dir + atomic PNG/JSON writes).
 4. DONE `e5c3187`: Test artifact cleanup landed with Backend #3 (`tests/test_uploads_video_ply_and_plus.py`, `tests/test_v150_3dgs_room.py`; `ZERO_OUTPUT_LEAKS_OK`).
 
