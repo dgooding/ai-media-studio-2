@@ -1319,15 +1319,23 @@
       const blob = await resp.blob();
       const pngBlob = blob.type === 'image/png' ? blob : await new Promise((resolve, reject) => {
         const img = new Image();
+        // Object URLs pin their blob until revoked; release it once the image is
+        // decoded (onload, after drawImage) or fails (onerror) so repeated
+        // clipboard copies don't leak memory for the page lifetime.
+        const objUrl = URL.createObjectURL(blob);
         img.onload = () => {
           const c = document.createElement('canvas');
           c.width = img.naturalWidth;
           c.height = img.naturalHeight;
           c.getContext('2d').drawImage(img, 0, 0);
+          URL.revokeObjectURL(objUrl);
           c.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG conversion failed'))), 'image/png');
         };
-        img.onerror = () => reject(new Error('Image load failed'));
-        img.src = URL.createObjectURL(blob);
+        img.onerror = () => {
+          URL.revokeObjectURL(objUrl);
+          reject(new Error('Image load failed'));
+        };
+        img.src = objUrl;
       });
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
       toast('Image copied to clipboard.', 'ok');
@@ -5116,11 +5124,13 @@
       c.toBlob((blob) => {
         if (!blob) return;
         const a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
+        const url = URL.createObjectURL(blob);
+        a.href = url;
         a.download = `frame_${Math.round((vid.currentTime || 0) * 1000)}ms.png`;
         document.body.appendChild(a);
         a.click();
         a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000); // delayed revoke, same pattern as the ZIP export
         toast('Captured current video frame as PNG.', 'ok');
       }, 'image/png');
     });
