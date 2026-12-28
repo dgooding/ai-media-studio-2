@@ -34,13 +34,13 @@ Orchestrator: assign top item per lane immediately; refill on completion. Status
 4. DONE `e5c3187`: Test artifact cleanup landed with Backend #3 (`tests/test_uploads_video_ply_and_plus.py`, `tests/test_v150_3dgs_room.py`; `ZERO_OUTPUT_LEAKS_OK`).
 
 ## Security lane — Ember free writer (added 2026-12-27, Daniel: more bots)
-1. DOING: audit backend.py + studio_core/ for path traversal/containment, secrets in responses/logs, upload validation; write tests/test_security_*.py only, findings ranked file:line to backlog. No backend/web edits.
+1. QUEUED (opencode 429 provider.free-limit 2026-12-27 21:51 MST; reset ETA 22:52-23:03 MST): audit backend.py + studio_core/ for path traversal/containment, secrets in responses/logs, upload validation; write tests/test_security_*.py only, findings ranked file:line to backlog. No backend/web edits.
 
 ## Docs/UX lane — MiMo free writer (added 2026-12-27)
-1. DOING: audit docs/** + README vs current behavior (Cycles 003-007 fixes), fix stale docs, propose exact UX copy changes for Nemotron. No web/app.js edits.
+1. QUEUED (opencode 429 provider.free-limit 2026-12-27 21:51 MST; reset ETA 22:52-23:03 MST): audit docs/** + README vs current behavior (Cycles 003-007 fixes), fix stale docs, propose exact UX copy changes for Nemotron. No web/app.js edits.
 
 ## Perf/Tests lane — Hy4 free writer (added 2026-12-27)
-1. DOING: profile/benchmark repeatable hot paths + add tests/test_perf_*.py / coverage gaps for DONE backlog items. No backend/web edits; hotspots to backlog.
+1. QUEUED (opencode 429 provider.free-limit 2026-12-27 21:51 MST; reset ETA 22:52-23:03 MST): profile/benchmark repeatable hot paths + add tests/test_perf_*.py / coverage gaps for DONE backlog items. No backend/web edits; hotspots to backlog.
 
 ## Capacity rule (2026-12-27)
 - Local Qwen4 concurrency 2 = Builder+Tester only; no new local bots. Gemini = Orchestrator+Reviewer only (41% left in 5h window at 21:52). CORRECTION 21:52: ALL OpenCode free models SHARE one usage limit (not per-model pools) — hit 2026-12-27 ~21:52, resets ~61 min later. Security/Docs-UX/Perf-Tests launched then capped; queue their tasks after reset, stagger free lanes (max 2 concurrent free writers) to avoid re-hitting cap. Flint/Iceman/Super-VL do NOT add capacity.

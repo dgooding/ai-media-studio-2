@@ -201,3 +201,9 @@
 - **Tests:** `node --check web/splat_viewer.js` OK / inline Node VM functional checks OK (12 valid + 10 invalid + 3 `loadUrl` guards) / `TESTER_ALL_OK cycle=006` (`169/169` unittest OK)
 - **Screenshots:** `.openbot-crew/screenshots/cycle-006-desktop-1440.png` (248,965 B, `headerHeight: 56`, `overflow: false`, `topbarOverlaps: []`), `.openbot-crew/screenshots/cycle-006-narrow-880.png` (205,093 B, `headerHeight: 56`, `overflow: false`, `topbarOverlaps: []`); HTTP 200, console errors: 0, page errors: 0.
 - **Reviewer:** `APPROVED` (0 blocking, 0 major)
+
+### Fallback Event — OpenCode Shared Free Cap — 2026-12-27 22:00 MST
+- **Provider / Error:** `opencode` `provider.free-limit` HTTP `429` (6 hits from `21:50:56` to `21:53:17 MST`; models hit: `hy4-flash-free`, `mimo-v2.6-flash-free`, `muse-ember-1.1-free`).
+- **Reset ETA:** `22:51:47` to `23:02:57 MST` (per `.openbot-crew/usage-cap.json`). After reset, verify 1 real reply before launching a 2nd free writer (max 2 concurrent free writers).
+- **Observed usage (`usage.py`):** `11,687,970` total (`1,436,590` no-cache) across 336 OpenCode msgs in the 1h prior to first hit. Evening totals: DeepSeek `9,028,824`, Nemotron `2,973,930`, oMLX Qwen4 `6,289,779`.
+- **Routing applied (`cb3a51a`):** DeepSeek, Nemotron, Security, Docs-UX, and Perf-Tests marked `QUEUED`/held with zero retry loops. Local Qwen4 Builder actively running top PRE-CLEARED item Cycle 007 #1 (`studio_core/photo_finish.py` + `tests/test_photo_finish_safety.py`), Tester reserved on Qwen4 slot 2, Gemini Reviewer idle conserving quota; streamlined 3-bot local mode ready if Gemini caps.
