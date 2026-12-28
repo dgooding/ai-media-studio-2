@@ -20,7 +20,7 @@ Orchestrator: assign top item per lane immediately; refill on completion. Status
 1. DONE `5fec172`: **a11y fixes** — media-aware `alt` text (`web/app.js:1066,3081,3637`), WCAG 2.5.3 `aria-label`s (`web/index.html:68,132-133`), 1440/880 screenshots clean, 0 console errors, Reviewer APPROVED.
 2. DONE `9fe0910`: studio-mode overlap check in `.openbot-crew/capture_ui.mjs` (verified `TESTER_ALL_OK cycle=004`, Reviewer APPROVED).
 3. DONE `dcf7eab`: remaining `alt=""` thumbnails at `web/app.js:4059,4151` (`kind === 'VIDEO'` fix, `TESTER_ALL_OK cycle=005`, Reviewer APPROVED).
-4. DOING: PRE-CLEARED by Reviewer for `web/splat_viewer.js` only (`web/tooltips.js` clean, no XSS bug); Nemotron implementing strict SPZ v2 validation, shared `restN`, and `_loadSeq`/`disposed` guards.
+4. REVIEW: `web/splat_viewer.js` strict SPZ v2 validation, shared `restN`, and `_loadSeq`/`disposed` guards (fixed Nemotron draft; Node functional checks + `TESTER_ALL_OK cycle=006`, awaiting Reviewer).
 
 ## Cycle 006 Backend backlog (DeepSeek audit of room360/splat_post/config)
 1. DONE `1c30ecd`: `studio_core/room360.py` + `tests/test_room360_safety.py` (`sfm_ready = bool(sfm_py)`, isolated temp `_raw_frames` cleaned in `finally`, `find_ffmpeg_bin()`; 6/6 OK, Reviewer APPROVED).
@@ -28,10 +28,10 @@ Orchestrator: assign top item per lane immediately; refill on completion. Status
 3. DONE `428c921`: `studio_core/config.py` + `tests/test_config_corrupt_safety.py` (read-only defaults on corrupt/symlink/unreadable `load_config`, atomic `0600` `.corrupt.<ts>.<rand>.bak` on `save_config`; 7/7 new + 12/12 targeted + 169/169 full suite OK, Reviewer APPROVED).
 
 ## Cycle 007 Backend backlog (DeepSeek read-only audit of photo_finish/sharp_predict/photo_enhance)
-1. PRE-CLEARANCE: `studio_core/photo_finish.py:79-109` (RGBA-to-JPEG save crash, non-atomic in-place overwrite, EXIF orientation / palette-PNG transparency / JPEG quality + ICC preservation).
-2. PRE-CLEARANCE: `studio_core/sharp_predict.py:73,85` (`--device` default `"mps"` bypassing `"default"` CPU fallback; late `output_ply.parent.mkdir` and input/checkpoint validation after multi-minute inference).
-3. PRE-CLEARANCE: `studio_core/photo_enhance.py:310-328` (`sharpness_gain_pct` inflation on blank/flat inputs; missing `metrics_json` parent dir + non-atomic writes).
-4. TODO: Test artifact cleanup in `tests/test_uploads_video_ply_and_plus.py` and `tests/test_v150_3dgs_room.py` for new versioned `/api/world/clean` outputs.
+1. DOING: PRE-CLEARED — assigned to local Qwen4 Builder while OpenCode free pool cools down (`studio_core/photo_finish.py` + `tests/test_photo_finish_safety.py`).
+2. PRE-CLEARED: `studio_core/sharp_predict.py:18-92` (`--device` default `"default"` CPU fallback; upfront input/checkpoint/output-dir validation before `torch.load`; atomic PLY write).
+3. PRE-CLEARED: `studio_core/photo_enhance.py:308-332` (`sharpness_gain_pct` guard on blank/flat inputs; `metrics_json` parent dir + atomic PNG/JSON writes).
+4. REVIEW: Test artifact cleanup fixed in `tests/test_uploads_video_ply_and_plus.py` and `tests/test_v150_3dgs_room.py` (0 leaked `outputs/` across `run_tester.sh 006`, awaiting Reviewer with Backend #3).
 
 ## Security lane — Ember free writer (added 2026-12-27, Daniel: more bots)
 1. DOING: audit backend.py + studio_core/ for path traversal/containment, secrets in responses/logs, upload validation; write tests/test_security_*.py only, findings ranked file:line to backlog. No backend/web edits.
