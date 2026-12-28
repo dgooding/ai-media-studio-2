@@ -107,10 +107,16 @@ def _ensure_schema(conn: sqlite3.Connection, db_path: Path) -> None:
         conn.commit()
 
 
-def upsert_asset(item: dict[str, Any], *, db_path: Path | None = None) -> None:
+def _upsert_asset_on_conn(conn: sqlite3.Connection, item: dict[str, Any]) -> bool:
+    """Upsert one asset row plus its FTS row on an already-open connection.
+
+    Returns True when a row was written, False when the item has no usable id.
+    Never commits: callers own the transaction boundary so bulk callers can
+    commit once for the whole batch.
+    """
     asset_id = str(item.get("id") or "").strip()
     if not asset_id:
-        return
+        return False
     model = str(item.get("model") or "")
     prompt = str(item.get("prompt") or "")
     media_type = str(item.get("media_type") or "")
@@ -124,33 +130,38 @@ def upsert_asset(item: dict[str, Any], *, db_path: Path | None = None) -> None:
     created_at = str(item.get("created_at") or datetime.now(timezone.utc).isoformat())
     dedupe_key = make_dedupe_key(model, prompt, seed, width, height)
 
+    conn.execute(
+        """
+        INSERT INTO assets (id, media_type, model, prompt, seed, width, height, file_size_bytes, favorite, rating, output_path, created_at, dedupe_key)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            media_type=excluded.media_type,
+            model=excluded.model,
+            prompt=excluded.prompt,
+            seed=excluded.seed,
+            width=excluded.width,
+            height=excluded.height,
+            file_size_bytes=excluded.file_size_bytes,
+            favorite=excluded.favorite,
+            rating=excluded.rating,
+            output_path=excluded.output_path,
+            dedupe_key=excluded.dedupe_key
+        """,
+        (asset_id, media_type, model, prompt, seed, width, height, size_bytes, fav, rating, output_path, created_at, dedupe_key),
+    )
+    conn.execute("DELETE FROM assets_fts WHERE id = ?", (asset_id,))
+    conn.execute(
+        "INSERT INTO assets_fts (id, prompt, model, media_type) VALUES (?, ?, ?, ?)",
+        (asset_id, prompt, model, media_type),
+    )
+    return True
+
+
+def upsert_asset(item: dict[str, Any], *, db_path: Path | None = None) -> None:
     with _DB_LOCK:
         conn = _connect(db_path)
         try:
-            conn.execute(
-                """
-                INSERT INTO assets (id, media_type, model, prompt, seed, width, height, file_size_bytes, favorite, rating, output_path, created_at, dedupe_key)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    media_type=excluded.media_type,
-                    model=excluded.model,
-                    prompt=excluded.prompt,
-                    seed=excluded.seed,
-                    width=excluded.width,
-                    height=excluded.height,
-                    file_size_bytes=excluded.file_size_bytes,
-                    favorite=excluded.favorite,
-                    rating=excluded.rating,
-                    output_path=excluded.output_path,
-                    dedupe_key=excluded.dedupe_key
-                """,
-                (asset_id, media_type, model, prompt, seed, width, height, size_bytes, fav, rating, output_path, created_at, dedupe_key),
-            )
-            conn.execute("DELETE FROM assets_fts WHERE id = ?", (asset_id,))
-            conn.execute(
-                "INSERT INTO assets_fts (id, prompt, model, media_type) VALUES (?, ?, ?, ?)",
-                (asset_id, prompt, model, media_type),
-            )
+            _upsert_asset_on_conn(conn, item)
             conn.commit()
         finally:
             conn.close()
@@ -170,11 +181,22 @@ def delete_asset(asset_id: str, *, db_path: Path | None = None) -> None:
 
 
 def sync_history_to_db(items: list[dict[str, Any]], *, db_path: Path | None = None) -> int:
+    valid = [it for it in items if isinstance(it, dict) and it.get("id")]
+    if not valid:
+        return 0
     count = 0
-    for it in items:
-        if isinstance(it, dict) and it.get("id"):
-            upsert_asset(it, db_path=db_path)
-            count += 1
+    with _DB_LOCK:
+        conn = _connect(db_path)
+        try:
+            for it in valid:
+                if _upsert_asset_on_conn(conn, it):
+                    count += 1
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
     return count
 
 
@@ -217,9 +239,15 @@ def find_duplicate_asset(
     *,
     db_path: Path | None = None,
 ) -> dict[str, Any] | None:
-    if seed is None or int(seed) < 0:
+    if seed is None or isinstance(seed, bool):
         return None
-    key = make_dedupe_key(model, prompt, int(seed), width, height)
+    try:
+        seed_int = int(seed)
+    except (TypeError, ValueError):
+        return None
+    if seed_int < 0:
+        return None
+    key = make_dedupe_key(model, prompt, seed_int, width, height)
     with _DB_LOCK:
         conn = _connect(db_path)
         try:
