@@ -462,7 +462,7 @@
 
   function suppressNativeTitles(node) {
     let cur = node;
-    for (let i = 0; i < 4 && cur && cur.nodeType === 1; i++) {
+    for (let i = 0; i < 3 && cur && cur.nodeType === 1; i++) {
       if (cur.hasAttribute('title')) {
         const val = cur.getAttribute('title');
         if (val) cur.setAttribute('data-native-title', val);
