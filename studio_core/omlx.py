@@ -62,12 +62,14 @@ def _wait_server_alive(timeout: float = 10.0) -> bool:
 
 _restore_lock = threading.Lock()
 _restore_timer: threading.Timer | None = None
+_restore_gen = 0
 
 
 def cancel_scheduled_omlx_restore() -> bool:
     """Cancel a pending background restore; True if one was waiting (oMLX still unloaded)."""
-    global _restore_timer
+    global _restore_timer, _restore_gen
     with _restore_lock:
+        _restore_gen += 1
         if _restore_timer is not None:
             _restore_timer.cancel()
             _restore_timer = None
@@ -77,21 +79,25 @@ def cancel_scheduled_omlx_restore() -> bool:
 
 def schedule_omlx_restore(method: str | None, delay: float = 4.0) -> None:
     """Restore oMLX off the job worker thread; debounce so back-to-back renders don't thrash it."""
-    global _restore_timer
+    global _restore_timer, _restore_gen
     if method == "admin_api":
         return  # admin_api keeps the server running; the model reloads lazily on demand
     with _restore_lock:
+        _restore_gen += 1
+        gen = _restore_gen
         if _restore_timer is not None:
             _restore_timer.cancel()
-        timer = threading.Timer(delay, _run_scheduled_restore, args=(method,))
+        timer = threading.Timer(delay, _run_scheduled_restore, args=(method, gen))
         timer.daemon = True
         _restore_timer = timer
         timer.start()
 
 
-def _run_scheduled_restore(method: str) -> None:
+def _run_scheduled_restore(method: str, gen: int) -> None:
     global _restore_timer
     with _restore_lock:
+        if gen != _restore_gen:
+            return  # superseded by a newer schedule/cancel; leave the newer handle intact
         _restore_timer = None
     try:
         restore_omlx_after_offload(method)
@@ -287,10 +293,11 @@ def offload_omlx_if_needed(required_gb: float, force: bool = False, keep_small_l
                     # Every admin unload failed and nothing was kept: surface the error
                     # and fall through to the launchctl bootout / `omlx stop` fallback.
                     admin_error = "; ".join(admin_failed)
-                try:
-                    client.post(f"{root}/admin/api/hot-cache/clear")
-                except Exception as exc:
-                    admin_failed.append(f"hot-cache clear: {exc}")
+                if admin_unloaded:
+                    try:
+                        client.post(f"{root}/admin/api/hot-cache/clear")
+                    except Exception as exc:
+                        admin_failed.append(f"hot-cache clear: {exc}")
         except Exception as exc:
             admin_error = str(exc)
 
@@ -303,7 +310,7 @@ def offload_omlx_if_needed(required_gb: float, force: bool = False, keep_small_l
             avail_after = ram_after["available_gb"]
         except Exception:
             avail_after = avail_gb
-        freed_gb = round(mem_gb - sum(sizes.get(mid, 0.0) for mid in kept), 1) if sizes else mem_gb
+        freed_gb = round(sum(sizes.get(mid, 0.0) for mid in admin_unloaded), 1) if sizes else mem_gb
         reason = f"Unloaded oMLX LLM (~{freed_gb:.1f} GB) via admin API"
         if kept:
             reason += f" · kept small LLM: {', '.join(kept)}"
