@@ -227,3 +227,13 @@
 - **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
 - **Reviewer:** `APPROVED` (0 blocking, 0 major, 0 remaining nits)
 - **Free pool status:** All OpenCode free lanes held with zero retries through `22:52-23:03 MST` reset window.
+
+### Cycle 007 — Backend #3 (photo_enhance.py) — 2026-12-27 22:28 MST
+- **Transport / Model:** Local Qwen4 Builder (`Qwen4-35B-A3B-oQ6e-mtp`) draft + Orchestrator pre-review cleanup (unique `tempfile.mkstemp` sibling temps and `studio_core.photo_enhance` teardown); Reviewer Gemini Neon High (`APPROVED`); Orchestrator local commit on `openbot-crew-20261227`.
+- **Finding / Goal:** Prevent blank/flat-source `sharpness_gain_pct` spikes, create nested `metrics_json` parent directories, and make PNG and fsynced JSON writes atomic via unique `tempfile.mkstemp` sibling + `os.replace` with `BaseException` cleanup (`_fuse_neural` and `MLXGEN_PYTHON` imports untouched). Cycle 007 is now complete.
+- **Files changed:** `studio_core/photo_enhance.py`, `tests/test_photo_enhance_safety.py` (identity-lock untouched)
+- **Commit:** `319bde8` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `py_compile` OK / `7/7` new + `197/197` full unittest OK / `SYS_MODULES_CLEAN_OK` / `ZERO_OUTPUT_LEAKS_OK`
+- **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
+- **Reviewer:** `APPROVED` (0 blocking, 0 major, 0 nits)
+- **Free pool status:** All OpenCode free lanes held with zero retries through `22:52-23:03 MST` reset window.
