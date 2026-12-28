@@ -335,6 +335,9 @@
     if (el.dataset && el.dataset.smpReveal !== undefined) {
       return { el, tip: { title: 'Show in Finder', body: 'Highlight this exact output file inside macOS Finder.' } };
     }
+    if (el.dataset && el.dataset.smpGo && SMP_GO_TIPS[el.dataset.smpGo]) {
+      return { el, tip: SMP_GO_TIPS[el.dataset.smpGo] };
+    }
     if (el.dataset && el.dataset.smpFilter) {
       const map = { all: 'Show every saved photo, video, and 3D scene.', image: 'Show only saved still photos.', video: 'Show only saved video clips.', world_3d: 'Show only interactive 3D scenes.', favorites: 'Show only creations marked with a star ★.' };
       return { el, tip: { title: `Filter · ${cleanText(el.textContent, 24)}`, body: map[el.dataset.smpFilter] || 'Filter saved creations.' } };
