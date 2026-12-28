@@ -153,15 +153,30 @@ async function main() {
           const topbar = [...document.querySelectorAll('.smp-topbar, header, .topbar')]
             .find((el) => el.getBoundingClientRect().height > 0);
           const overlaps = [];
-          if (actions) {
-            const a = actions.getBoundingClientRect();
-            if (a.width > 0 && a.height > 0) {
-              for (const el of document.querySelectorAll('.smp-brand > *')) {
-                const b = el.getBoundingClientRect();
-                if (b.width <= 0 || b.height <= 0) continue;
-                const hit = !(b.right <= a.left + 0.5 || a.right <= b.left + 0.5 ||
-                              b.bottom <= a.top + 0.5 || a.bottom <= b.top + 0.5);
-                if (hit) overlaps.push(el.id || el.className || el.tagName);
+          const a = actions ? actions.getBoundingClientRect() : null;
+          if (a && a.width > 0 && a.height > 0) {
+            for (const el of document.querySelectorAll('.smp-brand > *')) {
+              const b = el.getBoundingClientRect();
+              if (b.width <= 0 || b.height <= 0) continue;
+              const hit = !(b.right <= a.left + 0.5 || a.right <= b.left + 0.5 ||
+                            b.bottom <= a.top + 0.5 || a.bottom <= b.top + 0.5);
+              if (hit) overlaps.push(el.id || el.className || el.tagName);
+            }
+          } else if (topbar && topbar.tagName === 'HEADER' && topbar.classList.contains('topbar')) {
+            // Studio mode: check pairwise overlap among visible direct groups
+            // (.brand, .top-nav, .top-right) within the <header class="topbar">.
+            const groups = ['.brand', '.top-nav', '.top-right'];
+            for (let i = 0; i < groups.length; i++) {
+              for (let j = i + 1; j < groups.length; j++) {
+                const el1 = topbar.querySelector(groups[i]);
+                const el2 = topbar.querySelector(groups[j]);
+                if (!el1 || !el2) continue;
+                const b1 = el1.getBoundingClientRect();
+                const b2 = el2.getBoundingClientRect();
+                if (b1.width <= 0 || b1.height <= 0 || b2.width <= 0 || b2.height <= 0) continue;
+                const hit = !(b1.right <= b2.left + 0.5 || b2.right <= b1.left + 0.5 ||
+                              b1.bottom <= b2.top + 0.5 || b2.bottom <= b1.top + 0.5);
+                if (hit) overlaps.push(groups[i] + ' vs ' + groups[j]);
               }
             }
           }
