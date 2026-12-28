@@ -84,3 +84,30 @@
 - **Tests:** `py_compile` OK / `node --check` OK / `bash -n` OK / `ZERO_NONZERO_BORDER_RADIUS_OK` / `2/2` targeted + `114/114` full unittest OK
 - **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
 - **Reviewer:** `APPROVED` (0 blocking, 0 major; 1 minor nit: sibling `.tmp` + `os.replace` for SIGKILL atomicity)
+
+### Cycle 003 — Backend Lane #4 — 2026-12-27 21:33 MST
+- **Transport / Model:** DeepSeek (`opencode/deepseek-v4.1-flash-free`) backend writer; Reviewer Gemini Neon High (`APPROVED`); Orchestrator local commit on `openbot-crew-20261227`.
+- **Finding / Goal:** Trash pruning deleted expired files without persisting index; restore could resurrect dangling or escaped entries; >100 deletes orphaned files; `delete_history_item` raced outside `_HISTORY_LOCK`; `deleted_ts` parsing crashed on corrupt values.
+- **Files changed:** `studio_core/runner.py`, `tests/test_trash_persistence.py` (identity-lock untouched; 0px corners preserved)
+- **Commit:** `6997695` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `py_compile` OK / `node --check` OK / `bash -n` OK / `ZERO_NONZERO_BORDER_RADIUS_OK` / `13/13` targeted + `114/114` full unittest OK (`TESTER_ALL_OK cycle=004`)
+- **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
+- **Reviewer:** `APPROVED` (all 5 prior findings resolved; 1 minor non-blocking nit at `studio_core/runner.py:508`)
+
+### Cycle 004 — oMLX #4 — 2026-12-27 21:33 MST
+- **Transport / Model:** DeepSeek (`opencode/deepseek-v4.1-flash-free`) backend writer; Reviewer Gemini Neon High (`APPROVED`); Orchestrator local commit on `openbot-crew-20261227`.
+- **Finding / Goal:** `offload_omlx_if_needed` interpolated model IDs unquoted in admin unload URLs and fell through to `launchctl bootout` after partial unload or hot-cache clear errors (plus fixed empty-parens all-failed fallback).
+- **Files changed:** `studio_core/omlx.py`, `tests/test_omlx_unload_safety.py` (identity-lock untouched; 0px corners preserved)
+- **Commit:** `1c7c1ac` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `py_compile` OK / `node --check` OK / `bash -n` OK / `ZERO_NONZERO_BORDER_RADIUS_OK` / `4/4` new + `5/5` existing oMLX tests + `114/114` full unittest OK
+- **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
+- **Reviewer:** `APPROVED` (2 minor non-blocking nits folded into oMLX #5: skip `hot-cache/clear` when `not admin_unloaded`, subtract failed unloads from `freed_gb`)
+
+### Cycle 004 — UI Lane #2 — 2026-12-27 21:33 MST
+- **Transport / Model:** Nemotron (`opencode/nemotron-3.5-lightning-free`) UI writer; Reviewer Gemini Neon High (`APPROVED`); Orchestrator local commit on `openbot-crew-20261227`.
+- **Finding / Goal:** `.openbot-crew/capture_ui.mjs` only checked Simple-mode `.smp-brand` vs `.smp-top-actions` overlaps (Cycle 002 reviewer nit). Added Studio-mode `<header class="topbar">` pairwise overlap check across `.brand`, `.top-nav`, `.top-right` when `.smp-top-actions` is hidden (`0x0`).
+- **Files changed:** `.openbot-crew/capture_ui.mjs` (identity-lock untouched; 0px corners preserved)
+- **Commit:** `9fe0910` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `node --check .openbot-crew/capture_ui.mjs` OK / `TESTER_ALL_OK cycle=004` (`114/114` unittest OK)
+- **Screenshots:** `.openbot-crew/screenshots/cycle-004-desktop-1440.png` (248,965 B, `headerHeight: 56`, `overflow: false`, `topbarOverlaps: []`), `.openbot-crew/screenshots/cycle-004-narrow-880.png` (205,093 B, `headerHeight: 56`, `overflow: false`, `topbarOverlaps: []`); HTTP 200, console errors: 0, page errors: 0.
+- **Reviewer:** `APPROVED` (0 blocking, 0 major)
