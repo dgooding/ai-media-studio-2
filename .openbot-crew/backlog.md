@@ -5,7 +5,7 @@ Orchestrator: assign top item per lane immediately; refill on completion. Status
 ## Backend lane — DeepSeek writer
 1. DONE `5b62c9b`: **history.json leak** — `backend.py:181-208` + `tests/test_outputs_denylist.py` (10/10 targeted, 106/106 full suite, Reviewer APPROVED).
 2. DONE `4aad70c`: upload cleanup protects all history + trash references, fails closed on corrupt `history.json`, reclaims `upload_*`/`room_*`/`video_*`/`_first`/`_last`/`splat_*` (`backend.py`, `studio_core/runner.py`, `tests/test_wave3_storage_and_safety.py`, 10/10 OK, Reviewer APPROVED).
-3. DOING: world export/convert/clean keep synchronous UI contract, add `JOB_MANAGER` + `_WORLD_OP_LOCK` 409 guard, 400/413 base64 caps, `OUTPUTS_DIR` containment + versioned outputs (`backend.py`, `studio_core/runner.py`, `tests/test_world_endpoints_safety.py`).
+3. REVIEW: world export/convert/clean keep synchronous UI contract, add `JOB_MANAGER` + `_WORLD_OP_LOCK` 409 guard, 400/413 base64 caps, `OUTPUTS_DIR` containment + versioned outputs (`backend.py`, `studio_core/runner.py`, `tests/test_world_endpoints_safety.py`, 13/13 targeted + 169/169 full suite OK, awaiting Reviewer).
 4. DONE `6997695`: trash pruning persistence, `orig_path` containment, `_HISTORY_LOCK` in `delete_history_item`, symlink/`index.json` guard, safe `deleted_ts` parsing (`studio_core/runner.py`, `tests/test_trash_persistence.py`, 13/13 OK, Reviewer APPROVED).
 5. DONE `38fba6c`: SSE job stream terminal replay on reconnect, strict `Last-Event-ID` header validation, `Cache-Control: no-cache, no-transform` + `backend.py:926` `RuntimeError -> 409` + `backend.py:1267` `not f.is_file()` (`backend.py`, `studio_core/runner.py`, `tests/test_sse_events.py`, 7/7 new + 149/149 full suite OK, Reviewer APPROVED).
 
@@ -20,12 +20,18 @@ Orchestrator: assign top item per lane immediately; refill on completion. Status
 1. DONE `5fec172`: **a11y fixes** — media-aware `alt` text (`web/app.js:1066,3081,3637`), WCAG 2.5.3 `aria-label`s (`web/index.html:68,132-133`), 1440/880 screenshots clean, 0 console errors, Reviewer APPROVED.
 2. DONE `9fe0910`: studio-mode overlap check in `.openbot-crew/capture_ui.mjs` (verified `TESTER_ALL_OK cycle=004`, Reviewer APPROVED).
 3. DONE `dcf7eab`: remaining `alt=""` thumbnails at `web/app.js:4059,4151` (`kind === 'VIDEO'` fix, `TESTER_ALL_OK cycle=005`, Reviewer APPROVED).
-4. PRE-CLEARANCE: `web/splat_viewer.js` SPZ v2-only validation consistency (reject v3/invalid `shDegree`/`fracBits`/`byteLength` to match decoder + backend) and UI error-handling check.
+4. DOING: PRE-CLEARED by Reviewer for `web/splat_viewer.js` only (`web/tooltips.js` clean, no XSS bug); Nemotron implementing strict SPZ v2 validation, shared `restN`, and `_loadSeq`/`disposed` guards.
 
 ## Cycle 006 Backend backlog (DeepSeek audit of room360/splat_post/config)
 1. DONE `1c30ecd`: `studio_core/room360.py` + `tests/test_room360_safety.py` (`sfm_ready = bool(sfm_py)`, isolated temp `_raw_frames` cleaned in `finally`, `find_ffmpeg_bin()`; 6/6 OK, Reviewer APPROVED).
-2. DOING: PRE-CLEARED — `studio_core/splat_post.py` + `tests/test_splat_spz_safety.py` (bounded gzip read against gzip bombs + unified SPZ v2 validation).
-3. DOING: PRE-CLEARED — `studio_core/config.py` + `tests/test_config_corrupt_safety.py` (preserve corrupt `config.json` read-only on `load_config` and 0600 backup on `save_config`).
+2. REVIEW: `studio_core/splat_post.py` + `tests/test_splat_spz_safety.py` (bounded gzip read against gzip bombs + unified SPZ v2 validation; 18/18 + 4/4 targeted + 169/169 full suite OK, awaiting Reviewer).
+3. DONE `428c921`: `studio_core/config.py` + `tests/test_config_corrupt_safety.py` (read-only defaults on corrupt/symlink/unreadable `load_config`, atomic `0600` `.corrupt.<ts>.<rand>.bak` on `save_config`; 7/7 new + 12/12 targeted + 169/169 full suite OK, Reviewer APPROVED).
+
+## Cycle 007 Backend backlog (DeepSeek read-only audit of photo_finish/sharp_predict/photo_enhance)
+1. PRE-CLEARANCE: `studio_core/photo_finish.py:79-109` (RGBA-to-JPEG save crash, non-atomic in-place overwrite, EXIF orientation / palette-PNG transparency / JPEG quality + ICC preservation).
+2. PRE-CLEARANCE: `studio_core/sharp_predict.py:73,85` (`--device` default `"mps"` bypassing `"default"` CPU fallback; late `output_ply.parent.mkdir` and input/checkpoint validation after multi-minute inference).
+3. PRE-CLEARANCE: `studio_core/photo_enhance.py:310-328` (`sharpness_gain_pct` inflation on blank/flat inputs; missing `metrics_json` parent dir + non-atomic writes).
+4. TODO: Test artifact cleanup in `tests/test_uploads_video_ply_and_plus.py` and `tests/test_v150_3dgs_room.py` for new versioned `/api/world/clean` outputs.
 
 ## Integrator — Builder
 - Integrate/commit each lane on Reviewer APPROVED; log cycle; never gate lanes on each other.

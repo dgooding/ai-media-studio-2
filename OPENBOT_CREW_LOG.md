@@ -165,3 +165,12 @@
 - **Tests:** `py_compile` OK / `6/6` new + `149/149` full unittest OK
 - **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
 - **Reviewer:** `APPROVED` (0 blocking, 0 major; 1 non-blocking nit: `subprocess.run` at `room360.py:484,509` has no timeout)
+
+### Cycle 006 — Backend #3 (config.py) — 2026-12-27 21:50 MST
+- **Transport / Model:** DeepSeek (`opencode/deepseek-v4.1-flash-free`) backend writer; Reviewer Gemini Neon High (`APPROVED`); Orchestrator local commit on `openbot-crew-20261227`.
+- **Finding / Goal:** `load_config()` previously called `save_config(defaults)` in its `except` block, risking wiping user settings/token on corrupt JSON or transient `OSError`. Made `load_config()` return read-only defaults on corrupt/non-dict/symlink/unreadable `config.json` without logging raw contents, kept fresh-install `0600` creation guarded against `OSError`, and made `save_config()` preserve exact corrupt raw bytes to an atomic `0600` `.corrupt.<ts>.<rand>.bak` sibling before `os.replace`.
+- **Files changed:** `studio_core/config.py`, `tests/test_config_corrupt_safety.py` (identity-lock untouched; 0px corners preserved)
+- **Commit:** `428c921` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `py_compile` OK / `7/7` new + `12/12` targeted + `169/169` full unittest OK
+- **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
+- **Reviewer:** `APPROVED` (0 blocking, 0 major; 2 harmless nits: `atomic_write_json` opens tmp before `chmod(0o600)`, `_backup_corrupt_config` runs outside `flock`)
