@@ -3128,6 +3128,7 @@ def reclaim_storage(targets: list[str]) -> dict[str, Any]:
             raise ValueError(f"Unknown reclaim target '{t}'. Allowed: thumbs, uploads.")
 
     freed = 0
+    warnings: list[str] = []
     if "thumbs" in requested and THUMBS_DIR.is_dir():
         for ext in ("jpg", "webp"):
             for f in THUMBS_DIR.glob(f"*.{ext}"):
@@ -3139,6 +3140,11 @@ def reclaim_storage(targets: list[str]) -> dict[str, Any]:
 
     if "uploads" in requested and UPLOADS_DIR.is_dir():
         referenced, ok = collect_referenced_upload_paths()
+        if not ok:
+            warnings.append(
+                "Upload history could not be trusted (corrupt history.json or trash index), "
+                "so uploads were NOT scanned and nothing was deleted. Fix or reset history, then retry."
+            )
         if ok:
             uploads_root = UPLOADS_DIR.resolve()
             managed_prefixes = ("upload_", "room_", "video_", "splat_")
@@ -3166,6 +3172,7 @@ def reclaim_storage(targets: list[str]) -> dict[str, Any]:
     return {
         "bytes_freed": freed,
         "mb_freed": round(freed / (1024 * 1024), 2),
+        "warnings": warnings,
         "summary": get_storage_summary(),
     }
 

@@ -5256,7 +5256,12 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ targets: ['thumbs', 'uploads'] })
         });
-        toast(`Reclaimed ${res.mb_freed} MB of temp cache.`, 'ok');
+        const warns = Array.isArray(res.warnings) ? res.warnings : [];
+        if (warns.length) {
+          toast(warns.join(' '), 'danger', 8000);
+        } else {
+          toast(`Reclaimed ${res.mb_freed} MB of temp cache.`, 'ok');
+        }
         await refreshStorageSummary();
       } catch (err) { toast(`Reclaim failed: ${err.message}`, 'danger'); }
     });
