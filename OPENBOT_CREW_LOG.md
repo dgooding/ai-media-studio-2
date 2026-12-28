@@ -217,3 +217,13 @@
 - **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
 - **Reviewer:** `APPROVED` (0 blocking, 0 major; 2 non-blocking low nits: fixed `<name>.tmp` sibling instead of unique temp file, and suffix check runs after filter chain)
 - **Free pool status:** All OpenCode free lanes held with zero retries through `22:52-23:03 MST` reset window.
+
+### Cycle 007 — Backend #2 (sharp_predict.py) — 2026-12-27 22:20 MST
+- **Transport / Model:** Local Qwen4 Builder (`Qwen4-35B-A3B-oQ6e-mtp`) draft + Orchestrator fixes for Reviewer's `sys.modules` isolation finding and 2 low nits; Reviewer Gemini Neon High (`APPROVED`); Orchestrator local commit on `openbot-crew-20261227`.
+- **Finding / Goal:** Default `--device` to `"default"` (cuda/mps/cpu fallback, explicit unavailable fails fast), validate input/checkpoint/output-dir and resolve device before creating parent dirs or importing `sharp`, write PLY atomically via unique `tempfile.mkstemp` sibling + `os.replace`, and keep `sys.modules` clean after stubbed tests via `mock.patch.dict` + `addCleanup`.
+- **Files changed:** `studio_core/sharp_predict.py`, `tests/test_sharp_predict_safety.py` (identity-lock untouched)
+- **Commit:** `839eecc` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `py_compile` OK / `11/11` new + `190/190` full unittest OK / `SYS_MODULES_CLEAN_OK` / `ZERO_OUTPUT_LEAKS_OK`
+- **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
+- **Reviewer:** `APPROVED` (0 blocking, 0 major, 0 remaining nits)
+- **Free pool status:** All OpenCode free lanes held with zero retries through `22:52-23:03 MST` reset window.
