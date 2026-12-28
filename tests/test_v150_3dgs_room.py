@@ -118,34 +118,46 @@ class TestV1503DGSRoom(unittest.TestCase):
         # Accept valid .ply import, clean, and convert to .spz
         created_paths: list[Path] = []
         created_id = None
-        with tempfile.TemporaryDirectory() as td:
-            ply_in = _make_sample_room_ply(Path(td) / "demo.ply", n_floor=60, n_floaters=5)
-            resp = self.client.post(
-                "/api/world/import-splat",
-                files={"file": ("demo.ply", ply_in.read_bytes(), "application/octet-stream")},
-            )
-            self.assertEqual(resp.status_code, 200, resp.text)
-            item = resp.json()
-            created_id = item["id"]
-            out_path = Path(item["output_path"])
-            created_paths.append(out_path)
-            self.assertEqual(item["gaussian_count"], 65)
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                ply_in = _make_sample_room_ply(Path(td) / "demo.ply", n_floor=60, n_floaters=5)
+                resp = self.client.post(
+                    "/api/world/import-splat",
+                    files={"file": ("demo.ply", ply_in.read_bytes(), "application/octet-stream")},
+                )
+                self.assertEqual(resp.status_code, 200, resp.text)
+                item = resp.json()
+                created_id = item["id"]
+                out_path = Path(item["output_path"])
+                created_paths.append(out_path)
+                if item.get("source_image"):
+                    created_paths.append(Path(item["source_image"]))
+                self.assertEqual(item["gaussian_count"], 65)
 
-            clean_r = self.client.post("/api/world/clean", json={"splat_path": item["output_url"]})
-            self.assertEqual(clean_r.status_code, 200, clean_r.text)
-            self.assertEqual(clean_r.json()["removed_floaters"], 5)
-            created_paths.append(out_path.with_suffix(".meta.json"))
+                clean_r = self.client.post("/api/world/clean", json={"splat_path": item["output_url"]})
+                self.assertEqual(clean_r.status_code, 200, clean_r.text)
+                clean_data = clean_r.json()
+                self.assertEqual(clean_data["removed_floaters"], 5)
+                created_paths.append(out_path.with_suffix(".meta.json"))
+                for key in ("output_url", "meta_url", "ply_url", "spz_url"):
+                    url = clean_data.get(key) or ""
+                    if url.startswith("/outputs/"):
+                        created_paths.append(backend.OUTPUTS_DIR / url.removeprefix("/outputs/"))
 
-            spz_r = self.client.post("/api/world/convert-spz", json={"splat_path": item["output_url"]})
-            self.assertEqual(spz_r.status_code, 200, spz_r.text)
-            self.assertTrue(spz_r.json()["spz_url"].endswith(".spz"))
-            created_paths.append(out_path.with_suffix(".spz"))
-
-        # Clean up test artifacts from OUTPUTS_DIR & history
-        if created_id:
-            self.client.delete(f"/api/history/{created_id}")
-        for p in created_paths:
-            p.unlink(missing_ok=True)
+                spz_r = self.client.post("/api/world/convert-spz", json={"splat_path": item["output_url"]})
+                self.assertEqual(spz_r.status_code, 200, spz_r.text)
+                spz_data = spz_r.json()
+                self.assertTrue(spz_data["spz_url"].endswith(".spz"))
+                if spz_data.get("spz_path"):
+                    created_paths.append(Path(spz_data["spz_path"]))
+                elif spz_data.get("spz_url", "").startswith("/outputs/"):
+                    created_paths.append(backend.OUTPUTS_DIR / spz_data["spz_url"].removeprefix("/outputs/"))
+        finally:
+            # Clean up test artifacts from OUTPUTS_DIR & history
+            if created_id:
+                self.client.delete(f"/api/history/{created_id}")
+            for p in created_paths:
+                p.unlink(missing_ok=True)
 
     def test_room360_engine_install_respects_offline_gate(self) -> None:
         resp = self.client.post("/api/engines/install", json={"engine": "room360", "allow_online_once": False})

@@ -12,6 +12,7 @@ import posixpath
 import re
 import shutil
 import subprocess
+import threading
 import uuid
 from pathlib import Path
 from typing import Any
@@ -53,6 +54,7 @@ from studio_core.config import (
     OUTPUTS_DIR,
     STUDIO_HOME,
     THUMBS_DIR,
+    TRASH_DIR,
     UPLOADS_DIR,
     WEB_DIR,
     add_custom_preset,
@@ -89,6 +91,7 @@ from studio_core.omlx import (
 from studio_core.presets import get_presets_grouped
 from studio_core.runner import (
     JOB_MANAGER,
+    FlythroughPayloadTooLargeError,
     InsufficientDiskSpaceError,
     build_history_export_zip,
     clean_splat_file,
@@ -481,6 +484,39 @@ class SplatPathReq(BaseModel):
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_SPLAT_UPLOAD_BYTES = 500 * 1024 * 1024
 MAX_VIDEO_UPLOAD_BYTES = 500 * 1024 * 1024
+_WORLD_OP_LOCK = threading.Lock()
+
+
+def _acquire_world_op_lock() -> None:
+    if JOB_MANAGER.get_active_job():
+        raise HTTPException(status_code=409, detail="Stop the active job before running 3D world operations.")
+    if not _WORLD_OP_LOCK.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Another 3D world operation is already running.")
+
+
+def _resolve_world_splat_media_path(path_or_url: str) -> Path:
+    val = (path_or_url or "").strip()
+    if not val:
+        raise ValueError("Missing splat path.")
+    if val.startswith("/outputs/"):
+        raw_candidate = OUTPUTS_DIR / val[len("/outputs/"):]
+    else:
+        raw_candidate = Path(val).expanduser()
+    if raw_candidate.is_symlink():
+        raise ValueError("Symlink splat paths are not allowed.")
+    p = _resolve_studio_media_path(val)
+    outputs_root = OUTPUTS_DIR.resolve()
+    if outputs_root not in p.parents:
+        raise ValueError("Splat path must stay inside the studio outputs directory.")
+    for forbidden in (TRASH_DIR.resolve(), THUMBS_DIR.resolve()):
+        if p == forbidden or forbidden in p.parents:
+            raise ValueError("Splat path cannot be inside trash or thumbs.")
+    models_root = MODELS_DIR.resolve()
+    if p == models_root or models_root in p.parents:
+        raise ValueError("Splat path cannot be inside the models directory.")
+    if p.is_symlink():
+        raise ValueError("Symlink splat paths are not allowed.")
+    return p
 
 
 def _find_ffmpeg() -> str:
@@ -1129,18 +1165,24 @@ def api_world_generate(req: WorldGenReq) -> dict[str, Any]:
 
 
 @app.post("/api/world/export-video")
-def api_world_export_video(req: WorldFlythroughReq) -> dict[str, Any]:
+async def api_world_export_video(req: WorldFlythroughReq) -> dict[str, Any]:
+    _acquire_world_op_lock()
     try:
-        return export_world_flythrough_mp4(
+        return await asyncio.to_thread(
+            export_world_flythrough_mp4,
             req.frames,
             fps=req.fps,
             prompt=req.prompt,
             source_world_id=req.source_world_id,
         )
+    except FlythroughPayloadTooLargeError as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Fly-through export failed: {exc}") from exc
+    finally:
+        _WORLD_OP_LOCK.release()
 
 
 _VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"}
@@ -1545,29 +1587,39 @@ async def api_world_import_splat(file: UploadFile = File(...)) -> dict[str, Any]
 
 @app.post("/api/world/convert-spz")
 async def api_world_convert_spz(req: SplatPathReq) -> dict[str, Any]:
+    _acquire_world_op_lock()
     try:
-        resolved = _resolve_studio_media_path(req.splat_path)
+        resolved = _resolve_world_splat_media_path(req.splat_path)
         return await asyncio.to_thread(convert_splat_to_spz, resolved)
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"SPZ conversion failed: {exc}") from exc
+    finally:
+        _WORLD_OP_LOCK.release()
 
 
 @app.post("/api/world/clean")
 async def api_world_clean(req: SplatPathReq) -> dict[str, Any]:
+    _acquire_world_op_lock()
     try:
-        resolved = _resolve_studio_media_path(req.splat_path)
+        resolved = _resolve_world_splat_media_path(req.splat_path)
         return await asyncio.to_thread(
             clean_splat_file,
             resolved,
             level_floor=req.level_floor,
             prune_floaters=req.prune_floaters,
         )
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Splat cleanup failed: {exc}") from exc
+    finally:
+        _WORLD_OP_LOCK.release()
 
 
 @app.post("/api/world/build-room")

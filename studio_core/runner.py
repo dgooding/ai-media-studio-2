@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import codecs
 import glob
 import io
@@ -14,6 +15,7 @@ import re
 import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -32,6 +34,7 @@ from .config import (
     MFLUX_GENERATE_BIN,
     MLXGEN_BIN,
     MLXGEN_PYTHON,
+    MODELS_DIR,
     OUTPUTS_DIR,
     SHARP_PYTHON,
     SHARP_SCRIPT,
@@ -53,6 +56,15 @@ from .config import (
     write_spotlight_comment,
 )
 from .omlx import diagnose_photo_local, offload_omlx_if_needed, schedule_omlx_restore
+
+MAX_FLYTHROUGH_FRAME_BYTES = 4 * 1024 * 1024
+MAX_FLYTHROUGH_TOTAL_BYTES = 128 * 1024 * 1024
+_FLYTHROUGH_DATA_URL_RE = re.compile(r"^data:image/(?:jpeg|jpg|png|webp);base64,", re.IGNORECASE)
+
+
+class FlythroughPayloadTooLargeError(ValueError):
+    """Raised when fly-through frame payload exceeds decoded byte limits."""
+
 
 VALID_CATALOG_ENGINES = {"hf", "ltx-2-mlx", "ml-sharp", "mlx-gen"}
 VALID_VIDEO_ENGINES = {"ltx-2-mlx", "mlx-gen"}
@@ -3395,16 +3407,52 @@ def import_splat_file(src_path: Path, display_name: str = "") -> dict[str, Any]:
     return meta
 
 
+def _validate_world_splat_source(ply_path: Path) -> Path:
+    raw = Path(ply_path).expanduser()
+    if raw.is_symlink():
+        raise ValueError("Symlink splat paths are not allowed.")
+    src = raw.resolve()
+    outputs_root = OUTPUTS_DIR.resolve()
+    if outputs_root not in src.parents:
+        raise ValueError("Splat file must stay inside the studio outputs directory.")
+    for forbidden in (TRASH_DIR.resolve(), THUMBS_DIR.resolve()):
+        if src == forbidden or forbidden in src.parents:
+            raise ValueError("Splat file cannot be inside trash or thumbs.")
+    models_root = MODELS_DIR.resolve()
+    if src == models_root or models_root in src.parents:
+        raise ValueError("Splat file cannot be inside the models directory.")
+    if src.is_symlink():
+        raise ValueError("Symlink splat paths are not allowed.")
+    return src
+
+
 def convert_splat_to_spz(ply_path: Path) -> dict[str, Any]:
     """Convert an existing studio .ply Gaussian Splat to compressed .spz."""
     from .splat_post import encode_spz
 
-    src = Path(ply_path).resolve()
+    src = _validate_world_splat_source(ply_path)
     if not src.is_file() or src.suffix.lower() != ".ply":
         raise ValueError("Only studio .ply files can be converted to .spz.")
+    outputs_root = OUTPUTS_DIR.resolve()
     out_spz = src.with_suffix(".spz")
-    stats = encode_spz(src, out_spz)
-    rel = out_spz.relative_to(OUTPUTS_DIR.resolve()).as_posix()
+    if out_spz.exists() or out_spz.is_symlink():
+        short_id = uuid.uuid4().hex[:8]
+        out_spz = src.with_name(f"{src.stem}_{short_id}.spz")
+        while out_spz.exists() or out_spz.is_symlink():
+            short_id = uuid.uuid4().hex[:8]
+            out_spz = src.with_name(f"{src.stem}_{short_id}.spz")
+    tmp_spz = src.parent / f".tmp_spz_{uuid.uuid4().hex[:8]}.spz"
+    try:
+        stats = encode_spz(src, tmp_spz)
+        os.replace(tmp_spz, out_spz)
+    except Exception:
+        try:
+            tmp_spz.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    rel = out_spz.relative_to(outputs_root).as_posix()
+    stats["spz_path"] = str(out_spz)
     stats["spz_url"] = f"/outputs/{rel}"
     return stats
 
@@ -3413,33 +3461,63 @@ def clean_splat_file(ply_path: Path, *, level_floor: bool = True, prune_floaters
     """Level floor plane and prune floating artifacts on a studio .ply or .spz splat."""
     from .splat_post import condition_room_splat, decode_spz, encode_spz
 
-    src = Path(ply_path).resolve()
+    src = _validate_world_splat_source(ply_path)
     ext = src.suffix.lower()
     if not src.is_file() or ext not in {".ply", ".spz"}:
         raise ValueError("Floor leveling & floater cleanup requires a .ply or .spz file.")
 
     outputs_root = OUTPUTS_DIR.resolve()
-    if ext == ".spz":
-        ply_work = src.with_suffix(".ply")
-        decode_spz(src, ply_work)
-        meta = condition_room_splat(ply_work, ply_work, level_floor=level_floor, prune_floaters=prune_floaters)
-        spz_stats = encode_spz(ply_work, src)
-        meta["compression_ratio"] = spz_stats.get("compression_ratio")
-        meta["output_url"] = f"/outputs/{src.relative_to(outputs_root).as_posix()}"
-        meta["ply_url"] = f"/outputs/{ply_work.relative_to(outputs_root).as_posix()}"
-        meta["meta_url"] = f"/outputs/{ply_work.with_suffix('.meta.json').relative_to(outputs_root).as_posix()}"
+    short_id = uuid.uuid4().hex[:8]
+    out_ply = src.with_name(f"{src.stem}_clean_{short_id}.ply")
+    out_meta = out_ply.with_suffix(".meta.json")
+    out_spz = out_ply.with_suffix(".spz")
+    parent = src.parent
+    tmp_out_ply = parent / f".tmp_clean_{short_id}.ply"
+    tmp_out_meta = tmp_out_ply.with_suffix(".meta.json")
+    tmp_spz = parent / f".tmp_clean_{short_id}.spz"
+    created: list[Path] = []
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            if ext == ".spz":
+                src_work = Path(td) / "decoded.ply"
+                decode_spz(src, src_work)
+            else:
+                src_work = src
+            meta = condition_room_splat(
+                src_work,
+                tmp_out_ply,
+                level_floor=level_floor,
+                prune_floaters=prune_floaters,
+            )
+        spz_stats: dict[str, Any] | None = None
+        if ext == ".spz" or src.with_suffix(".spz").is_file():
+            spz_stats = encode_spz(tmp_out_ply, tmp_spz)
+        os.replace(tmp_out_ply, out_ply)
+        created.append(out_ply)
+        os.replace(tmp_out_meta, out_meta)
+        created.append(out_meta)
+        if spz_stats is not None:
+            os.replace(tmp_spz, out_spz)
+            created.append(out_spz)
+            meta["compression_ratio"] = spz_stats.get("compression_ratio")
+        if ext == ".spz":
+            meta["output_url"] = f"/outputs/{out_spz.relative_to(outputs_root).as_posix()}"
+            meta["spz_url"] = meta["output_url"]
+            meta["ply_url"] = f"/outputs/{out_ply.relative_to(outputs_root).as_posix()}"
+            meta["meta_url"] = f"/outputs/{out_meta.relative_to(outputs_root).as_posix()}"
+            return meta
+        meta["output_url"] = f"/outputs/{out_ply.relative_to(outputs_root).as_posix()}"
+        meta["meta_url"] = f"/outputs/{out_meta.relative_to(outputs_root).as_posix()}"
+        if spz_stats is not None:
+            meta["spz_url"] = f"/outputs/{out_spz.relative_to(outputs_root).as_posix()}"
         return meta
-
-    meta = condition_room_splat(src, src, level_floor=level_floor, prune_floaters=prune_floaters)
-    companion_spz = src.with_suffix(".spz")
-    if companion_spz.is_file():
-        spz_stats = encode_spz(src, companion_spz)
-        meta["compression_ratio"] = spz_stats.get("compression_ratio")
-        meta["spz_url"] = f"/outputs/{companion_spz.relative_to(outputs_root).as_posix()}"
-    rel = src.relative_to(outputs_root).as_posix()
-    meta["output_url"] = f"/outputs/{rel}"
-    meta["meta_url"] = f"/outputs/{src.with_suffix('.meta.json').relative_to(outputs_root).as_posix()}"
-    return meta
+    except Exception:
+        for p in (tmp_out_ply, tmp_out_meta, tmp_spz, *created):
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
 
 
 def start_room360_job(
@@ -3842,6 +3920,36 @@ def start_video_extend_job(
     return JOB_MANAGER.start_job("video", label, _run)
 
 
+def _decode_flythrough_frame(data_url: str, index: int, *, remaining_total_bytes: int) -> bytes:
+    if not isinstance(data_url, str):
+        raise ValueError(f"Frame {index} must be a data URL string.")
+    match = _FLYTHROUGH_DATA_URL_RE.match(data_url)
+    if not match:
+        raise ValueError(
+            f"Frame {index} must start with data:image/(jpeg|jpg|png|webp);base64,"
+        )
+    b64 = data_url[match.end():]
+    if not b64:
+        raise ValueError(f"Frame {index} contains no image data.")
+    max_frame_encoded = ((MAX_FLYTHROUGH_FRAME_BYTES + 2) // 3) * 4
+    if len(b64) > max_frame_encoded:
+        raise FlythroughPayloadTooLargeError(f"Frame {index} exceeds the 4 MB decoded frame limit.")
+    max_total_encoded = ((max(0, remaining_total_bytes) + 2) // 3) * 4
+    if len(b64) > max_total_encoded:
+        raise FlythroughPayloadTooLargeError("Fly-through frames exceed the 128 MB total decoded limit.")
+    try:
+        raw = base64.b64decode(b64, validate=True)
+    except Exception as exc:
+        raise ValueError(f"Frame {index} contains invalid base64 data.") from exc
+    if not raw:
+        raise ValueError(f"Frame {index} decoded to empty bytes.")
+    if len(raw) > MAX_FLYTHROUGH_FRAME_BYTES:
+        raise FlythroughPayloadTooLargeError(f"Frame {index} exceeds the 4 MB decoded frame limit.")
+    if len(raw) > remaining_total_bytes:
+        raise FlythroughPayloadTooLargeError("Fly-through frames exceed the 128 MB total decoded limit.")
+    return raw
+
+
 def export_world_flythrough_mp4(
     frames_data_urls: list[str],
     *,
@@ -3850,8 +3958,6 @@ def export_world_flythrough_mp4(
     source_world_id: str | None = None,
 ) -> dict[str, Any]:
     """Encode captured WebGL2 3D camera trajectory frames into an H.264 MP4 offline."""
-    import base64
-
     if len(frames_data_urls) < 6:
         raise ValueError("Need at least 6 frames to export a fly-through video.")
     if len(frames_data_urls) > 180:
@@ -3864,12 +3970,15 @@ def export_world_flythrough_mp4(
     tmp_dir.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
     width, height = 0, 0
+    total_decoded = 0
     try:
         for i, data_url in enumerate(frames_data_urls):
-            if "," not in data_url:
-                continue
-            _, b64 = data_url.split(",", 1)
-            raw = base64.b64decode(b64)
+            raw = _decode_flythrough_frame(
+                data_url,
+                i,
+                remaining_total_bytes=MAX_FLYTHROUGH_TOTAL_BYTES - total_decoded,
+            )
+            total_decoded += len(raw)
             fp = tmp_dir / f"frame_{i:04d}.jpg"
             fp.write_bytes(raw)
             if i == 0:

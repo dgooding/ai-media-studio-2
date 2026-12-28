@@ -214,8 +214,13 @@ class TestUploadsVideoPlyAndPlus(unittest.TestCase):
 
                 cl = self.client.post("/api/world/clean", json={"splat_path": s_item["output_url"]})
                 self.assertEqual(cl.status_code, 200, cl.text)
-                self.assertGreaterEqual(cl.json()["removed_floaters"], 8)
-                self.assertTrue(cl.json()["output_url"].endswith(".spz"))
+                cl_data = cl.json()
+                for key in ("output_url", "meta_url", "ply_url", "spz_url"):
+                    url = cl_data.get(key) or ""
+                    if url.startswith("/outputs/"):
+                        created_paths.append(backend.OUTPUTS_DIR / url.removeprefix("/outputs/"))
+                self.assertGreaterEqual(cl_data["removed_floaters"], 8)
+                self.assertTrue(cl_data["output_url"].endswith(".spz"))
 
                 # 3. Preview helper direct test
                 prev_out = Path(td) / "direct_prev.png"
