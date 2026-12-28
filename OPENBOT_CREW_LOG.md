@@ -48,3 +48,21 @@
 - **Tests:** `py_compile` OK / `node --check` OK / `bash -n` OK / `ZERO_NONZERO_BORDER_RADIUS_OK` / `78/78` unittest OK (4.335s) / `TESTER_ALL_OK cycle=002`
 - **Screenshots:** `.openbot-crew/screenshots/cycle-002-desktop-1440.png` (248,965 B, `headerHeight: 56`, `overflow: false`, `topbarOverlaps: []`), `.openbot-crew/screenshots/cycle-002-narrow-880.png` (205,093 B, `headerHeight: 56`, `overflow: false`, `topbarOverlaps: []`); HTTP 200, console errors: 0, page errors: 0.
 - **Reviewer:** `APPROVED` (selector change correct; ok-gate cannot false-fail since `.smp-topbar` is hard 56px; no scope creep; 1 pre-existing non-blocking backlog nit: in studio mode the overlap check only inspects Simple-mode `.smp-brand`/`.smp-top-actions`)
+
+### Cycle 003 — Backend Lane #1 — 2026-12-27 21:27 MST
+- **Transport / Model:** DeepSeek (`opencode/deepseek-v4.1-flash-free`) backend writer; Reviewer Gemini Neon High (`APPROVED`); Orchestrator local commit on `openbot-crew-20261227`.
+- **Finding / Goal:** `/outputs/` static deny-list bypass (`backend.py:181-199`) allowed `GET /outputs//history.json`, `/outputs/%2fhistory.json`, traversal variants, and macOS APFS case-insensitive variants (`HISTORY.JSON`, `BLIND_H2_FIX.LOG`) to serve 200 with `Cache-Control: public`.
+- **Files changed:** `backend.py`, `tests/test_outputs_denylist.py` (identity-lock untouched; 0px corners preserved)
+- **Commit:** `5b62c9b` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `py_compile` OK / `node --check` OK / `bash -n` OK / `ZERO_NONZERO_BORDER_RADIUS_OK` / `10/10` targeted denylist + `106/106` full unittest OK (6.636s)
+- **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
+- **Reviewer:** `APPROVED` (0 blocking, 0 major; 1 minor non-blocking duplicate test nit at `tests/test_outputs_denylist.py:70-72`)
+
+### Cycle 003 — UI Lane #1 — 2026-12-27 21:28 MST
+- **Transport / Model:** Nemotron (`opencode/nemotron-3.5-lightning-free`) UI writer; Tester `.openbot-crew/run_tester.sh 003`; Reviewer Gemini Neon High (`APPROVED`); Orchestrator local commit on `openbot-crew-20261227`.
+- **Finding / Goal:** Empty `alt=""` on thumbnails/3D/gallery cards (`web/app.js:1066,3081,3637`) and missing WCAG 2.5.3 Label-in-Name `aria-label`s on Stop and LTX quantization buttons (`web/index.html:68,132-133`). Caught and fixed a draft `item.prompt` `ReferenceError` at `web/app.js:3637` before merge.
+- **Files changed:** `web/app.js`, `web/index.html` (identity-lock untouched; 0px corners preserved)
+- **Commit:** `5fec172` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `py_compile` OK / `node --check` OK / `bash -n` OK / `ZERO_NONZERO_BORDER_RADIUS_OK` / `94/94` (`run_tester.sh 003`, 5.044s) + `106/106` full unittest OK (6.636s) / `TESTER_ALL_OK cycle=003`
+- **Screenshots:** `.openbot-crew/screenshots/cycle-003-desktop-1440.png` (248,965 B, `headerHeight: 56`, `overflow: false`, `topbarOverlaps: []`), `.openbot-crew/screenshots/cycle-003-narrow-880.png` (205,093 B, `headerHeight: 56`, `overflow: false`, `topbarOverlaps: []`); HTTP 200, console errors: 0, page errors: 0.
+- **Reviewer:** `APPROVED` (0 blocking, 0 major; minor backlog note: two remaining `alt=""` thumbnails at `web/app.js:4059,4151`)
