@@ -103,26 +103,29 @@ def list_models(category: str = "all") -> dict[str, Any]:
         items = [m for m in items if m.get("recommended")]
     elif cat and cat != "all":
         items = [m for m in items if m.get("category") == cat or m.get("role") == cat]
+    # Custom models.json entries may lack catalog metadata keys (or carry JSON nulls);
+    # .get + fallbacks keep list_models total (no KeyError/None leaks) for
+    # user-added or partially-specified entries.
     return {
         "models": [
             {
-                "id": m["id"],
-                "name": m["name"],
-                "category": m["category"],
-                "role": m["role"],
-                "family": m["family"],
-                "engine": m["engine"],
-                "downloaded": m["downloaded"],
-                "status_label": m["status_label"],
-                "disk_size_human": m["disk_size_human"],
-                "gated": m["gated"],
-                "unfiltered": m.get("unfiltered", False),
-                "supports_audio": m["supports_audio"],
+                "id": m.get("id") or "",
+                "name": m.get("name") or m.get("id") or "",
+                "category": m.get("category") or "unknown",
+                "role": m.get("role") or "checkpoint",
+                "family": m.get("family") or "unknown",
+                "engine": m.get("engine") or "unknown",
+                "downloaded": bool(m.get("downloaded")),
+                "status_label": m.get("status_label") or "Unknown",
+                "disk_size_human": m.get("disk_size_human") or "0 B",
+                "gated": bool(m.get("gated")),
+                "unfiltered": bool(m.get("unfiltered")),
+                "supports_audio": bool(m.get("supports_audio")),
                 "est_ram_gb": m.get("est_ram_gb"),
                 "hw_fit": m.get("hw_fit"),
                 "hw_badge": m.get("hw_badge"),
                 "hw_note": m.get("hw_note"),
-                "auto_discovered": m.get("auto_discovered", False),
+                "auto_discovered": bool(m.get("auto_discovered")),
             }
             for m in items
         ],
