@@ -291,3 +291,13 @@
 - **Screenshots:** Skipped (docs-only lane per `.openbot-crew/crew-loop.md`)
 - **Reviewer:** `APPROVED` (0 blocking, 0 major, 0 nits)
 - **Active / Next work:** Local Qwen4 Builder is implementing pre-cleared Cycle 009 Security #1 & #2 (`backend.py` + `tests/test_security_endpoints.py`); Reviewer stays idle conserving quota; OpenCode free lanes remain paused with zero retries until after `~00:14 MST`.
+
+### Cycle 009 — Security #1 & #2 (backend.py) — 2026-12-27 23:45 MST
+- **Transport / Model:** Local Qwen4 Builder (`Qwen4-35B-A3B-oQ6e-mtp`) implementation; Reviewer Gemini Neon High (`APPROVED`); Orchestrator local commit on `openbot-crew-20261227`.
+- **Finding / Goal:** Closed both pre-cleared Cycle 009 Security items: replaced raw exception echo in `api_upload_video` (`backend.py:1457-1464`) with static safe `"Video upload failed."` while preserving cleanup and validation branches, and tightened `_validate_release_url` + `_check_release_redirect` + `api_app_download_release` (`backend.py:19,684-721,833-839`) to pin direct URLs to `github.com/dgooding/ai-media-studio-2/releases/`, reject userinfo and `..`/`%2e%2e` traversal, and validate every redirect `Location` target via `urljoin` + `allow_cdn=True` with `max_redirects=5`.
+- **Files changed:** `backend.py`, `tests/test_security_endpoints.py` (identity-lock, `web/`, and existing wave4/uploads tests untouched)
+- **Commit:** `6e1ae85` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `py_compile` OK / `67/67` targeted security/uploads/wave4 tests (`2.082s`) + `279/279` full unittest OK (`8.576s`) / `ZERO_OUTPUT_LEAKS_OK` / `STATE_FILES_UNTOUCHED_OK`
+- **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
+- **Reviewer:** `APPROVED` (0 blocking, 0 major, 0 nits)
+- **Active / Next work:** Local Qwen4 Builder is executing the rerouted Perf/Tests lane (`tests/test_perf_hotpaths.py` only); Reviewer stays idle conserving quota; OpenCode free lanes remain paused with zero retries until after `~00:14 MST`.
