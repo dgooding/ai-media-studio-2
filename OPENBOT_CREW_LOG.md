@@ -66,3 +66,21 @@
 - **Tests:** `py_compile` OK / `node --check` OK / `bash -n` OK / `ZERO_NONZERO_BORDER_RADIUS_OK` / `94/94` (`run_tester.sh 003`, 5.044s) + `106/106` full unittest OK (6.636s) / `TESTER_ALL_OK cycle=003`
 - **Screenshots:** `.openbot-crew/screenshots/cycle-003-desktop-1440.png` (248,965 B, `headerHeight: 56`, `overflow: false`, `topbarOverlaps: []`), `.openbot-crew/screenshots/cycle-003-narrow-880.png` (205,093 B, `headerHeight: 56`, `overflow: false`, `topbarOverlaps: []`); HTTP 200, console errors: 0, page errors: 0.
 - **Reviewer:** `APPROVED` (0 blocking, 0 major; minor backlog note: two remaining `alt=""` thumbnails at `web/app.js:4059,4151`)
+
+### Cycle 004 — Catalog #1 — 2026-12-27 21:31 MST
+- **Transport / Model:** DeepSeek (`opencode/deepseek-v4.1-flash-free`) backend writer; Reviewer Gemini Neon High (`APPROVED`); Orchestrator local commit on `openbot-crew-20261227`.
+- **Finding / Goal:** `repo_id` regex allowed `.`/`..` segments in `add_custom_model`, `import_discovered_model`, and `_inspect_repo_cache` (`studio_core/catalog.py`), allowing candidate paths outside `MODELS_DIR`/`HF_HUB_CACHE`.
+- **Files changed:** `studio_core/catalog.py`, `tests/test_catalog_repo_id.py` (identity-lock untouched; 0px corners preserved)
+- **Commit:** `641c8a5` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `py_compile` OK / `node --check` OK / `bash -n` OK / `ZERO_NONZERO_BORDER_RADIUS_OK` / `7/7` targeted + `114/114` full unittest OK
+- **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
+- **Reviewer:** `APPROVED` (0 blocking, 0 major; 2 minor nits folded into Catalog #2: `re.fullmatch` for trailing newline, `(repo_id or "").strip()`)
+
+### Cycle 004 — DB #3 — 2026-12-27 21:31 MST
+- **Transport / Model:** DeepSeek (`opencode/deepseek-v4.1-flash-free`) backend writer; Reviewer Gemini Neon High (`APPROVED`); Orchestrator local commit on `openbot-crew-20261227`.
+- **Finding / Goal:** `_ensure_schema` migration backup copied raw `studio_index.db` bytes in WAL mode, omitting `-wal`/`-shm` rows. Switched to `sqlite3.Connection.backup()` with clean handle close and error cleanup.
+- **Files changed:** `studio_core/db.py`, `tests/test_db_backup.py` (identity-lock untouched; 0px corners preserved)
+- **Commit:** `ee9b5e7` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `py_compile` OK / `node --check` OK / `bash -n` OK / `ZERO_NONZERO_BORDER_RADIUS_OK` / `2/2` targeted + `114/114` full unittest OK
+- **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
+- **Reviewer:** `APPROVED` (0 blocking, 0 major; 1 minor nit: sibling `.tmp` + `os.replace` for SIGKILL atomicity)
