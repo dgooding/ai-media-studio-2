@@ -40,3 +40,11 @@
 - **Tests:** `py_compile` OK / `node --check` OK / `bash -n` OK / `ZERO_NONZERO_BORDER_RADIUS_OK` / `78/78` unittest OK (4.619s)
 - **Screenshots:** `.openbot-crew/screenshots/cycle-001-desktop-1440.png` (248,965 B, `overflow: false`, `topbarOverlaps: []`), `.openbot-crew/screenshots/cycle-001-narrow-880.png` (205,093 B, `overflow: false`, `topbarOverlaps: []`); HTTP 200, console errors: 0, page errors: 0.
 - **Reviewer:** `APPROVED` (0 blocking, 0 major; 1 minor non-blocking follow-up: `headerHeight: 0` because `querySelector('.smp-topbar, header, .topbar')` matched hidden Studio `<header class="topbar">` first in DOM order)
+
+### Cycle 002 — 2026-12-27 20:25 MST
+- **Finding / Goal:** Cycle 001's open reviewer follow-up: `capture_ui.mjs` reported `headerHeight: 0` because `querySelector('.smp-topbar, header, .topbar')` matched the hidden Studio `<header class="topbar">` (web/index.html:16, `display:none` in Simple mode) before the visible `.smp-topbar`, silently disabling the topbar regression check. Audit also smoke-tested the live backend (status/models/presets/storage/version/diagnostics all 200, thumb path-traversal 404, 0 server errors) and the UI at both viewports (0 console/page errors, no overflow) — no higher-value product defect found.
+- **Files changed:** `.openbot-crew/capture_ui.mjs` (select first candidate with bounding height > 0; add `headerHeight > 0` to the `ok` gate at both viewports; identity-lock untouched)
+- **Commit:** `ff9882d` on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `py_compile` OK / `node --check` OK / `bash -n` OK / `ZERO_NONZERO_BORDER_RADIUS_OK` / `78/78` unittest OK (4.335s) / `TESTER_ALL_OK cycle=002`
+- **Screenshots:** `.openbot-crew/screenshots/cycle-002-desktop-1440.png` (248,965 B, `headerHeight: 56`, `overflow: false`, `topbarOverlaps: []`), `.openbot-crew/screenshots/cycle-002-narrow-880.png` (205,093 B, `headerHeight: 56`, `overflow: false`, `topbarOverlaps: []`); HTTP 200, console errors: 0, page errors: 0.
+- **Reviewer:** `APPROVED` (selector change correct; ok-gate cannot false-fail since `.smp-topbar` is hard 56px; no scope creep; 1 pre-existing non-blocking backlog nit: in studio mode the overlap check only inspects Simple-mode `.smp-brand`/`.smp-top-actions`)
