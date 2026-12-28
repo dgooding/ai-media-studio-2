@@ -5,6 +5,7 @@ Runs in <150ms on a 1024x1024 image with zero extra dependencies beyond Pillow.
 from __future__ import annotations
 
 import math
+import os
 from pathlib import Path
 from typing import Any
 
@@ -77,9 +78,19 @@ def apply_real_camera_finish(image_path: Path, strength: float = 1.0) -> dict[st
         return {"applied": False, "strength": 0.0}
 
     with Image.open(p) as raw:
-        has_alpha = raw.mode in ("RGBA", "LA")
-        alpha = raw.split()[-1] if has_alpha else None
-        im = raw.convert("RGB")
+        # Capture ICC before exif_transpose: the transposed copy drops info keys.
+        icc_profile = raw.info.get("icc_profile")
+        oriented = ImageOps.exif_transpose(raw)
+
+        # Alpha lives in RGBA/LA/PA bands, or in a palette PNG's tRNS chunk.
+        has_alpha = oriented.mode in ("RGBA", "LA", "PA") or (
+            oriented.mode == "P" and "transparency" in oriented.info
+        )
+        alpha = None
+        if has_alpha:
+            oriented = oriented.convert("RGBA")
+            alpha = oriented.split()[-1]
+        im = oriented.convert("RGB")
         w, h = im.size
 
         # 1. Neutralize oversaturated AI midtones into Leica/Portra documentary color science
@@ -99,13 +110,43 @@ def apply_real_camera_finish(image_path: Path, strength: float = 1.0) -> dict[st
         # 4. Luminance-weighted fine organic sensor/film grain
         im = _apply_luminance_grain(im, strength=s)
 
-        if has_alpha and alpha is not None:
-            im.putalpha(alpha)
+    suffix = p.suffix.lower()
+    if suffix == ".png":
+        fmt = "PNG"
+    elif suffix in (".jpg", ".jpeg"):
+        fmt = "JPEG"
+    elif suffix in (".webp",):
+        fmt = "WEBP"
+    elif suffix in (".tif", ".tiff"):
+        fmt = "TIFF"
+    elif suffix == ".bmp":
+        fmt = "BMP"
+    else:
+        raise ValueError(f"Unsupported image extension for photo finish: {p.suffix!r}")
 
-        fmt = "PNG" if p.suffix.lower() == ".png" else None
-        if fmt == "PNG":
-            im.save(p, format="PNG")
-        else:
-            im.save(p)
+    # Re-attach alpha ONLY for alpha-capable formats; JPEG/BMP must stay RGB.
+    if alpha is not None and suffix in (".png", ".webp", ".tif", ".tiff"):
+        im.putalpha(alpha)
+
+    save_kwargs: dict[str, Any] = {}
+    if fmt == "JPEG":
+        save_kwargs["quality"] = 95
+    if icc_profile is not None:
+        save_kwargs["icc_profile"] = icc_profile
+
+    # Atomic write: encode to a sibling temp file, then os.replace over the
+    # original. On any failure the temp file is removed so the original bytes
+    # stay intact.
+    tmp = p.with_name(p.name + ".tmp")
+    try:
+        im.save(tmp, format=fmt, **save_kwargs)
+        os.replace(tmp, p)
+    except Exception:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        raise
 
     return {"applied": True, "strength": round(s, 2), "width": w, "height": h}
