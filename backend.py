@@ -93,6 +93,7 @@ from studio_core.runner import (
     build_history_export_zip,
     clean_splat_file,
     clone_history_item,
+    collect_referenced_upload_paths,
     convert_splat_to_spz,
     delete_history_item,
     export_world_flythrough_mp4,
@@ -1254,14 +1255,30 @@ def _transcode_video_to_mp4(src: Path, dst: Path) -> None:
 
 
 def _prune_old_uploads(prefix: str = "upload_", keep: int = 50) -> None:
+    if keep <= 0:
+        return
+    referenced, ok = collect_referenced_upload_paths()
+    if not ok:
+        return
+    uploads_root = UPLOADS_DIR.resolve()
     candidates: list[tuple[float, Path]] = []
     for f in UPLOADS_DIR.glob(f"{prefix}*"):
         try:
+            if f.is_symlink():
+                continue
+            rp = f.resolve()
+            if uploads_root not in rp.parents:
+                continue
+            if rp in referenced:
+                continue
             candidates.append((f.stat().st_mtime, f))
-        except FileNotFoundError:
+        except OSError:
             continue
     for _, stale in sorted(candidates, key=lambda pair: pair[0])[:-keep]:
-        stale.unlink(missing_ok=True)
+        try:
+            stale.unlink(missing_ok=True)
+        except OSError:
+            continue
 
 
 @app.post("/api/upload/batch")

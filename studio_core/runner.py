@@ -172,6 +172,98 @@ def load_history() -> list[dict[str, Any]]:
         return []
 
 
+def _normalize_media_ref(raw: Any) -> Path | None:
+    """Normalize a history path or /outputs/... URL to a resolved filesystem Path."""
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not s:
+        return None
+    try:
+        if s.startswith("/outputs/"):
+            p = OUTPUTS_DIR / s[len("/outputs/"):]
+        else:
+            p = Path(s).expanduser()
+        return p.resolve()
+    except Exception:
+        return None
+
+
+def collect_referenced_upload_paths() -> tuple[set[Path], bool]:
+    """Collect resolved paths referenced by history.json and .trash/index.json.
+
+    Returns ``(referenced_paths, ok)``. A missing history.json is treated as a healthy
+    fresh install (``ok=True``) so unreferenced uploads can still be reclaimed. A
+    corrupt or unreadable history/trash index fails closed (``set(), False``) so callers
+    delete zero uploads when references cannot be trusted.
+    """
+    referenced: set[Path] = set()
+    items: list[dict[str, Any]] = []
+
+    try:
+        if HISTORY_PATH.exists():
+            history_raw = json.loads(HISTORY_PATH.read_text(encoding="utf-8"))
+            if not isinstance(history_raw, list):
+                return set(), False
+            items.extend(x for x in history_raw if isinstance(x, dict))
+    except Exception:
+        return set(), False
+
+    try:
+        trash_index = TRASH_DIR / "index.json"
+        if trash_index.exists():
+            trash_raw = json.loads(trash_index.read_text(encoding="utf-8"))
+            if not isinstance(trash_raw, list):
+                return set(), False
+            for entry in trash_raw:
+                if not isinstance(entry, dict):
+                    continue
+                inner = entry.get("item")
+                if isinstance(inner, dict):
+                    items.append(inner)
+    except Exception:
+        return set(), False
+
+    for item in items:
+        for key in (
+            "input_image",
+            "end_image",
+            "source_image",
+            "source_video",
+            "output_path",
+            "source_url",
+            "output_url",
+        ):
+            ref = _normalize_media_ref(item.get(key))
+            if ref is not None:
+                referenced.add(ref)
+        refs = item.get("reference_images")
+        if isinstance(refs, (list, tuple)):
+            for raw_ref in refs:
+                ref = _normalize_media_ref(raw_ref)
+                if ref is not None:
+                    referenced.add(ref)
+        keyframes = item.get("keyframes")
+        if isinstance(keyframes, (list, tuple)):
+            for kf in keyframes:
+                if isinstance(kf, dict):
+                    ref = _normalize_media_ref(kf.get("path"))
+                    if ref is not None:
+                        referenced.add(ref)
+
+    # Protect companion first/last frame PNGs generated for uploaded videos.
+    for ref in list(referenced):
+        name = ref.name
+        if name.startswith("video_") and not name.endswith(("_first.png", "_last.png")):
+            for suffix in ("_first.png", "_last.png"):
+                try:
+                    referenced.add(ref.with_name(f"{ref.stem}{suffix}").resolve())
+                except Exception:
+                    continue
+
+    return referenced, True
+
+
 def _license_sidecar_path(output_path: Path) -> Path:
     return output_path.with_name(f"{output_path.name}.license.json")
 
@@ -3000,24 +3092,26 @@ def reclaim_storage(targets: list[str]) -> dict[str, Any]:
                     continue
 
     if "uploads" in requested and UPLOADS_DIR.is_dir():
-        referenced: set[Path] = set()
-        for item in load_history():
-            for key in ("input_image", "end_image", "source_image"):
-                raw = (item.get(key) or "").strip()
-                if raw:
-                    try:
-                        referenced.add(Path(raw).expanduser().resolve())
-                    except Exception:
-                        pass
-        for f in UPLOADS_DIR.glob("upload_*"):
-            try:
-                rp = f.resolve()
-                if rp in referenced:
+        referenced, ok = collect_referenced_upload_paths()
+        if ok:
+            uploads_root = UPLOADS_DIR.resolve()
+            managed_prefixes = ("upload_", "room_", "video_", "splat_")
+            for f in UPLOADS_DIR.iterdir():
+                try:
+                    if not f.name.startswith(managed_prefixes):
+                        continue
+                    if f.is_symlink() or not f.is_file():
+                        continue
+                    rp = f.resolve()
+                    if uploads_root not in rp.parents:
+                        continue
+                    if rp in referenced:
+                        continue
+                    size = f.stat().st_size
+                    f.unlink(missing_ok=True)
+                    freed += size
+                except OSError:
                     continue
-                freed += f.stat().st_size
-                f.unlink(missing_ok=True)
-            except OSError:
-                continue
 
     try:
         studio_db.optimize_db()
