@@ -501,6 +501,11 @@
   }
 
   function renderTip(resolved) {
+    // Stale anchor: the DOM re-rendered before the tip could show. Rendering
+    // would clamp a zero-rect tip into the viewport corner (audit 2026-12-28,
+    // solo cycle 017). Strict === false keeps behavior where isConnected is
+    // unavailable.
+    if (!resolved || !resolved.el || resolved.el.isConnected === false) return;
     const { el, tip } = resolved;
     titleEl.textContent = tip.title || '';
     titleEl.style.display = tip.title ? 'block' : 'none';
@@ -554,7 +559,13 @@
     }
     currentTarget = resolved.el;
     clearTimeout(showTimer);
-    showTimer = setTimeout(() => renderTip(resolved), visible ? SHOW_DELAY_WARM : SHOW_DELAY_IDLE);
+    showTimer = setTimeout(() => {
+      // app.js may have re-rendered innerHTML during the hover delay: never
+      // render a ghost tip anchored to a detached element (audit 2026-12-28,
+      // solo cycle 017).
+      if (resolved.el.isConnected === false) { currentTarget = null; return; }
+      renderTip(resolved);
+    }, visible ? SHOW_DELAY_WARM : SHOW_DELAY_IDLE);
   }, true);
 
   document.addEventListener('pointermove', (e) => {
@@ -562,6 +573,9 @@
     lastX = e.clientX;
     lastY = e.clientY;
     if (visible && currentTarget) {
+      // Anchor detached by a re-render: drop the ghost tip instead of
+      // tracking its zero rect (audit 2026-12-28, solo cycle 017).
+      if (currentTarget.isConnected === false) { hideTipNow(); return; }
       const rect = currentTarget.getBoundingClientRect();
       if (rect.width > 340 || rect.height > 180) {
         positionTip(currentTarget, lastX, lastY);
