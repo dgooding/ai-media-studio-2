@@ -18,6 +18,7 @@ SPZ_MAGIC = 0x5053474E  # "NGSP" little-endian
 SPZ_VERSION = 2
 SPZ_FRAC_BITS = 12
 SPZ_COLOR_SCALE = 0.15
+MAX_SPZ_DECOMPRESSED_BYTES = 256 * 1024 * 1024
 
 _PLY_TYPE_FMT = {
     "char": ("b", 1),
@@ -74,6 +75,47 @@ def _sh_rest_count_for_degree(deg: int) -> int:
     return {0: 0, 1: 9, 2: 24, 3: 45}.get(deg, 0)
 
 
+def _read_gzip_bounded(path: Path, max_bytes: int | None = None) -> bytes:
+    """Read a gzip file incrementally, refusing to exceed the decompressed size limit."""
+    limit = MAX_SPZ_DECOMPRESSED_BYTES if max_bytes is None else max_bytes
+    chunks: list[bytes] = []
+    total = 0
+    with gzip.open(Path(path), "rb") as gz:
+        while True:
+            chunk = gz.read(min(1024 * 1024, limit - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit:
+                raise ValueError(f"SPZ decompressed size exceeds limit of {limit} bytes.")
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _validate_spz_payload(raw: bytes) -> tuple[int, int, int, int]:
+    """Validate SPZ v2 header + exact payload length. Returns (num_points, sh_deg, frac_bits, rest_n)."""
+    if len(raw) < 16:
+        raise ValueError("Truncated SPZ header.")
+    magic, version, num_points, sh_deg, frac_bits, _flags, _res = struct.unpack("<IIIBBBB", raw[:16])
+    if magic != SPZ_MAGIC:
+        raise ValueError("Invalid SPZ magic header.")
+    if version != 2:
+        raise ValueError(f"Unsupported SPZ version: {version} (only v2 supported).")
+    if num_points <= 0:
+        raise ValueError("SPZ contains zero Gaussians.")
+    if sh_deg not in (0, 1, 2, 3):
+        raise ValueError(f"Invalid SPZ SH degree: {sh_deg}")
+    if frac_bits > 24:
+        raise ValueError(f"Invalid SPZ fractional bits: {frac_bits}")
+    rest_n = _sh_rest_count_for_degree(sh_deg)
+    expected = 16 + num_points * 19 + num_points * rest_n
+    if len(raw) != expected:
+        raise ValueError(
+            f"SPZ payload is truncated or corrupt: expected {expected} bytes, got {len(raw)}."
+        )
+    return int(num_points), int(sh_deg), int(frac_bits), rest_n
+
+
 def _parse_ply_header(raw_head: bytes) -> tuple[str, int, list[tuple[str, str]], int, int]:
     """Parse PLY header. Returns (fmt, vertex_count, [(type, name), ...], stride, data_start)."""
     end_idx = raw_head.find(b"end_header")
@@ -127,31 +169,20 @@ def validate_splat_file(path: Path) -> dict[str, Any]:
     if head == b"\x1f\x8b":
         # Gzipped SPZ
         try:
-            with gzip.open(p, "rb") as gz:
-                raw_spz = gz.read()
+            raw_spz = _read_gzip_bounded(p)
+        except ValueError:
+            raise
         except Exception as exc:
             raise ValueError(f"Invalid gzip/SPZ file: {exc}") from exc
-        if len(raw_spz) < 16:
-            raise ValueError("Truncated SPZ header.")
-        magic, version, num_points, sh_deg, frac_bits, flags, _res = struct.unpack("<IIIBBBB", raw_spz[:16])
-        if magic != SPZ_MAGIC:
-            raise ValueError("Invalid SPZ magic header.")
-        if version not in (2, 3):
-            raise ValueError(f"Unsupported SPZ version: {version}")
-        if num_points <= 0:
-            raise ValueError("SPZ contains zero Gaussians.")
-        if version == 2:
-            rest_n = _sh_rest_count_for_degree(sh_deg)
-            expected = 16 + num_points * 19 + num_points * rest_n
-            if len(raw_spz) != expected:
-                raise ValueError(
-                    f"SPZ payload is truncated or corrupt: expected {expected} bytes, got {len(raw_spz)}."
-                )
+        try:
+            num_points, sh_deg, _frac_bits, _rest_n = _validate_spz_payload(raw_spz)
+        except ValueError as exc:
+            raise ValueError(f"Invalid gzip/SPZ file: {exc}") from exc
         return {
             "format": "spz",
-            "version": version,
-            "gaussian_count": int(num_points),
-            "sh_degree": int(sh_deg),
+            "version": 2,
+            "gaussian_count": num_points,
+            "sh_degree": sh_deg,
             "file_size_bytes": size,
         }
 
@@ -599,24 +630,15 @@ def encode_spz(ply_path: Path, spz_path: Path) -> dict[str, Any]:
 def decode_spz(spz_path: Path, out_ply_path: Path) -> Path:
     """Decode Niantic SPZ v2 gzip back into a standard 3DGS .ply file."""
     try:
-        with gzip.open(spz_path, "rb") as gz:
-            raw = gz.read()
+        raw = _read_gzip_bounded(spz_path)
+    except ValueError:
+        raise
     except Exception as exc:
         raise ValueError(f"Invalid SPZ file: {exc}") from exc
-    if len(raw) < 16:
-        raise ValueError("Invalid SPZ: truncated header.")
-    magic, version, n, sh_deg, frac_bits, _flags, _res = struct.unpack("<IIIBBBB", raw[:16])
-    if magic != SPZ_MAGIC:
-        raise ValueError("Invalid SPZ magic.")
-    if version != 2:
-        raise ValueError(f"SPZ decode currently supports v2 (got v{version}).")
-
-    rest_n = _sh_rest_count_for_degree(sh_deg)
-    expected = 16 + n * 19 + n * rest_n
-    if len(raw) < expected:
-        raise ValueError(
-            f"SPZ payload is truncated: expected at least {expected} bytes, got {len(raw)}."
-        )
+    try:
+        n, sh_deg, frac_bits, rest_n = _validate_spz_payload(raw)
+    except ValueError as exc:
+        raise ValueError(f"Invalid SPZ file: {exc}") from exc
 
     off = 16
     pos_b = raw[off : off + n * 9]; off += n * 9
