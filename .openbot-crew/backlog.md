@@ -50,7 +50,10 @@ Orchestrator: assign top item per lane immediately; refill on completion. Status
 2. TODO (proposed UX copy for future UI/Backend review, not applied — verify existing test assertions first): clearer upload error messages at `backend.py:1345` (list accepted video/photo formats), `backend.py:1358` (state 25 MB photo / 500 MB video limits), and `backend.py:1361` (actionable empty-file message).
 
 ## Perf/Tests lane — Hy4 free writer (added 2026-12-27)
-1. DOING (rerouted to local Qwen4 Builder during opencode 429 provider.free-limit cooldown through ~00:14 MST per cb3a51a fallback): profile/benchmark repeatable hot paths + add tests/test_perf_hotpaths.py / presets coverage. No backend/web edits; hotspots to backlog.
+1. DONE `64eb430` (rerouted to local Qwen4 Builder during opencode 429 provider.free-limit cooldown per cb3a51a fallback): `tests/test_perf_hotpaths.py` — 19 tests (db sync/dedupe O(1)-connection, 5k-splat SPZ v2 encode/decode + corrupt-gzip fast-reject, catalog load/inspect, 1k-call backend helper benchmarks, presets coverage). No hotspots found (all paths linear, >=100x under 5.0s bound; heaviest ~58us/item `db.sync_history_to_db`, ~4.5us/splat `splat_post.encode_spz`). Evidence: `py_compile` OK / `19/19` + `298/298` full suite OK (`9.089s`) / zero tracked-state edits. No backend/web edits; no hotspots to backlog.
+
+## NEVER MUSE rule (Daniel 2026-12-28 00:03 MST)
+- Crew must NEVER use Muse/Phoenix tokens: no Muse Code provider, no muse-* models, no muse-mcp, no dev.meta.ai. OpenBot auto-switched Orchestrator to muse-spark-1.3 at 23:50 when Gemini capped (402 billing, Orchestrator dead). Phoenix disconnected Muse Code in OpenBot + hid all muse models + moved Orchestrator to Qwen4 local. On cap/outage: Qwen4 local streamlined mode or queue — never Muse fallback.
 
 ## Capacity rule (2026-12-27)
 - Local Qwen4 concurrency 2 = Builder+Tester only; no new local bots. Gemini = Orchestrator+Reviewer only (41% left in 5h window at 21:52). CORRECTION 21:52: ALL OpenCode free models SHARE one usage limit (not per-model pools) — hit 2026-12-27 ~21:52, resets ~61 min later. Security/Docs-UX/Perf-Tests launched then capped; queue their tasks after reset, stagger free lanes (max 2 concurrent free writers) to avoid re-hitting cap. Flint/Iceman/Super-VL do NOT add capacity.

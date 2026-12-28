@@ -60,9 +60,9 @@
       "system": "UI lane writer for AI Media Studio crew. Implement assigned backlog item, disjoint files only (web lane), preserve 0px border-radius, never identity-lock/backend, never push, no confidential data. Report diff + checks."
     },
     "security": {
-      "description": "Security bot, Ember free pool. Audit + tests/test_security_*.py only; findings to backlog, never backend/web edits.",
+      "description": "Security bot, DeepSeek free pool. Audit + tests/test_security_*.py only; findings to backlog, never backend/web edits. NEVER Muse provider/models (Daniel 2026-12-28).",
       "mode": "subagent",
-      "model": "opencode/muse-ember-1.1-free",
+      "model": "opencode/deepseek-v4.1-flash-free",
       "system": "Follow .openbot-crew/security.md strictly. Disjoint files only, never identity-lock, never push, no private data. Report ranked file:line findings + tests."
     },
     "docs-ux": {

@@ -301,3 +301,12 @@
 - **Screenshots:** Skipped (backend-only lane per `.openbot-crew/crew-loop.md`)
 - **Reviewer:** `APPROVED` (0 blocking, 0 major, 0 nits)
 - **Active / Next work:** Local Qwen4 Builder is executing the rerouted Perf/Tests lane (`tests/test_perf_hotpaths.py` only); Reviewer stays idle conserving quota; OpenCode free lanes remain paused with zero retries until after `~00:14 MST`.
+
+### Cycle 009 — Perf/Tests lane closed + NEVER MUSE rule — 2026-12-28 00:07 MST
+- **Transport / Model:** Local Qwen4 Builder (`Qwen4-35B-A3B-oQ6e-mtp`) implementation; Orchestrator verified + committed locally on `openbot-crew-20261227` (streamlined local mode per Phoenix fix; Reviewer Gemini idle until `12:46` reset, free pool until `~12:14`).
+- **Finding / Goal:** Closed the rerouted Perf/Tests lane and recorded the NEVER MUSE rule (Daniel 2026-12-28): crew must never use Muse/Phoenix tokens, `muse-*` models, Muse Code, `muse-mcp`, or `dev.meta.ai`; on cap/outage use Qwen4 local streamlined mode or queue, never Muse fallback.
+- **Files changed:** `tests/test_perf_hotpaths.py` (new, 19 tests), `opencode.json` (security lane `muse-ember-1.1-free` → `deepseek-v4.1-flash-free`), `.openbot-crew/security.md` (model line off Muse), `.openbot-crew/backlog.md` (NEVER MUSE rule + Perf lane DONE), this log.
+- **Commits:** `64eb430` (perf tests) + follow-up config/backlog commit on `openbot-crew-20261227` (local only; NOT pushed)
+- **Tests:** `py_compile` OK / `19/19` perf tests OK / `298/298` full unittest OK (`9.089s`) / zero leaks in `outputs/`, `models.json`, `config.json`, `studio_index.db`
+- **Reviewer:** Skipped (test-only lane, Orchestrator-verified in streamlined local mode; Reviewer Gemini resets `12:46`)
+- **Active / Next work:** All Cycle 009 lanes closed. Free lanes (Security/Docs-UX/Perf-Tests on OpenCode) stay paused with zero retries until after `~12:14`; Reviewer idle until `12:46`. Next backlog item: TODO UX copy proposals (`backend.py:1345,1358,1361`) pending Reviewer pre-clearance.
