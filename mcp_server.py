@@ -58,6 +58,35 @@ def _resolve_media_path(path_or_url: str) -> str:
     return str(p)
 
 
+# Bounded waits for render jobs (audit 2026-12-28: the render MCP tools relied on
+# the runner default with no explicit bound and surfaced a bare TimeoutError with
+# no job context). Values mirror test_workflow.py expectations per job class.
+WAIT_TIMEOUT_IMAGE_SEC = 900.0
+WAIT_TIMEOUT_VIDEO_SEC = 1800.0
+WAIT_TIMEOUT_PROMOTE_SEC = 1200.0
+
+
+def _wait_for_render_job(job_id: str, timeout: float) -> dict[str, Any]:
+    """Wait for a render job with an explicit bound and a clear timeout error.
+
+    Additive helper (mcp_server.py is additive-only). On timeout the job keeps
+    running in the background, so the error names the job id, its current status,
+    and the wait bound instead of leaking the runner's bare TimeoutError.
+    """
+    if not (timeout > 0):
+        raise ValueError(f"wait timeout must be positive, got {timeout!r}")
+    try:
+        return JOB_MANAGER.wait_for_job(job_id, timeout=timeout)
+    except TimeoutError as exc:
+        job = JOB_MANAGER.get_job(job_id) or {}
+        status = job.get("status") or "unknown (job no longer tracked)"
+        raise TimeoutError(
+            f"Job {job_id} did not finish within the {timeout:.0f}s wait bound "
+            f"(status: {status}). The job keeps running in the background; "
+            "check job status or history before starting a new render."
+        ) from exc
+
+
 @mcp.tool()
 def enhance_prompt_local(
     raw_prompt: str,
@@ -164,7 +193,7 @@ def generate_image(
         height=height,
         seed=seed,
     )
-    return JOB_MANAGER.wait_for_job(job_id)
+    return _wait_for_render_job(job_id, WAIT_TIMEOUT_IMAGE_SEC)
 
 
 @mcp.tool()
@@ -189,7 +218,7 @@ def generate_video(
         duration_sec=duration_sec,
         seed=seed,
     )
-    return JOB_MANAGER.wait_for_job(job_id)
+    return _wait_for_render_job(job_id, WAIT_TIMEOUT_VIDEO_SEC)
 
 
 @mcp.tool()
@@ -218,14 +247,14 @@ def image_to_video(
         image_path=_resolve_media_path(image_path),
         strength=strength,
     )
-    return JOB_MANAGER.wait_for_job(job_id)
+    return _wait_for_render_job(job_id, WAIT_TIMEOUT_VIDEO_SEC)
 
 
 @mcp.tool()
 def promote_to_hq(history_id: str) -> dict[str, Any]:
     """Promote a completed draft image or video to full High Quality using its locked seed and prompt."""
     job_id = start_promote_hq_job(history_id, use_seedvr2=True)
-    return JOB_MANAGER.wait_for_job(job_id)
+    return _wait_for_render_job(job_id, WAIT_TIMEOUT_PROMOTE_SEC)
 
 
 def _ui_is_serving(url: str) -> bool:
