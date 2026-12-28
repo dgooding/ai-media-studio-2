@@ -65,7 +65,7 @@
         <div class="ram-meter"><div class="ram-fill" id="topbar-ram-fill"></div></div>
       </div>
 
-      <button class="btn btn-sm btn-danger-solid hidden" id="topbar-stop-btn" title="Stop active render">Stop</button>
+      <button class="btn btn-sm btn-danger-solid hidden" id="topbar-stop-btn" title="Stop active render" aria-label="Stop active render">Stop</button>
 
       <button class="btn btn-sm cmd-trigger-btn" id="studio-cmd-btn" type="button" title="Search &amp; Commands (&#8984;K)"><span class="cmd-trigger-kbd">&#8984;K</span></button>
 
@@ -129,8 +129,8 @@
         <div class="sys-row" style="flex-direction:column; align-items:stretch; gap:6px; padding-top:4px;">
           <div class="sys-row-title">LTX Default Quantization</div>
           <div class="seg seg-sm seg-full" id="sys-quant-seg">
-            <button data-quant="q4">Q4 (Low RAM)</button>
-            <button data-quant="q8">Q8 (HQ)</button>
+            <button data-quant="q4" aria-label="Q4 (Low RAM) quantization">Q4 (Low RAM)</button>
+            <button data-quant="q8" aria-label="Q8 (HQ) quantization">Q8 (HQ)</button>
           </div>
         </div>
 

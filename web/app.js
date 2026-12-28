@@ -1063,7 +1063,7 @@
       return `
         <button class="thumb-card ${active}" type="button" data-${attrName}="${escapeHtml(item.id)}">
           <div class="thumb-art">
-            <img src="${escapeHtml(url)}" loading="lazy" alt="" />
+            <img src="${escapeHtml(url)}" loading="lazy" alt="${escapeHtml(item.prompt || (isVid ? 'Generated video' : 'Generated image'))}" />
             ${isVid ? '<span class="thumb-kind">VID</span>' : ''}
           </div>
           <div class="thumb-info">
@@ -3078,7 +3078,7 @@
         return `
           <button class="thumb-card ${active}" type="button" data-w3d-pick="${escapeHtml(item.id)}">
             <div class="thumb-art">
-              ${src ? `<img src="${escapeHtml(src)}" loading="lazy" alt="" />` : ''}
+              ${src ? `<img src="${escapeHtml(src)}" loading="lazy" alt="${escapeHtml(item.prompt || '3D World')}" />` : ''}
               <span class="thumb-kind">3D</span>
             </div>
             <div class="thumb-info">
@@ -3634,7 +3634,7 @@
       return `
         <div class="g-card">
           <div class="g-thumb" data-gal-open="${escapeHtml(g.id)}">
-            ${thumbSrc ? `<img src="${escapeHtml(thumbSrc)}" loading="lazy" alt="" />` : ''}
+            ${thumbSrc ? `<img src="${escapeHtml(thumbSrc)}" loading="lazy" alt="${escapeHtml(g.prompt || (is3D ? '3D World' : (isVid ? 'Generated video' : 'Generated image')))}" />` : ''}
             <span class="tag strong g-thumb-tag">${is3D ? '3D' : (isVid ? 'VID' : 'IMG')} · ${qual}</span>
           </div>
           <div class="g-body">
