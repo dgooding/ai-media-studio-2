@@ -165,6 +165,27 @@ class MissingRepoIdTests(CatalogIsolationTestCase):
             results = catalog.discover_hf_models(preset="all", query="zzz", limit=5, omlx_online=False)
         self.assertEqual([r["repo_id"] for r in results], ["acme/found"])
 
+    def test_discover_hf_models_skips_entries_without_id(self) -> None:
+        """Verify entries without an 'id' key are silently skipped, not crash with KeyError."""
+        self.write_raw(json.dumps([{"id": "acme/no-repo", "name": "No Repo"}]))
+        payload = [
+            {"id": "acme/found", "downloads": 5, "likes": 1},
+            {"name": "no-id-entry", "downloads": 2, "likes": 0},  # missing "id"
+            {"id": "acme/also-found", "downloads": 3, "likes": 2},
+        ]
+        with mock.patch.object(catalog, "check_hf_token", return_value=False), \
+             mock.patch.object(catalog, "detect_system_memory_gb", return_value=64), \
+             mock.patch.object(catalog._infer_repo_metadata, return_value={"engine": "mlx-gen", "role": "checkpoint", "family": "z-image", "supports_audio": False}), \
+             mock.patch.object(catalog, "compute_hardware_fit", return_value={"hw_fit": "fits"}), \
+             mock.patch.object(catalog.httpx, "Client") as client_cls:
+            client_cls.return_value.__enter__.return_value.get.return_value.json.return_value = payload
+            client_cls.return_value.__enter__.return_value.get.return_value.raise_for_status.return_value = None
+            results = catalog.discover_hf_models(preset="all", query="zzz", limit=10, omlx_online=False)
+        repo_ids = [r["repo_id"] for r in results]
+        self.assertIn("acme/found", repo_ids)
+        self.assertIn("acme/also-found", repo_ids)
+        self.assertNotIn("no-id-entry", repo_ids)
+
 
 class ConcurrentAddTests(CatalogIsolationTestCase):
     def test_concurrent_add_custom_model_preserves_all_entries(self) -> None:

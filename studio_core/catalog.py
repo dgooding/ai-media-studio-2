@@ -2164,7 +2164,9 @@ def discover_hf_models(
 
     results: list[dict[str, Any]] = []
     for m in raw_items:
-        rid = m["id"]
+        rid = m.get("id")
+        if not rid:
+            continue
         low_rid = rid.lower()
         if preset == "unfiltered_image" and any(skip in low_rid for skip in ("gguf", "nf4", "fp4", "upsampler", "text-encoder", "text_encoder")):
             continue
