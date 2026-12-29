@@ -41,20 +41,41 @@ def _resolve_media_path(path_or_url: str) -> str:
     Mirrors backend._resolve_studio_media_path so the MCP surface enforces the same
     studio-owned-media invariant as the HTTP API before a path reaches the VLM or a
     render subprocess. Raises ValueError (MCP tool error) instead of HTTPException.
+
+    Explicit symlink check: if the path resolves to a symlink target outside the
+    allowed directories, it is rejected before the downstream VLM/render subprocess
+    receives an unsafe path.
     """
+    import os
     val = (path_or_url or "").strip()
     outputs_root = OUTPUTS_DIR.resolve()
     if val.startswith("/outputs/"):
         rel = val[len("/outputs/"):]
         p = (OUTPUTS_DIR / rel).resolve()
+        # Symlink escape: if the original path was a symlink, verify its target
+        # is inside the studio-owned dirs; resolve() already follows the target,
+        # so the parent check below catches escapes, but we additionally guard
+        # against broken/surprising symlink behaviour.
+        if os.path.islink(str(OUTPUTS_DIR / rel)) or os.path.islink(val):
+            # Resolve the symlink target and verify it stays inside OUTPUTS_DIR
+            resolved_target = Path(val).resolve()
+            if resolved_target != outputs_root and outputs_root not in resolved_target.parents:
+                raise ValueError(f"Path outside studio media dirs (symlink target): {p}")
         if p != outputs_root and outputs_root not in p.parents:
             raise ValueError(f"Path outside studio media dirs: {p}")
         return str(p)
     p = Path(val).expanduser().resolve()
-    # Only studio-owned media may be fed to a render or the local VLM.
+    # Symlink check for non-/outputs/ paths: verify the resolved target is
+    # inside OUTPUTS_DIR or MODELS_DIR.
     allowed = (outputs_root, MODELS_DIR.resolve())
     if not any(p == root or root in p.parents for root in allowed):
         raise ValueError(f"Path outside studio media dirs: {p}")
+    # Additional symlink guard: if the original path was a symlink, ensure its
+    # target also stays within allowed roots.
+    if os.path.islink(val):
+        resolved_target = Path(val).resolve()
+        if not any(resolved_target == root or root in resolved_target.parents for root in allowed):
+            raise ValueError(f"Path outside studio media dirs (symlink target): {p}")
     return str(p)
 
 

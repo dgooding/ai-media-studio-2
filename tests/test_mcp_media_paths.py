@@ -148,6 +148,57 @@ class McpMediaPathContainmentTest(unittest.TestCase):
             mcp_server._resolve_media_path("/etc/passwd")
         self.assertIn("outside studio media dirs", str(ctx.exception))
 
+    # --- symlink safety ----------------------------------------------------
+
+    def test_resolve_media_path_rejects_symlink_escaping_outputs_dir(self) -> None:
+        # A symlink inside /outputs/ that points outside should be rejected.
+        link = self.outputs / "escape.png"
+        link.symlink_to("/etc/passwd")
+        with self.assertRaises(ValueError) as ctx:
+            mcp_server._resolve_media_path(str(link))
+        self.assertIn("outside studio media dirs", str(ctx.exception))
+
+    def test_resolve_media_path_allows_symlink_inside_outputs_dir(self) -> None:
+        # A symlink inside /outputs/ that points to another file inside /outputs/ should be allowed.
+        target = self.outputs / "inner" / "file.png"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # Create a symlink that points to a valid inside path
+        link = self.outputs / "valid_link.png"
+        link.symlink_to(str(target.resolve()))
+        # This should succeed because the symlink target is inside OUTPUTS_DIR
+        mcp_server._resolve_media_path(str(link))
+
+    def test_resolve_media_path_rejects_home_escape_symlink(self) -> None:
+        # A symlink using ~/ that points outside the studio dirs should be rejected.
+        import os
+        secret = "/tmp/secret.png"
+        # Ensure the target doesn't exist; we just test the rejection logic
+        link = Path(self._tmp.name) / "home_escape.png"
+        link.symlink_to(secret)
+        # Patch MODELS_DIR/OUTPUTS_DIR so the resolver uses our temp tree
+        with mock.patch.object(mcp_server, "OUTPUTS_DIR", self.outputs), \
+             mock.patch.object(mcp_server, "MODELS_DIR", self.models):
+            # Set up the symlink inside the patched outputs dir
+            link_path = self.outputs / "home_escape.png"
+            link_path.unlink(missing_ok=True)
+            link_path.symlink_to(secret)
+            with self.assertRaises(ValueError) as ctx:
+                mcp_server._resolve_media_path(str(link_path))
+            self.assertIn("outside studio media dirs", str(ctx.exception))
+
+    def test_resolve_media_path_allows_home_symlink_inside_studio_dirs(self) -> None:
+        # A symlink using ~/ that points inside OUTPUTS_DIR or MODELS_DIR should be allowed.
+        target = self.models / "preview.png"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.touch()
+        link = Path(self._tmp.name) / "home_allowed.png"
+        link.symlink_to(str(target.resolve()))
+        with mock.patch.object(mcp_server, "OUTPUTS_DIR", self.outputs), \
+             mock.patch.object(mcp_server, "MODELS_DIR", self.models):
+            # The resolved path should be inside MODELS_DIR, which is allowed
+            result = mcp_server._resolve_media_path(str(link))
+            self.assertEqual(result, str(target.resolve()))
+
     # --- additive-only surface rule ---------------------------------------
 
     def test_tool_surface_unchanged(self) -> None:
