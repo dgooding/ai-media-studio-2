@@ -175,7 +175,7 @@ class MissingRepoIdTests(CatalogIsolationTestCase):
         ]
         with mock.patch.object(catalog, "check_hf_token", return_value=False), \
              mock.patch.object(catalog, "detect_system_memory_gb", return_value=64), \
-             mock.patch.object(catalog._infer_repo_metadata, return_value={"engine": "mlx-gen", "role": "checkpoint", "family": "z-image", "supports_audio": False}), \
+             mock.patch.object(catalog, "_infer_repo_metadata", return_value={"engine": "mlx-gen", "role": "checkpoint", "family": "z-image", "supports_audio": False}), \
              mock.patch.object(catalog, "compute_hardware_fit", return_value={"hw_fit": "fits"}), \
              mock.patch.object(catalog.httpx, "Client") as client_cls:
             client_cls.return_value.__enter__.return_value.get.return_value.json.return_value = payload

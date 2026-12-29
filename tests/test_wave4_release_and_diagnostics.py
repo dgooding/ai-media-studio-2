@@ -128,6 +128,62 @@ class TestWave4ReleaseAndDiagnostics(unittest.TestCase):
             self.assertTrue(ok.json()["verified"])
             self.assertEqual(ok.json()["sha256"], good_sha)
 
+    def test_diagnostics_scrubs_token_and_key_patterns(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = Path(td)
+            (out_dir / "studio_app.log").write_text(
+                "GET https://api.example/v1?token=abc123SECRET&key=xyz789SECRET&password=p@ssSECRET\n"
+                "standalone sk-ant-api03-AAAAAAAABBBBBBBB loaded\n"
+                "ghp_AAAA1111BBBB2222CCCC3333 used for git\n"
+                "github_pat_11AAABBCCDD_eeFF22GGHH_iiJJ33KKLL used for api\n",
+                encoding="utf-8",
+            )
+            with patch.object(backend, "OUTPUTS_DIR", out_dir):
+                resp = self.client.get("/api/diagnostics")
+            self.assertEqual(resp.status_code, 200)
+            body = resp.text
+            self.assertNotIn("abc123SECRET", body)
+            self.assertNotIn("xyz789SECRET", body)
+            self.assertNotIn("p@ssSECRET", body)
+            self.assertNotIn("sk-ant-api03-AAAAAAAABBBBBBBB", body)
+            self.assertNotIn("ghp_AAAA1111BBBB2222CCCC3333", body)
+            self.assertNotIn("github_pat_11AAABBCCDD_eeFF22GGHH_iiJJ33KKLL", body)
+            self.assertIn("versions", resp.json())
+
+    def test_download_release_fail_closed_asset_checks(self) -> None:
+        dmg_url = "https://github.com/dgooding/ai-media-studio-2/releases/download/v1.2.0/AI-Media-Studio-1.2.0-arm64.dmg"
+
+        # Missing .sha256 asset -> 400, nothing downloaded
+        no_sha = self.client.post(
+            "/api/app/download-release",
+            json={"allow_online_once": True, "dmg_url": dmg_url, "reveal": False},
+        )
+        self.assertEqual(no_sha.status_code, 400)
+
+        # Checksum asset that does not correspond to the DMG -> 400
+        mismatched_sha = self.client.post(
+            "/api/app/download-release",
+            json={
+                "allow_online_once": True,
+                "dmg_url": dmg_url,
+                "sha256_url": "https://github.com/dgooding/ai-media-studio-2/releases/download/v1.2.0/other-thing.dmg.sha256",
+                "reveal": False,
+            },
+        )
+        self.assertEqual(mismatched_sha.status_code, 400)
+
+        # Non-canonical DMG asset name -> 404 (host is allowed, name is not)
+        odd_name = self.client.post(
+            "/api/app/download-release",
+            json={
+                "allow_online_once": True,
+                "dmg_url": "https://github.com/dgooding/ai-media-studio-2/releases/download/v1.2.0/studio-mac.dmg",
+                "sha256_url": "https://github.com/dgooding/ai-media-studio-2/releases/download/v1.2.0/studio-mac.dmg.sha256",
+                "reveal": False,
+            },
+        )
+        self.assertEqual(odd_name.status_code, 404)
+
     def test_thumb_endpoint_caches_and_rejects_traversal(self) -> None:
         bad = self.client.get("/api/thumb/..%2F..%2Fetc%2Fpasswd")
         self.assertIn(bad.status_code, (400, 403, 404))

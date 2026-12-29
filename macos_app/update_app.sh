@@ -7,6 +7,34 @@ cd "$STUDIO_DIR"
 
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
+# --- Version pins -----------------------------------------------------------
+# setup.sh installs CORE_PKGS / MLXGEN_PKGS unpinned, so these pins record the
+# versions currently installed in .venv / .venv-mlxgen (read via
+# importlib.metadata). Keep them in sync with setup.sh when it starts pinning.
+# HANDOFF constraint: mlx must NOT exceed 0.32.5 — pinned explicitly below.
+CORE_PKG_PINS=(
+  "fastapi==0.168.0"
+  "uvicorn==0.56.0"
+  "python-multipart==0.0.34"
+  "huggingface_hub==2.7.0"
+  "hf-xet==1.8.2"
+  "mcp==2.3.0"
+  "httpx==0.29.0"
+  "psutil==7.2.2"
+  "pillow==13.0.0"
+  "imageio-ffmpeg==0.8.2"
+)
+MLXGEN_PKG_PINS=(
+  "mlx-gen==0.41.1"
+  "mlx==0.32.5"
+  "opencv-python==4.14.0.94"
+  "numpy==2.5.5"
+  "pillow==13.0.0"
+)
+# Engine refs — identical defaults/overrides to setup.sh (LTX_REF / SHARP_REF).
+LTX_PIN_COMMIT="${LTX_REF:-09df30a36c42d67145067b93da53b24e5faf270c}"
+SHARP_PIN_COMMIT="${SHARP_REF:-aed6527499ef91cba3b54c18d49a870f25947190}"
+
 echo "=== Updating AI Media Studio & MLX Engines ==="
 
 # Share exclusive lock with setup.sh (stale-PID safe)
@@ -41,9 +69,10 @@ invalidate_stamp() {
 }
 
 if ! command -v uv >/dev/null 2>&1; then
-  echo "Installing uv..."
-  curl -LsSf https://astral.sh/uv/install.sh | sh
-  export PATH="$HOME/.local/bin:$PATH"
+  echo "ERROR: 'uv' was not found on PATH." >&2
+  echo "Install uv from https://astral.sh/uv (official installer), then re-run this updater." >&2
+  echo "Refusing to pipe a remote install script into the shell." >&2
+  exit 1
 fi
 
 # [1/5] App source (only fast-forward when clean)
@@ -60,9 +89,8 @@ fi
 
 # [2/5] Studio backend venv
 if [ -x "$STUDIO_DIR/.venv/bin/python" ]; then
-  echo "[2/5] Updating studio backend packages..."
-  uv pip install --python "$STUDIO_DIR/.venv/bin/python" -U \
-    fastapi uvicorn python-multipart huggingface_hub hf-xet mcp httpx psutil pillow imageio-ffmpeg
+  echo "[2/5] Updating studio backend packages (pinned)..."
+  uv pip install --python "$STUDIO_DIR/.venv/bin/python" "${CORE_PKG_PINS[@]}"
   "$STUDIO_DIR/.venv/bin/python" - <<'PY'
 import os, pathlib, imageio_ffmpeg
 src = pathlib.Path(imageio_ffmpeg.get_ffmpeg_exe())
@@ -82,9 +110,8 @@ fi
 
 # [3/5] mlx-gen engine
 if [ -x "$STUDIO_DIR/.venv-mlxgen/bin/python" ]; then
-  echo "[3/5] Updating mlx-gen engine..."
-  uv pip install --python "$STUDIO_DIR/.venv-mlxgen/bin/python" -U \
-    mlx-gen opencv-python-headless numpy pillow
+  echo "[3/5] Updating mlx-gen engine (pinned)..."
+  uv pip install --python "$STUDIO_DIR/.venv-mlxgen/bin/python" "${MLXGEN_PKG_PINS[@]}"
   invalidate_stamp "mlxgen"
 else
   echo "[3/5] mlx-gen venv missing — skipping."
@@ -97,7 +124,7 @@ if [ -d "$STUDIO_DIR/engines/ltx-2-mlx/.git" ]; then
   PREV_LTX_SHA="$(git -C "$LTX_DIR" rev-parse HEAD 2>/dev/null || true)"
   if ! (
     cd "$LTX_DIR" \
-      && git fetch --depth 1 origin main \
+      && git fetch --depth 1 origin "$LTX_PIN_COMMIT" \
       && git reset --hard FETCH_HEAD \
       && uv sync --python 3.12
   ); then
@@ -116,7 +143,7 @@ elif [ -f "$STUDIO_DIR/engines/ltx-2-mlx/pyproject.toml" ]; then
   TMP_LTX="$(mktemp -d)"
   rsync -a --exclude='.venv' "$LTX_DIR/" "$BAK_LTX/"
   if ! (
-    curl -LsSf https://github.com/dgrauet/ltx-2-mlx/archive/refs/heads/main.tar.gz \
+    curl -LsSf "https://github.com/dgrauet/ltx-2-mlx/archive/${LTX_PIN_COMMIT}.tar.gz" \
       | tar -xz --strip-components=1 -C "$TMP_LTX" \
       && rsync -a --exclude='.venv' "$TMP_LTX/" "$LTX_DIR/" \
       && (cd "$LTX_DIR" && uv sync --python 3.12)
@@ -140,7 +167,7 @@ if [ -d "$STUDIO_DIR/engines/ml-sharp/.git" ]; then
   PREV_SHARP_SHA="$(git -C "$SHARP_DIR" rev-parse HEAD 2>/dev/null || true)"
   if ! (
     cd "$SHARP_DIR" \
-      && git fetch --depth 1 origin main \
+      && git fetch --depth 1 origin "$SHARP_PIN_COMMIT" \
       && git reset --hard FETCH_HEAD \
       && uv pip install --python "$SHARP_DIR/.venv/bin/python" -e "$SHARP_DIR" --no-deps >/dev/null
   ); then
@@ -159,7 +186,7 @@ elif [ -f "$STUDIO_DIR/engines/ml-sharp/pyproject.toml" ]; then
   TMP_SHARP="$(mktemp -d)"
   rsync -a --exclude='.venv' "$SHARP_DIR/" "$BAK_SHARP/"
   if ! (
-    curl -LsSf https://github.com/apple/ml-sharp/archive/refs/heads/main.tar.gz \
+    curl -LsSf "https://github.com/apple/ml-sharp/archive/${SHARP_PIN_COMMIT}.tar.gz" \
       | tar -xz --strip-components=1 -C "$TMP_SHARP" \
       && rsync -a --exclude='.venv' "$TMP_SHARP/" "$SHARP_DIR/" \
       && uv pip install --python "$SHARP_DIR/.venv/bin/python" -e "$SHARP_DIR" --no-deps >/dev/null

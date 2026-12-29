@@ -736,7 +736,11 @@ def _check_release_redirect(resp: httpx.Response) -> None:
 def _scrub_diagnostics_text(text: str) -> str:
     out = re.sub(r"/Users/[^/\s\"']+", "~", text)
     out = re.sub(r"hf_[A-Za-z0-9_]+", "hf_***", out)
+    out = re.sub(r"github_pat_[A-Za-z0-9_]+", "github_pat_***", out)
+    out = re.sub(r"\bghp_[A-Za-z0-9_]+", "ghp_***", out)
+    out = re.sub(r"\bsk-[A-Za-z0-9_\-]+", "sk-***", out)
     out = re.sub(r"(Bearer\s+)\S+", r"\1***", out, flags=re.IGNORECASE)
+    out = re.sub(r"\b(token|key|password)=[^&\s\"']+", r"\1=***", out, flags=re.IGNORECASE)
     return out
 
 
@@ -801,13 +805,17 @@ def api_app_check_release(req: AppUpdateReq | None = None) -> dict[str, Any]:
         raise HTTPException(status_code=502, detail=f"Could not check releases: {exc}") from exc
 
     latest = str(payload.get("tag_name") or "").strip().lstrip("vV") or current
+    # Fail-closed asset selection: only the exact canonical release asset names are
+    # accepted. Never fall back to "first .dmg / any .sha256".
+    dmg_name = f"AI-Media-Studio-{latest}-arm64.dmg"
+    sha_name = f"{dmg_name}.sha256"
     dmg_url = None
     sha256_url = None
     for asset in payload.get("assets") or []:
-        name_low = str(asset.get("name") or "").lower()
-        if name_low.endswith(".dmg") and not dmg_url:
+        name = str(asset.get("name") or "")
+        if name == dmg_name and not dmg_url:
             dmg_url = asset.get("browser_download_url")
-        elif (name_low.endswith(".dmg.sha256") or name_low.endswith(".sha256")) and not sha256_url:
+        elif name == sha_name and not sha256_url:
             sha256_url = asset.get("browser_download_url")
     return {
         "current_version": current,
@@ -823,11 +831,31 @@ def api_app_check_release(req: AppUpdateReq | None = None) -> dict[str, Any]:
 @app.post("/api/app/download-release")
 def api_app_download_release(req: DownloadReleaseReq) -> dict[str, Any]:
     _require_online_permission(req.allow_online_once, "download verified app release DMG from GitHub")
+    if not (req.dmg_url or "").strip():
+        raise HTTPException(status_code=404, detail="Release DMG asset not found for this version.")
     try:
         dmg_url = _validate_release_url(req.dmg_url)
         sha_url = _validate_release_url(req.sha256_url) if req.sha256_url else None
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # Fail-closed asset checks: canonical DMG name + matching .sha256 asset required.
+    dmg_asset_name = Path(urlparse(dmg_url).path).name
+    if not re.fullmatch(r"AI-Media-Studio-\d+\.\d+\.\d+-arm64\.dmg", dmg_asset_name):
+        raise HTTPException(
+            status_code=404,
+            detail="Release DMG asset not found: expected AI-Media-Studio-<version>-arm64.dmg.",
+        )
+    if not sha_url:
+        raise HTTPException(
+            status_code=400,
+            detail="Release checksum asset (.sha256) is required; refusing to download an unverified DMG.",
+        )
+    if Path(urlparse(sha_url).path).name != f"{dmg_asset_name}.sha256":
+        raise HTTPException(
+            status_code=400,
+            detail="Checksum asset does not match the requested DMG (expected <dmg-name>.sha256).",
+        )
 
     updates_dir = OUTPUTS_DIR / "updates"
     updates_dir.mkdir(parents=True, exist_ok=True)
@@ -849,11 +877,15 @@ def api_app_download_release(req: DownloadReleaseReq) -> dict[str, Any]:
             trust_env=False,
             event_hooks={"response": [_check_release_redirect]},
         ) as client:
-            expected_sha = ""
-            if sha_url:
-                sr = client.get(sha_url)
-                sr.raise_for_status()
-                expected_sha = sr.text.strip().split()[0].lower() if sr.text.strip() else ""
+            sr = client.get(sha_url)
+            sr.raise_for_status()
+            sha_text = sr.text.strip()
+            expected_sha = sha_text.split()[0].lower() if sha_text else ""
+            if not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+                raise HTTPException(
+                    status_code=422,
+                    detail="Release checksum file is empty or malformed; refusing to install.",
+                )
             with client.stream("GET", dmg_url) as r:
                 r.raise_for_status()
                 with tmp.open("wb") as fh:
@@ -866,14 +898,13 @@ def api_app_download_release(req: DownloadReleaseReq) -> dict[str, Any]:
                         digest.update(chunk)
                         fh.write(chunk)
         actual_sha = digest.hexdigest().lower()
-        if expected_sha:
-            if actual_sha != expected_sha:
-                tmp.unlink(missing_ok=True)
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"SHA-256 verification failed (expected {expected_sha[:12]}…, got {actual_sha[:12]}…).",
-                )
-            verified = True
+        if actual_sha != expected_sha:
+            tmp.unlink(missing_ok=True)
+            raise HTTPException(
+                status_code=422,
+                detail=f"SHA-256 verification failed (expected {expected_sha[:12]}…, got {actual_sha[:12]}…).",
+            )
+        verified = True
         os.replace(tmp, dest)
     except HTTPException:
         tmp.unlink(missing_ok=True)

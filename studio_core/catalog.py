@@ -409,6 +409,8 @@ DEFAULT_CATALOG: list[dict[str, Any]] = [
         "supports_audio": False,
         "gated": False,
         "unfiltered": False,
+        "license": "Apache-2.0",
+        "commercial_ok": True,
         "est_ram_gb": 11,
         "filename": None,
         "description": "6B S3-DiT 8-bit fast photorealism and bilingual typography (ungated).",
@@ -601,6 +603,8 @@ DEFAULT_CATALOG: list[dict[str, Any]] = [
         "supports_3d": True,
         "gated": False,
         "unfiltered": True,
+        "license": "Apple Research",
+        "commercial_ok": False,
         "est_ram_gb": 6,
         "filename": "sharp_2572gikvuh.pt",
         "description": "Apple Research feedforward single-photo to metric 3D Gaussian Splatting (.ply) on Apple Silicon MPS.",
@@ -1759,31 +1763,21 @@ def discover_local_models(existing_repo_ids: set[str]) -> list[dict[str, Any]]:
 
 
 def _infer_model_license(entry: dict[str, Any]) -> tuple[str, bool]:
-    """Return (license_label, commercial_ok) for catalog transparency."""
+    """Return (license_label, commercial_ok) for catalog transparency.
+
+    Fail-closed: only an explicit ``license``/``commercial_ok`` declared on the
+    catalog entry itself is trusted. Anything inferred from repo/family names
+    defaults to ``("Unknown", False)`` so custom, imported, or locally
+    discovered models are never marked commercial-safe by a substring match.
+    """
     explicit_lic = entry.get("license")
     explicit_ok = entry.get("commercial_ok")
     if isinstance(explicit_lic, str) and explicit_lic.strip():
         return explicit_lic.strip(), bool(explicit_ok)
-
-    repo_low = str(entry.get("repo_id") or entry.get("id") or "").lower()
-    fam_low = str(entry.get("family") or "").lower()
-    engine_low = str(entry.get("engine") or "").lower()
-    unfiltered = bool(entry.get("unfiltered"))
-
-    if engine_low == "ml-sharp" or "apple/sharp" in repo_low:
-        return "Apple Research", False
-    if "flux.1-dev" in repo_low or "flux1-dev" in repo_low or fam_low == "flux.1-dev":
-        return "FLUX.1 [dev] NC", False
-    if "flux.2" in repo_low or "flux-3" in repo_low or fam_low == "flux.2-klein":
-        return "FLUX Community", False
-    if fam_low in {"ltx-2.3", "ltx-2.5"} or "ltx-" in repo_low:
-        return ("Community", False) if unfiltered else ("LTX Community", True)
-    if (
-        fam_low in {"z-image", "wan2.2", "qwen-image", "seedvr2", "upscaler"}
-        or any(tok in repo_low for tok in ("z-image", "wan2.2", "seedvr2", "qwen-image"))
-    ):
-        return ("Community", False) if unfiltered else ("Apache-2.0", True)
-    return "Community", False
+    if isinstance(explicit_ok, bool):
+        lic = explicit_lic.strip() if isinstance(explicit_lic, str) and explicit_lic.strip() else "Unknown"
+        return lic, explicit_ok
+    return "Unknown", False
 
 
 def _estimate_disk_gb(entry: dict[str, Any]) -> float:
