@@ -2004,6 +2004,8 @@ def api_generate_image(req: ImageGenReq) -> dict[str, Any]:
             real_camera_finish=req.real_camera_finish,
         )
         return _job_start_response(job_id)
+    except InsufficientDiskSpaceError as exc:
+        raise HTTPException(status_code=507, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
@@ -2032,6 +2034,8 @@ def api_generate_video(req: VideoGenReq) -> dict[str, Any]:
             strength=req.strength,
         )
         return _job_start_response(job_id)
+    except InsufficientDiskSpaceError as exc:
+        raise HTTPException(status_code=507, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
