@@ -9,12 +9,12 @@ A 100% local, offline-first native macOS app for Apple Silicon. Generate images,
 <p>
   <img src="https://img.shields.io/badge/macOS-Apple%20Silicon%20(arm64)-111317?style=flat-square&logo=apple&logoColor=white" alt="macOS Apple Silicon" />
   <img src="https://img.shields.io/badge/Offline-Air--Gap%20Locked-1f6f4a?style=flat-square" alt="100% Offline" />
-  <img src="https://img.shields.io/badge/Installer-692%20KB%20DMG-E05A2B?style=flat-square" alt="692 KB DMG" />
+  <img src="https://img.shields.io/badge/Installer-691%20KB%20DMG-E05A2B?style=flat-square" alt="691 KB DMG" />
   <img src="https://img.shields.io/badge/Telemetry-Zero-24292f?style=flat-square" alt="Zero Telemetry" />
   <img src="https://img.shields.io/badge/License-MIT-444?style=flat-square" alt="MIT License" />
 </p>
 
-### [**Download AI Media Studio v1.6.0 for Apple Silicon (.dmg · 692 KB)**](https://github.com/dgooding/ai-media-studio-2/releases/download/v1.6.0/AI-Media-Studio-1.6.0-arm64.dmg)
+### [**Download AI Media Studio v1.6.0 for Apple Silicon (.dmg · 691 KB)**](https://github.com/dgooding/ai-media-studio-2/releases/download/v1.6.0/AI-Media-Studio-1.6.0-arm64.dmg)
 
 <sub>
   <a href="https://github.com/dgooding/ai-media-studio-2/releases/tag/v1.6.0">Release Notes</a> ·
@@ -109,7 +109,7 @@ See exactly what fits in your Mac's unified memory (`64GB FIT`, `CACHED`, `REMOT
 ## Install & Quick Start
 
 ### Option 1 — Download the Native macOS App (Recommended)
-1. Download [**`AI-Media-Studio-1.6.0-arm64.dmg`** (692 KB)](https://github.com/dgooding/ai-media-studio-2/releases/download/v1.6.0/AI-Media-Studio-1.6.0-arm64.dmg).
+1. Download [**`AI-Media-Studio-1.6.0-arm64.dmg`** (691 KB)](https://github.com/dgooding/ai-media-studio-2/releases/download/v1.6.0/AI-Media-Studio-1.6.0-arm64.dmg).
 2. Open the DMG and drag **AI Media Studio** into **Applications**.
 3. Launch the app — no terminal or Homebrew required. First time you pick a task, the app asks once before downloading the local open-weight model you choose.
 
