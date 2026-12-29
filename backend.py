@@ -1727,6 +1727,8 @@ def api_world_build_room(req: Room360BuildReq) -> dict[str, Any]:
             room_name=req.room_name,
         )
         return _job_start_response(job_id)
+    except InsufficientDiskSpaceError as exc:
+        raise HTTPException(status_code=507, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -1745,6 +1747,8 @@ def api_world_build_panorama_room(req: PanoramaRoomReq) -> dict[str, Any]:
             face_size=req.face_size,
         )
         return _job_start_response(job_id)
+    except InsufficientDiskSpaceError as exc:
+        raise HTTPException(status_code=507, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:

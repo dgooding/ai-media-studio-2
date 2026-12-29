@@ -2988,7 +2988,7 @@
     if (mode === 'panorama') {
       const rt = state.runtimes?.room360;
       const ready = !!(rt && rt.installed);
-      $('w3d-room-install-row')?.classList.toggle('hidden', ready);
+      $('w3d-pano-install-row')?.classList.toggle('hidden', ready);
       $('w3d-engine-tag').textContent = ready ? 'METAL BRUSH · READY' : 'SETUP NEEDED';
       $('w3d-engine-tag').className = 'tag ' + (ready ? 'ok' : 'signal');
       if (genBtn) { genBtn.textContent = 'Build Panorama Room'; genBtn.classList.remove('hidden'); }
@@ -5821,6 +5821,7 @@
       });
     });
     $('w3d-room-install-btn')?.addEventListener('click', () => triggerInstallEngine('room360'));
+    $('w3d-pano-install-btn')?.addEventListener('click', () => triggerInstallEngine('room360'));
 
     const handleRoomBatchUpload = async (fileList) => {
       const files = Array.from(fileList || []);
