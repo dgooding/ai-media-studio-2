@@ -103,5 +103,21 @@ class TestCommercialHardeningSplat(unittest.TestCase):
                 validate_splat_file(junk_spz)
 
 
+class GenerationDiskPreflightTests(unittest.TestCase):
+    def test_image_job_disk_preflight_fails_fast(self):
+        from unittest import mock
+
+        import sys
+
+        from studio_core import runner
+
+        with mock.patch.object(runner, "enforce_commercial_only", lambda *a, **k: None), \
+             mock.patch.object(runner, "MLXGEN_BIN", Path(sys.executable)), \
+             mock.patch.object(runner, "get_disk_space_info", return_value={"free_gb": 0.0}):
+            with self.assertRaises(runner.InsufficientDiskSpaceError) as ctx:
+                runner.start_image_job(prompt="x")
+        self.assertAlmostEqual(ctx.exception.required_gb, 1.5, places=1)
+
+
 if __name__ == "__main__":
     unittest.main()

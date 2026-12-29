@@ -2183,6 +2183,7 @@ def start_image_job(**kwargs: Any) -> str:
     enforce_commercial_only(str(kwargs.get("model") or "AbstractFramework/z-image-turbo-8bit"))
     if not (MLXGEN_BIN.is_file() and os.access(MLXGEN_BIN, os.X_OK)):
         raise RuntimeError("mlx-gen runtime is not installed yet. Click Install Engine in Easy Mode or System.")
+    _preflight_disk_space(1.5, "image generation")
     cmd, meta = build_image_job_args(**kwargs)
     use_seedvr2 = meta.pop("use_seedvr2_hq", False)
     entry = get_model_entry(meta["model"])
@@ -2292,6 +2293,7 @@ def start_video_job(**kwargs: Any) -> str:
         raise RuntimeError("ltx-2-mlx runtime is not installed yet. Click Install Engine in Easy Mode or System.")
     if engine == "mlx-gen" and not (MLXGEN_BIN.is_file() and os.access(MLXGEN_BIN, os.X_OK)):
         raise RuntimeError("mlx-gen runtime is not installed yet. Click Install Engine in Easy Mode or System.")
+    _preflight_disk_space(2.5, "video generation")
     entry = get_model_entry(meta["model"])
     est_ram = int((entry or {}).get("est_ram_gb") or 16)
     hw_fit = (entry or {}).get("hw_fit", "fits")
