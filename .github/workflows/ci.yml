@@ -50,3 +50,26 @@ jobs:
 
       - name: Run offline unittest suite
         run: python -W default -m unittest discover -s tests -v
+
+  app-smoke:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Prepare minimal venv (build_app.sh icon step needs PIL)
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install "pillow==13.0.0"
+
+      - name: Smoke-build .app (ad-hoc) and verify bundle
+        run: |
+          APP_PATH="$RUNNER_TEMP/AI Media Studio.app" /bin/bash macos_app/build_app.sh
+          codesign --verify --deep --strict "$RUNNER_TEMP/AI Media Studio.app"
+          test -f "$RUNNER_TEMP/AI Media Studio.app/Contents/Resources/LICENSE"
+          test -f "$RUNNER_TEMP/AI Media Studio.app/Contents/Resources/THIRD_PARTY_NOTICES.md"
+          echo "APP_SMOKE_OK"
