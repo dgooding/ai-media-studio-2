@@ -37,6 +37,23 @@ _PANORAMA_FACES: list[tuple[str, tuple[float, float, float], tuple[float, float,
     ("face_ny.jpg", (0.0, -1.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0)),
 ]
 
+# Brush 0.3.0 probes image dimensions with read_exact() on a 16387-byte buffer
+# (brush-dataset get_image_data). Any image file smaller than that dies with
+# UnexpectedEof ("early eof") before training starts. Pad small JPEGs past the
+# probe size with trailing NULs after the EOI marker — decoders stop at EOI and
+# ignore trailing bytes, so the image itself is unchanged.
+_BRUSH_MIN_IMAGE_BYTES = 32768
+
+
+def _pad_image_file_for_brush(path: Path) -> None:
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return
+    if size < _BRUSH_MIN_IMAGE_BYTES:
+        with open(path, "ab") as fh:
+            fh.write(b"\x00" * (_BRUSH_MIN_IMAGE_BYTES - size))
+
 
 def load_image_rgb_any(path: Path) -> Image.Image:
     """Open any photo (including macOS .heic/.heif) as an EXIF-oriented RGB PIL Image."""
@@ -132,6 +149,12 @@ def equirect_to_cubemap(image_path: Path, out_dir: Path, face_size: int = 512) -
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     im = load_image_rgb_any(src)
+    _w, _h = im.size
+    if _h <= 0 or not (1.9 <= (_w / _h) <= 2.1):
+        raise ValueError(
+            f"Panorama must be equirectangular (~2:1 aspect); got {_w}x{_h}. "
+            "Export a 360° photo (e.g. iPhone Pano) and try again."
+        )
     faces: list[dict[str, Any]] = []
     try:
         import numpy as np  # type: ignore
@@ -168,6 +191,7 @@ def equirect_to_cubemap(image_path: Path, out_dir: Path, face_size: int = 512) -
             rgb = np.clip(np.rint(top * (1.0 - dy) + bot * dy), 0, 255).astype(np.uint8)
             path = out_dir / name
             Image.fromarray(rgb, mode="RGB").save(path, format="JPEG", quality=92)
+            _pad_image_file_for_brush(path)
             faces.append({"name": name, "path": str(path), "direction": d, "right": r, "down": u})
         return faces
     except ImportError:
@@ -196,6 +220,7 @@ def equirect_to_cubemap(image_path: Path, out_dir: Path, face_size: int = 512) -
                 fpx[i, j] = _equirect_sample(im, u_lon, v_lat)
         path = out_dir / name
         face.save(path, format="JPEG", quality=92)
+        _pad_image_file_for_brush(path)
         faces.append({"name": name, "path": str(path), "direction": d, "right": r, "down": u})
     return faces
 
@@ -266,7 +291,10 @@ def build_panorama_colmap(
     images_dir.mkdir(parents=True, exist_ok=True)
     script = _panorama_colmap_script()
     cmd = [str(sfm_python), "-c", script, str(work_dir), str(radius), json.dumps(faces), str(face_size)]
-    subprocess.run(cmd, check=True, capture_output=True, text=True)
+    _r = subprocess.run(cmd, capture_output=True, text=True)
+    if _r.returncode != 0:
+        _tail = ((_r.stderr or "") + (_r.stdout or "")).strip()[-2000:]
+        raise RuntimeError(f"Panorama COLMAP pose build failed (exit {_r.returncode}): {_tail or 'no output'}")
     return work_dir
 
 
@@ -348,7 +376,10 @@ def build_panorama_room(
         if run_subprocess_cb is not None:
             run_subprocess_cb(brush_cmd, (25, 88))
         else:
-            subprocess.run(brush_cmd, check=True, capture_output=True, text=True)
+            _br = subprocess.run(brush_cmd, capture_output=True, text=True)
+            if _br.returncode != 0:
+                _tail = ((_br.stderr or "") + (_br.stdout or "")).strip()[-2000:]
+                raise RuntimeError(f"Brush training failed (exit {_br.returncode}): {_tail or 'no output'}")
 
         trained_ply = brush_out_dir / "room.ply"
         if not trained_ply.is_file():
@@ -549,6 +580,7 @@ def prepare_photo_set(photo_paths: list[Path], out_images_dir: Path) -> list[Pat
             rgb = load_image_rgb_any(p)
             rgb.thumbnail((1600, 1600))
             rgb.save(dst, format="JPEG", quality=92)
+            _pad_image_file_for_brush(dst)
             kept.append(dst)
         except Exception:
             continue

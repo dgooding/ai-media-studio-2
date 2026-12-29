@@ -3730,7 +3730,13 @@ def start_panorama_room_job(
     quality: str = "balanced",
 ) -> str:
     """Synthesize an enclosed 360° room from a single equirectangular panorama."""
-    from .room360 import build_panorama_room
+    from .room360 import build_panorama_room, check_room360_runtime
+
+    _rt = check_room360_runtime(STUDIO_HOME)
+    if not _rt["installed"]:
+        raise RuntimeError(
+            f"360° Room Engine not installed ({_rt['detail']}). Run ./setup.sh --only room360."
+        )
 
     label_name = (room_name or "").strip() or f"Panorama Room ({Path(image_path).stem})"
 
