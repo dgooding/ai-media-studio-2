@@ -24,12 +24,12 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     --all)
-      REQUESTED="core,mlxgen,ltx,sharp"
+      REQUESTED="core,mlxgen,ltx,sharp,room360"
       shift
       ;;
     --only)
       if [ $# -lt 2 ] || [ -z "${2:-}" ]; then
-        echo "Error: --only requires a comma-separated list (core,mlxgen,ltx,sharp,all)." >&2
+        echo "Error: --only requires a comma-separated list (core,mlxgen,ltx,sharp,room360,all)." >&2
         exit 2
       fi
       REQUESTED="$2"
@@ -40,12 +40,12 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     -h|--help)
-      echo "Usage: $0 [--core | --all | --only core,mlxgen,ltx,sharp] [--force]"
+      echo "Usage: $0 [--core | --all | --only core,mlxgen,ltx,sharp,room360] [--force]"
       exit 0
       ;;
     *)
       echo "Error: Unknown argument '$1'." >&2
-      echo "Usage: $0 [--core | --all | --only core,mlxgen,ltx,sharp] [--force]" >&2
+      echo "Usage: $0 [--core | --all | --only core,mlxgen,ltx,sharp,room360] [--force]" >&2
       exit 2
       ;;
   esac
@@ -77,6 +77,7 @@ for raw in "${RAW_ITEMS[@]}"; do
       add_component "mlxgen"
       add_component "ltx"
       add_component "sharp"
+      add_component "room360"
       ;;
     "")
       ;;

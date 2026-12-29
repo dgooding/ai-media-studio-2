@@ -2562,7 +2562,7 @@ def start_engine_install_job(engine: str) -> str:
 
     runtimes = get_runtimes_status()
     if eng == "all":
-        needed = [k for k in ("mlxgen", "ltx", "sharp") if not (runtimes.get(k) or {}).get("installed")]
+        needed = [k for k in ("mlxgen", "ltx", "sharp", "room360") if not (runtimes.get(k) or {}).get("installed")]
     else:
         needed = [eng] if not (runtimes.get(eng) or {}).get("installed") else []
     required_gb = round(sum(float((runtimes.get(k) or {}).get("est_disk_gb") or 1.5) for k in needed) + 0.5, 1)

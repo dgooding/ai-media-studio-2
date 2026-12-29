@@ -91,5 +91,26 @@ class EquirectToCubemapTests(unittest.TestCase):
                 equirect_to_cubemap(src, Path(td) / "faces", face_size=32)
 
 
+class InstallAllIncludesRoom360Tests(unittest.TestCase):
+    def test_install_all_disk_preflight_counts_room360(self):
+        """'Install All' must include room360 in the needed/disk estimate."""
+        from unittest import mock
+
+        from studio_core import runner
+
+        runtimes = {
+            "mlxgen": {"installed": True, "est_disk_gb": 1.2},
+            "ltx": {"installed": True, "est_disk_gb": 1.5},
+            "sharp": {"installed": True, "est_disk_gb": 1.8},
+            "room360": {"installed": False, "est_disk_gb": 1.2},
+        }
+        with mock.patch.object(runner, "get_runtimes_status", return_value=runtimes), \
+             mock.patch.object(runner, "get_disk_space_info", return_value={"free_gb": 0.0}):
+            with self.assertRaises(runner.InsufficientDiskSpaceError) as ctx:
+                runner.start_engine_install_job("all")
+        # room360 (1.2 GB) + 0.5 buffer; old code omitted room360 -> 0.5.
+        self.assertAlmostEqual(ctx.exception.required_gb, 1.7, places=1)
+
+
 if __name__ == "__main__":
     unittest.main()
