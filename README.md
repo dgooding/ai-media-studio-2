@@ -9,15 +9,15 @@ A 100% local, offline-first native macOS app for Apple Silicon. Generate images,
 <p>
   <img src="https://img.shields.io/badge/macOS-Apple%20Silicon%20(arm64)-111317?style=flat-square&logo=apple&logoColor=white" alt="macOS Apple Silicon" />
   <img src="https://img.shields.io/badge/Offline-Air--Gap%20Locked-1f6f4a?style=flat-square" alt="100% Offline" />
-  <img src="https://img.shields.io/badge/Installer-639%20KB%20DMG-E05A2B?style=flat-square" alt="639 KB DMG" />
+  <img src="https://img.shields.io/badge/Installer-692%20KB%20DMG-E05A2B?style=flat-square" alt="692 KB DMG" />
   <img src="https://img.shields.io/badge/Telemetry-Zero-24292f?style=flat-square" alt="Zero Telemetry" />
   <img src="https://img.shields.io/badge/License-MIT-444?style=flat-square" alt="MIT License" />
 </p>
 
-### [**Download AI Media Studio v1.5.1 for Apple Silicon (.dmg · 639 KB)**](https://github.com/dgooding/ai-media-studio-2/releases/download/v1.5.1/AI-Media-Studio-1.5.1-arm64.dmg)
+### [**Download AI Media Studio v1.6.0 for Apple Silicon (.dmg · 692 KB)**](https://github.com/dgooding/ai-media-studio-2/releases/download/v1.6.0/AI-Media-Studio-1.6.0-arm64.dmg)
 
 <sub>
-  <a href="https://github.com/dgooding/ai-media-studio-2/releases/tag/v1.5.1">Release Notes</a> ·
+  <a href="https://github.com/dgooding/ai-media-studio-2/releases/tag/v1.6.0">Release Notes</a> ·
   No Homebrew required · Zero bundled weights · Downloads models only when you approve · Built-in updater
 </sub>
 
@@ -67,10 +67,10 @@ Turn any single still photo into an interactive **3D Gaussian Splat** on Apple S
 ### 3. Full 8-Tab Studio Workbench
 One click on **Studio Mode** unlocks the entire pro workspace while keeping your privacy lock intact:
 - **Easy** — Quick-start single-rail creation
-- **Image** — `FLUX.2 Klein 9B`, `Z-Image Turbo`, `FLUX.1-dev`, LoRA stacks, I2I editing, Draft → HQ promotion
+- **Image** — `FLUX.2 Klein 9B`, `Z-Image Turbo`, `FLUX.1-dev`, LoRA stacks, I2I editing, Draft → HQ promotion, **True Camera Finish** (Anti-AI 35mm film post-pass)
 - **Video** — `LTX-2.3` / `LTX-2.5` with **synchronized 48kHz stereo audio**, `Wan 2.2`, I2V & end-frame control
 - **Scene** — Multi-keyframe consistent character/dynamic video builder + 1-click **Quick Character Angles**
-- **3D** — Full Apple SHARP 3DGS controls (FOV, motion, detail, camera export into Video/Scene)
+- **3D** — Full Apple SHARP 3DGS controls (FOV, motion, detail, camera export into Video/Scene), **360° Room** from a walkthrough video/photo set and **Panorama Room** from a single 360° equirectangular photo (Apple Metal Brush)
 - **Enhance** — Multi-engine 4× photo restoration lab
 - **Models** — Hardware-aware cache manager & on-demand Hugging Face scanner
 - **Gallery** — Fast thumbnail browser with instant delete, prompt specs, and promotions
@@ -109,12 +109,14 @@ See exactly what fits in your Mac's unified memory (`64GB FIT`, `CACHED`, `REMOT
 ## Install & Quick Start
 
 ### Option 1 — Download the Native macOS App (Recommended)
-1. Download [**`AI-Media-Studio-1.5.1-arm64.dmg`** (639 KB)](https://github.com/dgooding/ai-media-studio-2/releases/download/v1.5.1/AI-Media-Studio-1.5.1-arm64.dmg).
+1. Download [**`AI-Media-Studio-1.6.0-arm64.dmg`** (692 KB)](https://github.com/dgooding/ai-media-studio-2/releases/download/v1.6.0/AI-Media-Studio-1.6.0-arm64.dmg).
 2. Open the DMG and drag **AI Media Studio** into **Applications**.
 3. Launch the app — no terminal or Homebrew required. First time you pick a task, the app asks once before downloading the local open-weight model you choose.
 
+> The DMG is ad-hoc signed (Developer ID notarization is not yet configured), so on first launch macOS Gatekeeper may warn: right-click **AI Media Studio** → **Open** once to launch. Requires macOS 14 or later on Apple Silicon.
+
 ### Option 2 — Run or Build from Source
-Requirements: Apple Silicon Mac (`arm64`, 32 GB+ or 64 GB unified memory recommended), `git`, and [`uv`](https://docs.astral.sh/uv/).
+Requirements: Apple Silicon Mac (`arm64`, macOS 14+, 32 GB+ or 64 GB unified memory recommended), `git`, and [`uv`](https://docs.astral.sh/uv/).
 
 ```bash
 git clone https://github.com/dgooding/ai-media-studio-2.git
@@ -146,11 +148,10 @@ To prevent dependency conflicts and guarantee zero idle RAM, AI Media Studio iso
 
 | Task | Model |
 | :--- | :--- |
-| **Image (Default)** | `darknight9121/FLUX.2-klein-base-9B-bucket-uncensored` |
+| **Image (Default)** | `AbstractFramework/z-image-turbo-8bit` (Apache-2.0) |
 | **Video + 48kHz Audio** | `MLXBits/ltx-2.3-10eros-v1.3-dmd-mlx-q4` |
-| **3D Photo (Single Image → 3DGS)** | `apple/Sharp` (~2.6 GB) |
+| **3D Photo (Single Image → 3DGS)** | `apple/Sharp` (~2.6 GB, Apple ML Research license — non-commercial) |
 | **Optional Local VLM Helper** | `vanch007/Huihui-Qwen3.5-9B-abliterated-mlx-4bit` (via loopback oMLX) |
-| **Fast Photoreal Image Option** | `AbstractFramework/z-image-turbo-8bit` |
 
 </details>
 
@@ -181,7 +182,7 @@ Exposed tools: `enhance_prompt_local`, `suggest_i2v_motion_local`, `inspect_outp
 - Local UI/API binds to `127.0.0.1:7860`; optional oMLX VLM binds to `127.0.0.1:8000`.
 - FIFO job queue safely serializes heavy Apple Silicon renders; standard uploads are capped at 25 MB (video and 3D splat imports up to 500 MB).
 - Built-in updater lives at `macos_app/update_app.sh` and requires explicit user confirmation.
-- End-to-end test script: `.venv/bin/python test_workflow.py`.
+- Manual end-to-end script (not part of CI — downloads models and renders, needs time/GPU/network): `.venv/bin/python test_workflow.py`. The automated suite is `.venv/bin/python -W default -m unittest discover -s tests`.
 - Contributor/model handoff notes: [HANDOFF.md](HANDOFF.md).
 
 </details>

@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""End-to-end verification workflow for AI Media Studio + local oMLX Qwen 4 VLM."""
+"""End-to-end verification workflow for AI Media Studio + local oMLX Qwen 4 VLM.
+
+MANUAL ONLY: downloads models, renders real images/video (GPU time + network),
+needs oMLX running. NOT part of CI. The automated suite is:
+    .venv/bin/python -W default -m unittest discover -s tests
+"""
 
 from __future__ import annotations
 

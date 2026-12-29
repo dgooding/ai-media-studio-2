@@ -22,6 +22,9 @@ from typing import Any
 import psutil
 
 STUDIO_HOME = Path(os.environ.get("AI_MEDIA_STUDIO_HOME", Path(__file__).resolve().parent.parent))
+# Single source of truth for the app version. macos_app/build_app.sh and
+# build_dmg.sh mirror this in their VERSION defaults — bump all three together.
+APP_VERSION = "1.6.0"
 MODELS_DIR = STUDIO_HOME / "models"
 OUTPUTS_DIR = STUDIO_HOME / "outputs"
 UPLOADS_DIR = OUTPUTS_DIR / "uploads"

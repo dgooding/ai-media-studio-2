@@ -27,6 +27,7 @@ from typing import Any
 from .catalog import _estimate_disk_gb, get_model_entry, scan_hf_cache
 from . import db as studio_db
 from .config import (
+    APP_VERSION,
     HF_HUB_CACHE,
     HISTORY_PATH,
     LTX_BIN,
@@ -305,7 +306,7 @@ def write_license_sidecar(item: dict[str, Any]) -> Path | None:
             "height": item.get("height"),
             "created_at": item.get("created_at"),
             "generator": "AI Media Studio",
-            "version": "1.2.0",
+            "version": APP_VERSION,
         }
         sidecar = _license_sidecar_path(p)
         atomic_write_json(sidecar, payload)
@@ -3215,7 +3216,7 @@ def get_app_versions() -> dict[str, Any]:
             ltx_ver = m.group(1)
 
     return {
-        "studio_version": "1.5.1",
+        "studio_version": APP_VERSION,
         "studio_commit": studio_commit,
         "mlx_gen": mlx_gen_ver,
         "ltx_2_mlx": ltx_ver,

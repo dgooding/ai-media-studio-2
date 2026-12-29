@@ -153,7 +153,7 @@ class TestV130Efficiency(unittest.TestCase):
         ws = self.client.get("/api/workspace/export")
         self.assertEqual(ws.status_code, 200)
         data = ws.json()
-        self.assertEqual(data["version"], "1.5.1")
+        self.assertEqual(data["version"], "1.6.0")
         self.assertNotIn("omlx_admin_token", data.get("config", {}))
 
     def test_active_summary_includes_progress(self) -> None:

@@ -49,6 +49,7 @@ from studio_core.catalog import (
 )
 from studio_core import db as studio_db
 from studio_core.config import (
+    APP_VERSION,
     CONFIG_PATH,
     MODELS_DIR,
     OUTPUTS_DIR,
@@ -137,7 +138,7 @@ async def lifespan(_app: FastAPI):
         pass
 
 
-app = FastAPI(title="AI Media Studio", version="1.5.1", lifespan=lifespan)
+app = FastAPI(title="AI Media Studio", version=APP_VERSION, lifespan=lifespan)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "::1"])
 
 
@@ -790,7 +791,7 @@ def api_diagnostics() -> dict[str, Any]:
 @app.post("/api/app/check-release")
 def api_app_check_release(req: AppUpdateReq | None = None) -> dict[str, Any]:
     _require_online_permission(bool(req and req.allow_online_once), "check GitHub Releases for a newer app version")
-    current = str(get_app_versions().get("studio_version") or "1.2.0")
+    current = str(get_app_versions().get("studio_version") or APP_VERSION)
     url = "https://api.github.com/repos/dgooding/ai-media-studio-2/releases/latest"
     try:
         with httpx.Client(
@@ -2078,7 +2079,7 @@ def api_workspace_export() -> Response:
     safe_cfg = {k: v for k, v in cfg.items() if "token" not in k.lower() and "key" not in k.lower()}
     history = load_history()
     payload = {
-        "version": "1.5.1",
+        "version": APP_VERSION,
         "config": safe_cfg,
         "custom_presets": load_custom_presets(),
         "favorites": [h.get("id") for h in history if h.get("favorite")],

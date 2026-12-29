@@ -4,6 +4,45 @@ All notable changes to **AI Media Studio** on the active **Beta** development br
 
 ---
 
+## v1.6.0 (2026-12-28) — Panorama Room & Commercial Hardening
+
+### New: Panorama Room (single 360° photo → walkable 3DGS room)
+- **Equirectangular → enclosed room:** Drop one 2:1 360° photo in Studio → 3D World → **Panorama Room**; it projects to 6 cubemap faces with globally-aligned synthetic COLMAP poses, seeds sphere points, trains Apple Metal Brush, levels the floor, prunes floaters, and compresses to `.spz`. Cancelable via Stop; work dirs always cleaned up (the earlier `tmp_room360/pano_*` leak is fixed with `try/finally`).
+- **Brush small-image fix:** Brush 0.3.0 probes image dimensions with `read_exact(16387)` — faces under 16 KB died with "early eof" before training. Cubemap/photo saves now pad JPEGs to ≥32 KB (trailing bytes after EOI, decoders ignore them). Non-2:1 inputs are rejected with a clear error; Brush/COLMAP failures surface the stderr tail.
+- **Preflight:** missing room360 engine now fails at submit (409) instead of mid-job. Live-verified end-to-end: synthetic 1024×512 panorama → 7,081 Gaussians in ~37 s (Fast/6K steps, 256 px faces).
+
+### New: Studio True Camera Finish
+- Studio Mode **Image** tab gains the **True Camera Finish (Anti-AI)** toggle (same 35mm film post-pass as Easy Mode Make a Picture; selecting it with the Auto preset also applies the `img_true_camera` grounded-candid preset).
+
+### Hardening
+- **Fail-closed updater:** release downloads require the exact `AI-Media-Studio-<ver>-arm64.dmg` + matching `.sha256` asset pair; a missing checksum is HTTP 400 and nothing installs unverified (previously fuzzy asset pick + optional checksum). `update_app.sh` no longer pipes `curl | sh` for uv, and pins core/mlx-gen deps (mlx 0.32.5) + engine commits mirroring `setup.sh`.
+- **Fail-closed catalog licenses:** model `license`/`commercial_ok` are no longer guessed by name — unknown/custom models default to `Unknown`/False. Explicit verified labels: `z-image-turbo-8bit` Apache-2.0 (commercial OK), `apple/Sharp` Apple Research (not commercial).
+- **Strict splat imports:** truncated `.ply` bodies and `.spz` payloads are rejected with `ValueError` at validation (exact byte-length checks) instead of entering the library and failing in the viewer.
+- **Diagnostics scrubbing** extended to `sk-…`, `ghp_…`/`github_pat_…`, and `token=`/`key=`/`password=` patterns.
+- **Release scripts fail loudly:** `RELEASE=1` builds exit 1 without a Developer ID identity (app) or notary profile (DMG) instead of silently shipping ad-hoc/unnotarized artifacts; normal builds warn loudly. `LICENSE` + `THIRD_PARTY_NOTICES.md` are now bundled in the `.app`. Brush pinned to v0.3.0 in `setup.sh`, and a failed Brush fetch now fails the room360 install.
+- **Version single-sourced:** `APP_VERSION` in `studio_core/config.py` (mirrored in `macos_app/build_app.sh`/`build_dmg.sh` defaults).
+- **CI:** per-file JS/shell syntax loops, pinned deps, `permissions: contents: read`, concurrency cancel, PRs against `studio-ui` tested, `macos-15`.
+
+## v1.5.1 (2026-12-27) — True Camera (Anti-AI) Photorealism
+
+- `photo_finish.py` fast PIL post-pass (filmic tone LUT, 0.91× chroma, 35mm vignette, midtone-weighted sensor grain) + `img_true_camera` preset banning glossy AI buzzwords. Easy Mode Make a Picture toggle, ON by default for Real Photo / Clean Portrait.
+
+## v1.5.0 (2026-12-27) — 3DGS Viewer v2 & 360° Room Builder
+
+- GPU splat viewer with Web Worker radix sort (~1M splats), SH1 reflections, Mip-Splatting AA, ACES tone mapping; Orbit / Walk Inside (6DoF + WASD) / Dollhouse cameras. `.spz` codec, floor leveling, floater pruning, and video/photos → COLMAP SfM → Metal Brush room reconstruction.
+
+## v1.4.0 (2026-12-27) — Apple Pro 0px UX Polish
+
+- Easy Mode split-curtain Before/After, drop-anywhere glass sheet, ⌘K command palette buttons, ambient studio light, hover quick-actions, live render clock.
+
+## v1.3.0 (2026-12-27) — Local Efficiency & Apple Silicon Supercharger
+
+- SQLite WAL + FTS5 library DB, APFS-clone copies, VideoToolbox encode, OOM low-RAM ladder, SSE replay, 30-day trash undo, star ratings, offline self-audit, workspace backup; Swift host sleep guard, Dock progress, completion notifications, crash recovery. UI: ⌘K palette, lightbox triage, token meter.
+
+## v1.2.0 (2026-12-26) — Commercial Hardening (Waves 1–4)
+
+- Core-first `setup.sh` with stamps/locks, rollback updater, port fallback, disk preflight, live download progress; Commercial-Only Mode, favorites/search/batch ZIP, A/B compare, custom presets, storage dashboard; atomic locked JSON writes, bounded job manager, scrubbed diagnostics, hardened signing scripts.
+
 ## v1.1.0 (2026-12-26) — Commercial Easy Mode & Reliability Release
 
 ### Easy Mode & Effortless Studio-to-Easy Switching
