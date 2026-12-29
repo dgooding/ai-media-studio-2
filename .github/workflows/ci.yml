@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main, studio-ui]
+  pull_request:
+    branches: [main, studio-ui]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install core dependencies (pinned, mirrors update_app.sh CORE_PKG_PINS)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "fastapi==0.168.0" "uvicorn==0.56.0" "python-multipart==0.0.34" "huggingface_hub==2.7.0" "hf-xet==1.8.2" "mcp==2.3.0" "httpx==0.29.0" "psutil==7.2.2" "pillow==13.0.0" "imageio-ffmpeg==0.8.2"
+
+      - name: Python compile & JS/Shell syntax checks
+        run: |
+          python -m py_compile backend.py studio_core/*.py tests/*.py
+          for f in web/theme.js web/tooltips.js web/splat_viewer.js web/splat_sort_worker.js web/app.js; do node --check "$f" || exit 1; done
+          for f in setup.sh macos_app/update_app.sh macos_app/build_app.sh macos_app/build_dmg.sh; do bash -n "$f" || exit 1; done
+
+      - name: Enforce 0px sharp-corner design invariant
+        run: |
+          if grep -nE "border-radius:[[:space:]]*[^0[:space:];]" web/styles.css; then
+            echo "ERROR: non-zero border-radius found (project invariant: strictly 0px corners)" >&2
+            exit 1
+          fi
+          echo "ZERO_NONZERO_BORDER_RADIUS_OK"
+
+      - name: Run offline unittest suite
+        run: python -W default -m unittest discover -s tests -v
+
+  app-smoke:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Prepare minimal venv (build_app.sh icon step needs PIL)
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install "pillow==13.0.0"
+
+      - name: Smoke-build .app (ad-hoc) and verify bundle
+        run: |
+          APP_PATH="$RUNNER_TEMP/AI Media Studio.app" /bin/bash macos_app/build_app.sh
+          codesign --verify --deep --strict "$RUNNER_TEMP/AI Media Studio.app"
+          test -f "$RUNNER_TEMP/AI Media Studio.app/Contents/Resources/LICENSE"
+          test -f "$RUNNER_TEMP/AI Media Studio.app/Contents/Resources/THIRD_PARTY_NOTICES.md"
+          echo "APP_SMOKE_OK"
