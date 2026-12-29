@@ -10,8 +10,10 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/us
 LTX_PIN_COMMIT="${LTX_REF:-09df30a36c42d67145067b93da53b24e5faf270c}"
 SHARP_PIN_COMMIT="${SHARP_REF:-aed6527499ef91cba3b54c18d49a870f25947190}"
 
-CORE_PKGS="fastapi uvicorn python-multipart huggingface_hub hf-xet mcp httpx psutil pillow imageio-ffmpeg"
-MLXGEN_PKGS="mlx-gen opencv-python-headless numpy pillow"
+# Pinned to the versions verified in venvs (mirror macos_app/update_app.sh).
+# HANDOFF constraint: mlx must NOT exceed 0.32.5.
+CORE_PKGS="fastapi==0.168.0 uvicorn==0.56.0 python-multipart==0.0.34 huggingface_hub==2.7.0 hf-xet==1.8.2 mcp==2.3.0 httpx==0.29.0 psutil==7.2.2 pillow==13.0.0 imageio-ffmpeg==0.8.2"
+MLXGEN_PKGS="mlx-gen==0.41.1 mlx==0.32.5 opencv-python==4.14.0.94 numpy==2.5.5 pillow==13.0.0"
 SHARP_PKGS="click imageio imageio-ffmpeg matplotlib numpy pillow pillow-heif plyfile scipy timm torch torchvision huggingface-hub"
 
 SETUP_FORCE="${SETUP_FORCE:-0}"
@@ -263,11 +265,11 @@ install_mlxgen() {
     retry_cmd 3 uv venv --python 3.12 "$STUDIO_DIR/.venv-mlxgen"
     # shellcheck disable=SC2086
     if ! retry_cmd 3 uv pip install --python "$STUDIO_DIR/.venv-mlxgen/bin/python" $MLXGEN_PKGS; then
-      retry_cmd 3 uv pip install --python "$STUDIO_DIR/.venv-mlxgen/bin/python" "git+https://github.com/lpalbou/mlx-gen.git" opencv-python-headless numpy pillow
+      retry_cmd 3 uv pip install --python "$STUDIO_DIR/.venv-mlxgen/bin/python" "git+https://github.com/lpalbou/mlx-gen.git" "opencv-python==4.14.0.94" "numpy==2.5.5" "pillow==13.0.0"
     fi
   else
     echo "[$STEP/$TOTAL] Ensuring mlx-gen image deps..."
-    retry_cmd 3 uv pip install --python "$STUDIO_DIR/.venv-mlxgen/bin/python" opencv-python-headless numpy pillow >/dev/null
+    retry_cmd 3 uv pip install --python "$STUDIO_DIR/.venv-mlxgen/bin/python" "opencv-python==4.14.0.94" "numpy==2.5.5" "pillow==13.0.0" >/dev/null
   fi
   write_stamp "mlxgen" "$hash"
 }
@@ -341,7 +343,7 @@ install_room360() {
   if [ ! -x "$STUDIO_DIR/engines/room360/.venv/bin/python" ] || [ "$SETUP_FORCE" = "1" ]; then
     echo "[$STEP/$TOTAL] Creating isolated room360 SfM venv (pycolmap, Python 3.12)..."
     retry_cmd 3 uv venv --python 3.12 "$STUDIO_DIR/engines/room360/.venv"
-    retry_cmd 3 uv pip install --python "$STUDIO_DIR/engines/room360/.venv/bin/python" pycolmap pillow
+    retry_cmd 3 uv pip install --python "$STUDIO_DIR/engines/room360/.venv/bin/python" "pycolmap==4.2.1" "pillow==13.0.0"
   fi
   if [ ! -x "$STUDIO_DIR/engines/room360/bin/brush" ] || [ "$SETUP_FORCE" = "1" ]; then
     echo "[$STEP/$TOTAL] Fetching prebuilt Apple Silicon Metal Brush binary v0.3.0 (ArthurBrussee/brush)..."
