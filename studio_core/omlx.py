@@ -742,13 +742,13 @@ def recommend_settings_local(idea: str, available_models: list[dict[str, Any]]) 
     """Ask the local LLM to suggest the optimal local model, mode, and parameters from the catalog."""
     compact = [
         {
-            "id": m["id"],
-            "category": m["category"],
-            "downloaded": m["downloaded"],
+            "id": m.get("id") or "",
+            "category": m.get("category") or "unknown",
+            "downloaded": m.get("downloaded", False),
             "supports_audio": m.get("supports_audio", False),
         }
         for m in available_models
-        if m.get("role") == "checkpoint"
+        if m.get("role") == "checkpoint" and m.get("id")
     ]
     prompt = (
         "Given the user's creative idea and the local model catalog below, choose the best checkpoint "
