@@ -9,12 +9,14 @@ Hermetic: node --check syntax gate, AST source-invariant check, DOM-harness
 driven through node (no browser, no network)."""
 from pathlib import Path
 import json
+import re
 import subprocess
 import shutil
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLTIPS_JS = ROOT / "web" / "tooltips.js"
 NODE = shutil.which("node")
+
 
 
 def _node_available():
@@ -36,6 +38,26 @@ def _run_harness(js_code):
 # --- Helpers: DOM harness setup shared across tests ---
 
 DOM_SETUP = '''
+function mkEl(tag, attrs) {
+  const el = {
+    tagName: (tag || 'div').toUpperCase(),
+    nodeType: 1,
+    attrs: Object.assign({}, attrs),
+    children: [],
+    parentElement: null,
+    textContent: '',
+    id: '',
+    dataset: {},
+    style: {},
+    appendChild: function (c) { this.children.push(c); c.parentElement = this; },
+    querySelector: function (sel) { return this; },
+    querySelectorAll: function () { return []; },
+  };
+  if (attrs && attrs.id) el.id = attrs.id;
+  if (attrs && attrs.dataset) Object.assign(el.dataset, attrs.dataset);
+  return el;
+}
+
 const body = mkEl('body');
 const handlers = {};
 global.window = { innerWidth: 1200, innerHeight: 800 };
