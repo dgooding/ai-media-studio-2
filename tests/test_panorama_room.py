@@ -112,5 +112,19 @@ class InstallAllIncludesRoom360Tests(unittest.TestCase):
         self.assertAlmostEqual(ctx.exception.required_gb, 1.7, places=1)
 
 
+class PanoramaDiskPreflightTests(unittest.TestCase):
+    def test_panorama_job_disk_preflight_fails_fast(self):
+        from unittest import mock
+
+        from studio_core import runner
+        from studio_core import room360 as room360_mod
+
+        with mock.patch.object(room360_mod, "check_room360_runtime", return_value={"installed": True, "detail": "ok"}), \
+             mock.patch.object(runner, "get_disk_space_info", return_value={"free_gb": 0.0}):
+            with self.assertRaises(runner.InsufficientDiskSpaceError) as ctx:
+                runner.start_panorama_room_job(image_path="x.png")
+        self.assertAlmostEqual(ctx.exception.required_gb, 3.0, places=1)
+
+
 if __name__ == "__main__":
     unittest.main()

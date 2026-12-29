@@ -87,6 +87,19 @@ class InsufficientDiskSpaceError(Exception):
         self.free_gb = free_gb
 
 
+def _preflight_disk_space(required_gb: float, what: str) -> None:
+    """Fail fast (HTTP 507 at the route) when a job's scratch/output won't fit."""
+    disk = get_disk_space_info(STUDIO_HOME)
+    free_gb = float(disk["free_gb"])
+    if free_gb < required_gb:
+        raise InsufficientDiskSpaceError(
+            f"Not enough free disk space to build {what}: need ~{required_gb:.1f} GB, "
+            f"only {free_gb:.1f} GB free. Free up space and try again.",
+            required_gb=required_gb,
+            free_gb=free_gb,
+        )
+
+
 def _snap_div32(val: int, minimum: int = 256) -> int:
     val = max(minimum, int(val))
     return max(minimum, (val // 32) * 32)
@@ -3585,6 +3598,7 @@ def start_room360_job(
         )
     if not video_path and not photo_paths:
         raise ValueError("Provide either a room walkthrough video or 6+ room photos.")
+    _preflight_disk_space(4.0, "360° Room")
 
     qual_steps = {"fast": 6000, "balanced": 12000, "ultra": 20000}.get((quality or "balanced").lower(), 12000)
     target_frames = {"fast": 42, "balanced": 64, "ultra": 96}.get((quality or "balanced").lower(), 64)
@@ -3738,6 +3752,7 @@ def start_panorama_room_job(
         raise RuntimeError(
             f"360° Room Engine not installed ({_rt['detail']}). Run ./setup.sh --only room360."
         )
+    _preflight_disk_space(3.0, "Panorama Room")
 
     label_name = (room_name or "").strip() or f"Panorama Room ({Path(image_path).stem})"
 
