@@ -13,11 +13,11 @@ AI Media Studio integrates open-source Python packages, JavaScript standards, an
 - **Model Context Protocol (`mcp`)** — MIT License
 
 ## Optional Local MLX / 3D Engines (installed on demand)
-- **mlx-gen** (`lpalbou/mlx-gen`) — Check upstream repository license
-- **ltx-2-mlx** (`dgrauet/ltx-2-mlx`) — Check upstream repository license
+- **mlx-gen** (`lpalbou/mlx-gen`) — MIT License (Copyright © 2026 Filip Strand)
+- **ltx-2-mlx** (`dgrauet/ltx-2-mlx`) — MIT License (Copyright © 2025 dgrauet)
 - **ml-sharp** (`apple/ml-sharp`) — Apple Sample Code / Research License (check upstream `LICENSE` before commercial redistribution of weights or outputs)
 - **Brush** (`ArthurBrussee/brush`) — Apache License 2.0. Prebuilt Apple Silicon (Metal) binary pinned to release v0.3.0 in `setup.sh`; downloaded on demand, not bundled.
-- **pycolmap** (`colmap/pycolmap`) — Installed on demand by `setup.sh` (room360 SfM runtime). License per the upstream repository; not verified locally at build time.
+- **pycolmap** (`colmap/pycolmap`) — BSD-3-Clause License. Installed on demand by `setup.sh` (room360 SfM runtime), pinned to pycolmap 4.2.1.
 - **SPZ codec** — Niantic SPZ Gaussian-splat format. Pure-Python encoder/decoder implemented in `studio_core/splat_post.py` (no external SPZ dependency); format specification per Niantic's upstream SPZ repository.
 
 ## Model Weights
