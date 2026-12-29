@@ -3,6 +3,10 @@
 All notable changes to **AI Media Studio** on the active **Beta** development branch (`studio-ui`) since the initial release (`main`).
 
 ---
+## Unreleased — ad-hoc distribution (2026-12-28)
+- Removed Developer ID / notarization requirements: `RELEASE=1` builds ship ad-hoc signed (right-click → Open first launch). No Apple Developer account needed.
+
+---
 
 ## v1.6.0 (2026-12-28) — Panorama Room & Commercial Hardening
 

@@ -113,7 +113,7 @@ See exactly what fits in your Mac's unified memory (`64GB FIT`, `CACHED`, `REMOT
 2. Open the DMG and drag **AI Media Studio** into **Applications**.
 3. Launch the app — no terminal or Homebrew required. First time you pick a task, the app asks once before downloading the local open-weight model you choose.
 
-> The DMG is ad-hoc signed (Developer ID notarization is not yet configured), so on first launch macOS Gatekeeper may warn: right-click **AI Media Studio** → **Open** once to launch. Requires macOS 14 or later on Apple Silicon.
+> The DMG is ad-hoc signed (no Apple Developer account / notarization, by design), so on first launch macOS Gatekeeper may warn: right-click **AI Media Studio** → **Open** once to launch. Requires macOS 14 or later on Apple Silicon.
 
 ### Option 2 — Run or Build from Source
 Requirements: Apple Silicon Mac (`arm64`, macOS 14+, 32 GB+ or 64 GB unified memory recommended), `git`, and [`uv`](https://docs.astral.sh/uv/).
