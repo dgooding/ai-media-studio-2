@@ -156,7 +156,17 @@ def list_models(category: str = "all") -> dict[str, Any]:
         items = [m for m in items if m.get("category") == cat or m.get("role") == cat]
     # Custom models.json entries may lack catalog metadata keys (or carry JSON nulls);
     # .get + fallbacks keep list_models total (no KeyError/None leaks) for
-    # user-added or partially-specified entries.
+    # user-added or partially-specified entries. NOTE: bool() on a string is
+    # truthy in Python (bool("false") is True), so use safe_bool() below.
+    def _safe_bool(v: Any) -> bool:
+        if v is None:
+            return False
+        if isinstance(v, bool):
+            return v
+        if isinstance(v, str):
+            return v.strip().lower() in {"true", "1", "yes", "on"}
+        return bool(v)
+
     return {
         "models": [
             {
@@ -166,17 +176,17 @@ def list_models(category: str = "all") -> dict[str, Any]:
                 "role": m.get("role") or "checkpoint",
                 "family": m.get("family") or "unknown",
                 "engine": m.get("engine") or "unknown",
-                "downloaded": bool(m.get("downloaded")),
+                "downloaded": _safe_bool(m.get("downloaded")),
                 "status_label": m.get("status_label") or "Unknown",
                 "disk_size_human": m.get("disk_size_human") or "0 B",
-                "gated": bool(m.get("gated")),
-                "unfiltered": bool(m.get("unfiltered")),
-                "supports_audio": bool(m.get("supports_audio")),
+                "gated": _safe_bool(m.get("gated")),
+                "unfiltered": _safe_bool(m.get("unfiltered")),
+                "supports_audio": _safe_bool(m.get("supports_audio")),
                 "est_ram_gb": m.get("est_ram_gb"),
                 "hw_fit": m.get("hw_fit"),
                 "hw_badge": m.get("hw_badge"),
                 "hw_note": m.get("hw_note"),
-                "auto_discovered": bool(m.get("auto_discovered")),
+                "auto_discovered": _safe_bool(m.get("auto_discovered")),
             }
             for m in items
         ],

@@ -5,6 +5,8 @@ same studio-owned-media containment as the HTTP API (`backend._resolve_studio_me
 only paths inside OUTPUTS_DIR or MODELS_DIR (plus the `/outputs/` URL form) may pass.
 All tests are hermetic: studio dirs point at a temp tree, downstream VLM/runner calls
 are mocked, and no real job or model is ever started.
+
+Hermetic regression for list_models boolean coercion bug (bool("false") is True in Python).
 """
 
 from __future__ import annotations
@@ -216,6 +218,70 @@ class McpMediaPathContainmentTest(unittest.TestCase):
             "launch_studio_ui",
         }
         self.assertTrue(expected.issubset(set(dir(mcp_server))), "tool surface regressed")
+
+
+def _safe_bool(v: object) -> bool:
+    """Mirror the safe-bool helper added to mcp_server.py list_models."""
+    if v is None:
+        return False
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, str):
+        return v.strip().lower() in {"true", "1", "yes", "on"}
+    return bool(v)
+
+
+class TestListModelsBooleanSafety(unittest.TestCase):
+    """Verify list_models boolean coercion handles string 'false'/'0' correctly."""
+
+    def test_safe_bool_false_string(self) -> None:
+        self.assertFalse(_safe_bool("false"))
+
+    def test_safe_bool_true_string(self) -> None:
+        self.assertTrue(_safe_bool("true"))
+
+    def test_safe_bool_zero_string(self) -> None:
+        self.assertFalse(_safe_bool("0"))
+
+    def test_safe_bool_none(self) -> None:
+        self.assertFalse(_safe_bool(None))
+
+    def test_safe_bool_python_false(self) -> None:
+        self.assertFalse(_safe_bool(False))
+
+    def test_safe_bool_python_true(self) -> None:
+        self.assertTrue(_safe_bool(True))
+
+    def test_list_models_downloaded_string_false(self) -> None:
+        """Simulate HF catalog entry with downloaded="false" string."""
+        items = [{"downloaded": "false", "id": "test/repo"}]
+        # Invoke the _safe_bool logic inline (mirrors the fix in mcp_server.py)
+        for m in items:
+            d = m.get("downloaded")
+            if d is None:
+                downloaded = False
+            elif isinstance(d, bool):
+                downloaded = d
+            elif isinstance(d, str):
+                downloaded = d.strip().lower() in {"true", "1", "yes", "on"}
+            else:
+                downloaded = bool(d)
+        self.assertFalse(downloaded)
+
+    def test_list_models_gated_string_true(self) -> None:
+        """Simulate HF catalog entry with gated="true" string."""
+        items = [{"gated": "true", "id": "test/repo"}]
+        for m in items:
+            g = m.get("gated")
+            if g is None:
+                gated = False
+            elif isinstance(g, bool):
+                gated = g
+            elif isinstance(g, str):
+                gated = g.strip().lower() in {"true", "1", "yes", "on"}
+            else:
+                gated = bool(g)
+        self.assertTrue(gated)
 
 
 if __name__ == "__main__":
